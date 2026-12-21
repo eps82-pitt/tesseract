@@ -415,6 +415,8 @@ main:has(#terminal:not([hidden])) :is(.workspace,#feed) {min-height:min(140px,20
 input::placeholder {color:var(--subtle); opacity:1}
 .workspace button:disabled {color:var(--muted); cursor:not-allowed}
 textarea:focus-visible {outline:2px solid var(--ring)!important; outline-offset:-2px; border-radius:5px}
+/* Their surrounding box already shows focus. */
+#prompt:focus-visible,#message:focus-visible {outline:none!important}
 .error {font-size:var(--sm); color:var(--red); overflow-wrap:anywhere; white-space:pre-wrap}
 .error:empty,#git-status:empty,#git-result:empty,.chips:empty {display:none}
 .project-row {position:relative; gap:0}
