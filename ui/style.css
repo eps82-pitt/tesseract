@@ -41,7 +41,9 @@ button.primary {
 }
 button.primary:hover:not(:disabled) {background:color-mix(in srgb,var(--text) 86%,var(--ground))}
 .primary:disabled {background:var(--active); color:var(--muted)}
-:focus-visible,.picker:focus-within {outline:2px solid var(--ring); outline-offset:-2px}
+:focus-visible,.picker:has(select:focus-visible) {outline:2px solid var(--ring); outline-offset:-2px}
+/* Outlines are for keyboard use; after typing, the browser would also show them on clicks. */
+:root[data-mouse] :is(button,select,.picker) {outline:none}
 textarea {display:block; background:none; border:0; padding:0; resize:none; outline:none!important; line-height:1.5}
 textarea::placeholder {color:var(--subtle); opacity:1}
 h1,h2,p,ul,ol,pre {margin:0}

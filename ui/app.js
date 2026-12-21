@@ -1765,3 +1765,5 @@ addEventListener('DOMContentLoaded',() => {
   layout();
   refresh();
 });
+addEventListener('pointerdown',() => { document.documentElement.dataset.mouse = ''; },true);
+addEventListener('keydown',() => { delete document.documentElement.dataset.mouse; },true);
