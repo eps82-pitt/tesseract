@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { cleanEnv, findCli, launch } = require('./agents')
+const { replaceFile } = require('./store')
 
 const defaultPort = 20128
 const defaultHost = '127.0.0.1'
@@ -43,7 +44,7 @@ function writeAtomic(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + '.tmp'
   fs.writeFileSync(tmp, data, { mode: 0o600 })
-  fs.renameSync(tmp, file)
+  replaceFile(tmp, file)
 }
 
 function createOmniRoute({

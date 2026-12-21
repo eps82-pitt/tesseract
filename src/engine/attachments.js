@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { sensitive } = require('./git')
+const { replaceFile } = require('./store')
 const { imageType } = require('./files')
 
 const maxSize = 20 * 1024 * 1024
@@ -86,7 +87,7 @@ function createAttachments(data, pickFiles) {
     fs.mkdirSync(folder, { mode: 0o700 })
     return files.map(file => {
       const target = path.join(folder, path.basename(file.path))
-      fs.renameSync(file.path, target)
+      replaceFile(file.path, target)
       copies.delete(file.id)
       return { ...file, path: target }
     })

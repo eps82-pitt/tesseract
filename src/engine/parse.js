@@ -106,6 +106,12 @@ function describe(name, input) {
     case 'WebFetch': return ['read', 'Read a web page', string(input.url)]
     case 'Agent': case 'Task':
       return ['handoff', 'Asked a helper to ' + (string(input.description) || 'work on the task'), string(input.prompt)]
+    case 'list_subagents': case 'mcp__tesseract__list_subagents':
+      return ['handoff', 'Listed available subagents', JSON.stringify(input)]
+    case 'start_subagent': case 'mcp__tesseract__start_subagent':
+      return ['handoff', 'Started subagent ' + (string(input.title) || string(input.agent) || ''), JSON.stringify(input)]
+    case 'wait_for_subagents': case 'mcp__tesseract__wait_for_subagents':
+      return ['handoff', 'Waited for subagents', JSON.stringify(input)]
     case 'Bash': case 'PowerShell': case 'command_execution': {
       if (/\b(?:handoff|mission-control[\\/].*helper)\b/i.test(cmd)) return ['handoff', 'Handed work to a helper', cmd]
       if (/\b(?:npm (?:run )?test|yarn test|pnpm test|pytest|jest|vitest|node --test|go test|cargo test)\b/i.test(cmd)) {

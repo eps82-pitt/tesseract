@@ -13,7 +13,7 @@ const settingsView = (() => {
 
   const SECTIONS = [
     { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot github oauth' },
-    { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions claude codex copilot gemini handoff instructions' },
+    { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions claude codex copilot gemini subagents instructions' },
     { id: 'usage', label: 'Usage', icon: 'bell', keywords: 'limit warn warning threshold percent on limit wait ask stop reset' },
     { id: 'projects', label: 'Projects and Git', icon: 'branch', keywords: 'folder project branch worktree pattern run command default instructions free models' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', keywords: 'notify alert finished failed needs you limit warning sound quiet hours' },
@@ -233,36 +233,24 @@ const settingsView = (() => {
         if (!ok) box.checked = !on;
       }, { ariaLabel: 'Enable ' + agent.name });
       const row = makeRow(agent.name,
-        agent.available ? 'Show in the picker, sidebar usage and handoffs.' : (agent.note || 'Not installed on this computer.'),
+        agent.available ? 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
         label);
       enabledGroup.append(row);
     }
     section.append(enabledGroup, enabledErr);
 
-    // Defaults & Handoffs
+    // Defaults & Subagents
     const defGroup = create('div', 'settings-group');
     const defRow = makeRow('Default model', 'Prefills the composer when a project has no saved choice.', null);
     defRow.ctrlWrap.append(buildChoiceControl(s.defaultChoice, 'None', next => save({ defaultChoice: next }, defRow.errorBox)));
     defGroup.append(defRow);
 
-    const handoffCtrl = create('div');
-    handoffCtrl.style.display = 'flex';
-    handoffCtrl.style.flexWrap = 'wrap';
-    handoffCtrl.style.gap = '10px';
-    handoffCtrl.style.alignItems = 'center';
-    const handoffRow = makeRow('Claude handoffs', 'Let Claude delegate sub-tasks to another agent.', handoffCtrl);
-    const handoffFirst = makeSelect([
-      { value: 'codex', label: 'Prefer Codex first' },
-      { value: 'copilot', label: 'Prefer Copilot first' }
-    ], s.handoffs?.first || 'codex', 'First handoff agent');
-    handoffFirst.disabled = !s.handoffs?.enabled;
-    const { label: handoffToggle } = makeCheckbox(s.handoffs?.enabled !== false, 'Enabled', async on => {
-      handoffFirst.disabled = !on;
-      await save({ handoffs: { ...data.settings.handoffs, enabled: on } }, handoffRow.errorBox);
+    const subRow = makeRow('Allow subagents by default', 'Initial state of the Subagents switch for projects without a saved choice.', null);
+    const { label: subToggle } = makeCheckbox(s.handoffs?.enabled !== false, 'Enabled', async on => {
+      await save({ handoffs: { ...data.settings.handoffs, enabled: on } }, subRow.errorBox);
     });
-    handoffFirst.onchange = () => save({ handoffs: { ...data.settings.handoffs, first: handoffFirst.value } }, handoffRow.errorBox);
-    handoffCtrl.append(handoffToggle, handoffFirst);
-    defGroup.append(handoffRow);
+    subRow.ctrlWrap.append(subToggle);
+    defGroup.append(subRow);
     section.append(defGroup);
 
     // Permissions per agent

@@ -178,7 +178,7 @@ test('defaults, instructions, permission levels, handoff controls and explicit r
   assert.equal(api.job(id).prompt, 'work')
   assert.equal(api.job(id).title, 'work')
   assert.equal(children[0].stdin.read().toString(), 'Standing instructions from the user:\nglobal\n\nlocal\n\nwork')
-  assert.equal(children[0].options.env.MISSION_CONTROL_HANDOFF, 'copilot')
+  assert.equal(children[0].options.env.MISSION_CONTROL_HANDOFF, 'off')
   children[0].send({ type: 'system', session_id: 'session' })
   children[0].end()
   api.saveSettings({ enabledAgents: ['claude', 'codex'] })

@@ -102,7 +102,7 @@ test('picker remembers valid choices per project and reports the Claude version 
   assert.match(auto[0].note, /student plan/i)
   const choice = { agent: 'claude', model: 'sonnet', effort: 'xhigh' }
   const { id } = api.start({ project, ...choice, prompt: 'go' })
-  assert.match(expanded(children[0]), /--model sonnet --effort xhigh"/)
+  assert.match(expanded(children[0]), /--model sonnet --effort xhigh --disallowedTools Agent,Task"/)
   children[0].send({ type: 'system', subtype: 'init', session_id: 'abc', model: 'claude-sonnet-6-1' })
   children[0].send({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
     five_hour: { utilization: 0.21, resetsAt: Math.floor(Date.now() / 1000) + 5000 }
@@ -120,7 +120,7 @@ test('picker remembers valid choices per project and reports the Claude version 
   const next = { agent: 'copilot', model: 'auto', effort: '' }
   restart.saveSettings({ modelByProject: { [other]: next, [project]: next } })
   assert.equal(restart.reply({ id, text: 'go again' }).ok, true)
-  assert.match(expanded(children[1]), /--model sonnet --effort xhigh --resume abc"/)
+  assert.match(expanded(children[1]), /--model sonnet --effort xhigh --resume abc --disallowedTools Agent,Task"/)
   assert.deepEqual(restart.state().settings.modelByProject[project], next)
   restart.removeProject(other)
   assert.deepEqual(restart.state().settings.modelByProject, { [project]: next })
@@ -150,7 +150,7 @@ test('Codex cache order, safe choices, reload, queued revalidation and resume fl
   assert.equal(children.length, 0)
   api.saveSettings({ maxRunning: 1 })
   const { id } = api.start(input)
-  assert.match(expanded(children[0]), /-m gpt-5\.4 -c model_reasoning_effort=high --skip-git-repo-check -"/)
+  assert.match(expanded(children[0]), /-m gpt-5\.4 -c model_reasoning_effort=high -c agents.enabled=false --skip-git-repo-check -"/)
   children[0].send({ type: 'thread.started', thread_id: 'first' })
   const queued = api.start(input)
   save([{ slug: 'different', visibility: 'list' }])
@@ -169,7 +169,7 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   const { id } = api.start({ project, agent: 'claude', model: 'opus', prompt })
   const child = children[0]
   assert.match(child.file, /cmd.exe$/)
-  assert.equal(expanded(child), '""%MC_LAUNCHER%" -p --output-format stream-json --verbose --permission-mode auto --model opus"')
+  assert.equal(expanded(child), '""%MC_LAUNCHER%" -p --output-format stream-json --verbose --permission-mode auto --model opus --disallowedTools Agent,Task"')
   assert.equal(child.stdin.read().toString(), prompt)
   assert.equal(child.options.cwd, project)
   assert.equal(child.options.env.MISSION_CONTROL_JOB, id)
@@ -197,7 +197,7 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   assert.equal(api.reply({ id, text: prompt }).ok, true)
   assert.equal(api.state().jobs[0].steps.length, 51)
   assert.equal(api.reply({ id, text: 'again' }).ok, false)
-  assert.match(expanded(children[1]), /plan --model opus --resume abc-123"$/)
+  assert.match(expanded(children[1]), /plan --model opus --resume abc-123 --disallowedTools Agent,Task"$/)
   assert.equal(children[1].stdin.read().toString(), prompt)
   children[1].send({ type: 'result', result: 'OK', usage: { input_tokens: 3, output_tokens: 2 } })
   children[1].emit('close', 0)
@@ -212,12 +212,12 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
 test('Codex resume, recovery after restart, stop only the chosen Windows process tree', async t => {
   const { api, project, children, open } = fixture(t)
   const { id } = api.start({ project, agent: 'codex', model: 'default', prompt: 'test' })
-  assert.match(expanded(children[0]), /exec --json -s workspace-write --skip-git-repo-check -"/)
+  assert.match(expanded(children[0]), /exec --json -s workspace-write -c agents.enabled=false --skip-git-repo-check -"/)
   children[0].send({ type: 'thread.started', thread_id: 'abc-xyz' })
   const restarted = open().api
   assert.equal(restarted.state().jobs[0].status, 'stopped')
   assert.equal(restarted.reply({ id, text: 'more' }).ok, true)
-  assert.match(expanded(children[1]), /exec resume abc-xyz --json -c sandbox_mode='workspace-write' --skip-git-repo-check -"/)
+  assert.match(expanded(children[1]), /exec resume abc-xyz --json -c sandbox_mode='workspace-write' -c agents.enabled=false --skip-git-repo-check -"/)
   const other = restarted.start({ project, agent: 'copilot', model: 'auto', prompt: 'work' })
   assert.match(expanded(children[2]), /--model auto"$/)
   const result = restarted.stop(id)

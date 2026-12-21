@@ -20,6 +20,13 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
       && (j.profile || 'default') === id && j.status === 'done') })
   const profile = agent => accounts.list().find(a => a.agent === agent)?.active || 'default'
   const removing = new Set()
+  const knownStates = new Map()
+  function rememberState(row) {
+    if (row?.agent && row.state) knownStates.set(row.agent + '/' + (row.active || 'default'), row.state)
+  }
+  function accountState(agent, id = profile(agent)) {
+    return knownStates.get(agent + '/' + id) || 'unknown'
+  }
   function busy(agent, id) {
     return [...jobs.values()].some(j => j.agent === agent && j.profile === id && ['queued', 'running'].includes(j.status))
   }
@@ -90,6 +97,8 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
         if (action === 'remove') removing.delete(target)
         if (code === 0) {
           try {
+            if (action === 'signout') knownStates.set(agent + '/' + target, 'signed-out')
+            if (action === 'signin') knownStates.set(agent + '/' + target, 'connected')
             if (action === 'remove' && !busy(agent, target)) accounts.remove(agent, target)
             switched(agent)
           } catch { /* The profile remains listed if removal failed. */ }
@@ -136,6 +145,7 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
 
   async function rows() {
     const rows = await accounts.status()
+    for (const row of rows) rememberState(row)
     rows.splice(4, 0, { agent: 'free', name: 'Free models', ...status() })
     return rows
   }
@@ -146,7 +156,7 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
       (err, text) => { if (!err) done(text) })
   }
 
-  return { files, run, profile, profileEnv, omni, askGemini, api: { accounts: rows, accountAction, freeModels, versions } }
+  return { files, run, profile, profileEnv, accountState, omni, askGemini, api: { accounts: rows, accountAction, freeModels, versions } }
 }
 
 module.exports = { createServices }

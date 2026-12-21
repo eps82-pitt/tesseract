@@ -47,7 +47,7 @@
     {id:'explorer', name:'File Explorer'}
   ];
   const settings = {
-    projectsFolder:'C:\\Users\\Alex\\dev', projects:{}, modelByProject:{}, defaultChoice:null,
+    projectsFolder:'C:\\Users\\Alex\\dev', projects:{}, modelByProject:{}, subagentsByProject:{}, defaultChoice:null,
     enabledAgents:['claude','codex','gemini','copilot'], instructions:'',
     handoffs:{enabled:true, first:'codex'},
     claudeMode:'auto', codexMode:'workspace-write', copilotEdits:true, geminiMode:'auto',
@@ -133,6 +133,10 @@
     job('tests', well,'codex','Write tests for saved searches',19,5,'14 tests passed, including the 20-search limit.',{
       parentId:'lead', source:'handoff', canReply:false, filesChanged:[files[2].path],
       steps:[step(19,'read','Read the search rules'),step(12,'edit','Added tests for saved searches',files[2].patch),step(5,'run','All 14 tests passed','14 passed in 3.1 seconds.')]
+    }),
+    job('edge-cases', well,'copilot','Review empty-state test cases',14,9,'Checked empty, duplicate and 20-search cases.',{
+      parentId:'tests', source:'app', subagent:true, canReply:false,
+      steps:[step(14,'read','Read searches.test.js'),step(9,'say','Checked empty, duplicate and 20-search cases.')]
     }), helper,
     job('waiting',town,'codex','Check the diner lighting',2,null,'',{
       status:'queued', now:'Waiting for a free slot', steps:[], lastActivity:ago(2)
@@ -329,14 +333,15 @@
         packaged:false, usage:{today,limits}});
     },
     async job(id) { return structuredClone(find(id) || null); },
-    async start({project,agent,model,effort = '',prompt,files = [],confirmed = false}) {
+    async start({project,agent,model,effort = '',prompt,files = [],subagents = false,confirmed = false}) {
       if (!settings.enabledAgents.includes(agent)) return fail('That agent is disabled.');
       const item = agents.find(a => a.available && a.id === agent)?.models.find(m => m.id === model);
       if (!projects.some(p => p.path === project) || !item || (effort && !item.efforts.includes(effort)) || !prompt.trim()) return {ok:false,error:'Check the project, model, effort and task.'};
       if ((settings.projects[project]?.branchPerTask ?? settings.branchPerTask) && !confirmed && repo(project).changes.length) {
         return {ok:false,needsConfirm:true,error:'Uncommitted changes in the main folder will not be carried over.'};
       }
-      const j = job(String(++serial),project,agent,prompt.split('\n')[0].slice(0,80),0,null,'',{prompt:attached(prompt,files),model,effort,steps:[]});
+      const j = job(String(++serial),project,agent,prompt.split('\n')[0].slice(0,80),0,null,'',{prompt:attached(prompt,files),model,effort,subagents:!!subagents,steps:[]});
+      settings.subagentsByProject[project] = !!subagents;
       jobs.unshift(j);
       return schedule(j);
     },
@@ -509,9 +514,10 @@
       const name = editors.find(e => e.id === target)?.name || target;
       return {ok:false,error:'Opening in ' + name + ' is unavailable in the sample.'};
     },
-    async saveSettings({modelByProject,projects:projOverrides,notifications,quietHours,handoffs,shortcuts,...partial}) {
+    async saveSettings({modelByProject,subagentsByProject,projects:projOverrides,notifications,quietHours,handoffs,shortcuts,...partial}) {
       const limit = settings.maxRunning;
       if (modelByProject) Object.assign(settings.modelByProject,modelByProject);
+      if (subagentsByProject) Object.assign(settings.subagentsByProject,subagentsByProject);
       if (projOverrides) {
         for (const [p,v] of Object.entries(projOverrides)) {
           settings.projects[p] = {...settings.projects[p], ...v};

@@ -67,7 +67,7 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
   const saved = readJson(file)
   const projects = new Set()
   const values = {
-    projectsFolder: path.join(home, 'dev'), projects: {}, modelByProject: {}, defaultChoice: null,
+    projectsFolder: path.join(home, 'dev'), projects: {}, modelByProject: {}, subagentsByProject: {}, defaultChoice: null,
     enabledAgents: Object.keys(names), instructions: '', handoffs: { enabled: true, first: 'codex' },
     warnAt: 80, branchName: '{agent}/{title}', shell: shells[0]?.id || '', editor: editors[0]?.id || '',
     terminalFontSize: 14, shortcuts: { ...shortcuts },
@@ -146,6 +146,11 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
         if (next && (next.agent !== 'free' || values.projects[project]?.allowFreeModels)) values.modelByProject[project] = next
       }
     }
+    if (object(input.subagentsByProject)) {
+      for (const [project, on] of Object.entries(input.subagentsByProject)) {
+        if (projects.has(project) && typeof on === 'boolean') values.subagentsByProject[project] = on
+      }
+    }
   }
   function persist() {
     writeJson(file, { projects: [...projects], settings: values })
@@ -168,7 +173,7 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
   return {
     projects, values, persist,
     export(includeProjects) {
-      const { projectsFolder, projects, modelByProject, ...global } = values
+      const { projectsFolder, projects, modelByProject, subagentsByProject, ...global } = values
       return structuredClone(includeProjects ? values : global)
     },
     save(partial) { merge(partial); persist(); return structuredClone(values) },

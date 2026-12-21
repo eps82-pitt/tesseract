@@ -10,9 +10,20 @@ function readJson(file) {
   catch { return null }
 }
 
+// Windows refuses to replace a file for a moment while antivirus or indexing reads it.
+function replaceFile(from, to) {
+  for (let tries = 0; ; tries++) {
+    try { return fs.renameSync(from, to) }
+    catch (err) {
+      if (tries === 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+    }
+  }
+}
+
 function writeJson(file, value) {
   fs.writeFileSync(file + '.tmp', JSON.stringify(value), { mode: 0o600 })
-  fs.renameSync(file + '.tmp', file)
+  replaceFile(file + '.tmp', file)
 }
 
 function createStore(data) {
@@ -135,4 +146,4 @@ function usage(jobs) {
   return { today }
 }
 
-module.exports = { createStore, readJson, writeJson, usage }
+module.exports = { replaceFile, createStore, readJson, writeJson, usage }

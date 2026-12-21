@@ -498,9 +498,16 @@ function remember(agent,model,effort = '') {
   showPicks();
   attempt(() => bridge.saveSettings({modelByProject:{[path]:value}}));
 }
+function subagentsEnabled(project) {
+  const byProj = data?.settings?.subagentsByProject;
+  if (project && byProj && typeof byProj[project] === 'boolean') return byProj[project];
+  return data?.settings?.handoffs?.enabled !== false;
+}
 function showPicks() {
   const path = currentProject = projectSelect.value;
   const picked = choice();
+  const isFree = picked?.agent.id === 'free';
+  const subOn = !isFree && subagentsEnabled(path);
   $('#folder-picker span').textContent = path ? projectName(path) : 'No projects';
   $('#folder-picker').title = path || 'New project';
   modelButton.disabled = !path;
@@ -513,9 +520,18 @@ function showPicks() {
   setOptions(effort,[{value:'',label:'Default'}, ...levels.map(value => ({value,label:value[0].toUpperCase()+value.slice(1)}))],picked?.effort);
   $('#effort-picker span').textContent = effort.selectedOptions[0].text;
   $('#effort-picker').title = 'Effort · ' + effort.selectedOptions[0].text;
+  const subToggle = $('#subagents-toggle');
+  subToggle.disabled = !path || !picked || isFree;
+  subToggle.setAttribute('aria-pressed', String(!subToggle.disabled && subOn));
+  subToggle.title = isFree ? 'Free models cannot use subagents'
+    : !path || !picked ? 'Allow this agent to start subagents'
+    : subOn ? 'Subagents on — click to work alone'
+    : 'Subagents off — click to allow subagents';
   $('#agent-note').textContent = !path ? 'Open a folder or create a project to get started.' :
-    !picked ? 'Choose a model to start this task.' : picked.agent.id === 'claude' ?
-    'Claude leads and hands parts to the others' : picked.agent.name + ' works on this task alone';
+    !picked ? 'Choose a model to start this task.' :
+    isFree ? 'Free models work alone' :
+    subOn ? picked.agent.name + ' may start subagents for self-contained parts' :
+    picked.agent.name + ' works on this task alone';
   $('#start').disabled = !path || !picked || busy;
   const runCmd = data.settings.projects?.[filter || path]?.runCommand;
   $('#run-command').hidden = !runCmd;
@@ -523,6 +539,16 @@ function showPicks() {
   gitView.count(filter || path);
   attachments.composer.projectChanged();
 }
+$('#subagents-toggle').onclick = () => {
+  const path = projectSelect.value;
+  const picked = choice();
+  if (!path || !picked || picked.agent.id === 'free') return;
+  const next = !subagentsEnabled(path);
+  data.settings.subagentsByProject ||= {};
+  data.settings.subagentsByProject[path] = next;
+  showPicks();
+  attempt(() => bridge.saveSettings({subagentsByProject:{[path]:next}}));
+};
 $('#run-command').onclick = () => terminalPanel.runCommand(filter || currentProject);
 projectSelect.onchange = async () => {
   const path = projectSelect.value;
@@ -709,8 +735,9 @@ composer.onsubmit = async event => {
   busy = true;
   if (!await switchView('tasks')) { busy = false; return; }
   const files = attachments.composer.ids();
+  const subagents = picked.agent.id !== 'free' && subagentsEnabled(project);
   showPicks();
-  const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files};
+  const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files,subagents};
   let result;
   try {
     result = await bridge.start(payload);
@@ -751,19 +778,50 @@ function makeRow({id,agent}) {
     row.tabIndex = 0;
   };
   row.onclick = () => openTask(id);
-  row.append(mark(agent),create('strong'),create('time'),create('span','preview'),create('span','context'),create('span','state'));
+  const guides = create('span','branch-guides');
+  guides.setAttribute('aria-hidden','true');
+  const stem = create('span','branch-parent-stem');
+  stem.setAttribute('aria-hidden','true');
+  row.append(mark(agent),create('strong'),create('time'),create('span','preview'),create('span','context'),create('span','state'),guides,stem);
   rows.set(id,row);
   return row;
 }
-function updateRow(row,j) {
+function subagentSummary(subCount, runningCount) {
+  if (!subCount) return '';
+  return (subCount === 1 ? '1 subagent' : subCount + ' subagents') + (runningCount ? ' · ' + runningCount + ' running' : '');
+}
+function updateRow(row,j,meta) {
+  if (meta) row.meta = meta;
+  const info = row.meta || {depth:0, hasChildren:false, subCount:0, runningCount:0, guides:[]};
   write(row.children[1],j.title);
   write(row.children[2],age(j));
   row.children[2].title = new Date(timestamp(j)).toLocaleString();
   write(row.children[3],preview(j));
-  write(row.children[4],modelName(j) + ' · ' + projectName(j.project));
+  const summary = subagentSummary(info.subCount, info.runningCount);
+  write(row.children[4], [modelName(j), projectName(j.project), summary].filter(Boolean).join(' · '));
   stateLabel(row.children[5],j);
   row.setAttribute('aria-pressed', selected === j.id);
   row.classList.toggle('request',j.status === 'needs-you');
+  row.dataset.depth = String(info.depth);
+  row.style.setProperty('--depth', String(info.depth));
+  row.classList.toggle('parent', info.hasChildren);
+  row.classList.toggle('child', info.depth > 0);
+  const guides = row.children[6];
+  const guideKey = info.guides.map(g => g.kind + (g.active ? '1' : '0') + (g.cont ? '1' : '0') + g.agent).join(',');
+  if (guides.dataset.key !== guideKey) {
+    guides.dataset.key = guideKey;
+    guides.replaceChildren();
+    info.guides.forEach((g, idx) => {
+      if (g.kind === 'stem' && !g.active) return;
+      const el = create('span', 'branch-guide ' + g.kind + (g.cont ? ' cont' : '') + ' ' + g.agent);
+      el.style.left = 'calc(' + idx + ' * var(--indent))';
+      el.style.setProperty('--guide-color', 'var(--' + (logos.includes(g.agent) ? g.agent : 'line') + ')');
+      guides.append(el);
+    });
+  }
+  const stem = row.children[7];
+  stem.hidden = !info.hasChildren;
+  stem.className = 'branch-parent-stem ' + j.agent;
   row.title = j.title + '\n' + preview(j);
 }
 const groups = ['attention','running','recent','earlier'];
@@ -797,27 +855,107 @@ $('#more').onclick = () => {
   earlierLimit += pageSize;
   feed();
 };
-function feed() {
+function findRoot(j, jobsMap) {
+  const seen = new Set([j.id]);
+  let cur = j;
+  while (cur.parentId && jobsMap.has(cur.parentId) && cur.parentId !== cur.id) {
+    if (seen.has(cur.parentId)) {
+      let min = cur.id;
+      let p = cur.parentId;
+      while (p !== cur.id) {
+        if (p < min) min = p;
+        p = jobsMap.get(p).parentId;
+      }
+      return min;
+    }
+    seen.add(cur.parentId);
+    cur = jobsMap.get(cur.parentId);
+  }
+  return cur.id;
+}
+function buildFamilies(jobsMap) {
   const families = new Map();
   const queued = [];
-  for (const j of jobs.values()) {
-    if (j.status === 'queued') {
-      if (!filter || j.project === filter) queued.push(j);
+  for (const j of jobsMap.values()) {
+    const hasParent = j.parentId && jobsMap.has(j.parentId) && j.parentId !== j.id;
+    if (j.status === 'queued' && !hasParent) {
+      queued.push(j);
       continue;
     }
-    const id = jobs.has(j.parentId) ? j.parentId : j.id;
-    if (!families.has(id)) families.set(id,[]);
-    families.get(id).push(j);
+    const rootId = findRoot(j, jobsMap);
+    if (!families.has(rootId)) families.set(rootId, []);
+    families.get(rootId).push(j);
   }
+  const trees = new Map();
+  for (const [rootId, members] of families) {
+    const memberSet = new Set(members.map(j => j.id));
+    const childrenOf = new Map();
+    for (const j of members) {
+      if (j.parentId && memberSet.has(j.parentId) && j.parentId !== j.id) {
+        if (!childrenOf.has(j.parentId)) childrenOf.set(j.parentId, []);
+        childrenOf.get(j.parentId).push(j);
+      }
+    }
+    for (const list of childrenOf.values()) {
+      list.sort((a, b) => date(a.started) - date(b.started) || a.id.localeCompare(b.id));
+    }
+    const visited = new Set();
+    const order = [];
+    const byId = new Map();
+    function visit(job, depth, activeAncestors) {
+      if (visited.has(job.id)) return;
+      visited.add(job.id);
+      const kids = (childrenOf.get(job.id) || []).filter(c => !visited.has(c.id));
+      const guides = activeAncestors.map(a => ({...a}));
+      const entry = {job, depth, hasChildren: kids.length > 0, subCount: 0, runningCount: 0, guides};
+      order.push(entry);
+      byId.set(job.id, entry);
+      kids.forEach((child, idx) => {
+        const isLast = idx === kids.length - 1;
+        const visualDepth = Math.min(depth, 3);
+        const nextAncestors = activeAncestors.map(a => ({kind:'stem', active:a.kind === 'stem' ? a.active : a.cont, agent:a.agent}));
+        if (nextAncestors.length <= visualDepth) {
+          nextAncestors.push({kind:'elbow', cont:!isLast, agent:job.agent});
+        } else {
+          nextAncestors[visualDepth] = {kind:'elbow', cont:!isLast, agent:job.agent};
+        }
+        visit(child, depth + 1, nextAncestors);
+        const childEntry = byId.get(child.id);
+        if (childEntry) {
+          entry.subCount += 1 + childEntry.subCount;
+          entry.runningCount += (['running','queued'].includes(child.status) ? 1 : 0) + childEntry.runningCount;
+        }
+      });
+    }
+    const rootJob = jobsMap.get(rootId) || members[0];
+    visit(rootJob, 0, []);
+    // Safety net: ensure no member inside a disconnected cycle is ever omitted.
+    const extras = members.filter(j => !visited.has(j.id));
+    extras.forEach((extra, idx) => {
+      const isLast = idx === extras.length - 1;
+      const rootEntry = byId.get(rootJob.id);
+      if (rootEntry) {
+        rootEntry.hasChildren = true;
+        rootEntry.subCount += 1;
+        if (['running','queued'].includes(extra.status)) rootEntry.runningCount += 1;
+      }
+      visit(extra, 1, [{kind:'elbow', cont:!isLast, agent:rootJob.agent}]);
+    });
+    trees.set(rootId, {members, order});
+  }
+  return {trees, queued};
+}
+function feed() {
+  const {trees, queued: standaloneQueued} = buildFamilies(jobs);
+  const queued = standaloneQueued.filter(j => !filter || j.project === filter);
   const buckets = groups.map(() => []);
-  for (const [id,family] of families) {
-    const has = status => family.some(j => j.status === status);
-    if (!has('needs-you') && filter && !family.some(j => j.project === filter)) continue;
-    const latest = Math.max(...family.map(j => date(timestamp(j))));
-    const index = has('needs-you') ? 0 : has('running') ? 1 : latest >= left ? 2 : 3;
-    if (index === 3 && searchMatches && !family.some(j => searchMatches.has(j.id))) continue;
-    family.sort((a,b) => a.id === id ? -1 : b.id === id ? 1 : date(a.started)-date(b.started));
-    buckets[index].push({family,latest});
+  for (const [, {members, order}] of trees) {
+    const has = status => members.some(j => j.status === status);
+    if (!has('needs-you') && filter && !members.some(j => j.project === filter)) continue;
+    const latest = Math.max(...members.map(j => date(timestamp(j))));
+    const index = has('needs-you') ? 0 : (has('running') || has('queued')) ? 1 : latest >= left ? 2 : 3;
+    if (index === 3 && searchMatches && !members.some(j => searchMatches.has(j.id))) continue;
+    buckets[index].push({family:order, latest});
   }
   const shown = new Set();
   groups.forEach((name,i) => {
@@ -825,12 +963,12 @@ function feed() {
     const list = buckets[i].sort((a,b) => b.latest-a.latest);
     if (name === 'running') {
       queued.sort((a,b) => date(a.lastActivity)-date(b.lastActivity));
-      for (const j of queued) list.push({family:[j]});
+      for (const j of queued) list.push({family:[{job:j, depth:0, hasChildren:false, subCount:0, runningCount:0, guides:[]}]});
     }
     section.hidden = name === 'earlier' && !!searchMatches ? false : !list.length;
-    const tasks = list.flatMap(f => f.family);
+    const tasks = list.flatMap(f => f.family.map(e => e.job));
     const count = name === 'attention' ? tasks.filter(j => j.status === 'needs-you').length :
-      name === 'running' ? tasks.filter(j => j.status === 'running').length + queued.length : tasks.length;
+      name === 'running' ? tasks.filter(j => ['running','queued'].includes(j.status)).length : tasks.length;
     write(section.querySelector('h2 span'),String(count));
     if (name === 'earlier') $('#more').hidden = count <= earlierLimit;
     const host = name === 'earlier' ? $('#earlier-list') : section;
@@ -840,13 +978,11 @@ function feed() {
       if (!remaining) break;
       const visible = family.length > remaining ? family.slice(0,remaining) : family;
       remaining -= visible.length;
-      visible.forEach((j,k) => {
+      visible.forEach(entry => {
+        const j = entry.job;
         const row = rows.get(j.id) || makeRow(j);
         shown.add(j.id);
-        updateRow(row,j);
-        row.classList.toggle('parent', !k && visible.length > 1);
-        row.classList.toggle('child', k > 0);
-        row.classList.toggle('last', k === visible.length-1);
+        updateRow(row, j, entry);
         place(host,row,next);
         next = row.nextElementSibling;
       });
@@ -1146,12 +1282,49 @@ function renderDiffs(parent,project,list,checkbox) {
     }
   });
 }
+function updateFamilyLinks(j) {
+  const parentSec = $('#parent-link');
+  const parentJob = j.parentId && j.parentId !== j.id ? jobs.get(j.parentId) : null;
+  parentSec.hidden = !parentJob;
+  if (parentJob) {
+    const btn = create('button');
+    btn.type = 'button';
+    btn.append(mark(parentJob.agent), create('span', '', 'Parent: ' + parentJob.title));
+    btn.onclick = () => openTask(parentJob.id);
+    parentSec.replaceChildren(btn);
+  } else {
+    parentSec.replaceChildren();
+  }
+  const subSec = $('#subagents-section');
+  const children = [...jobs.values()].filter(c => c.parentId === j.id && c.id !== j.id)
+    .sort((a, b) => date(a.started) - date(b.started) || a.id.localeCompare(b.id));
+  subSec.hidden = !children.length;
+  if (children.length) {
+    write($('#subagent-total'), String(children.length));
+    sync($('#subagents-list'), children, c => c.id, c => {
+      const btn = create('button', 'subagent-row');
+      btn.type = 'button';
+      const txt = create('span', 'subagent-row-text');
+      txt.append(create('strong'), create('small'));
+      btn.append(mark(c.agent), txt, create('span', 'state'));
+      btn.onclick = () => openTask(c.id);
+      return btn;
+    }, (btn, c) => {
+      write(btn.children[1].children[0], c.title);
+      write(btn.children[1].children[1], modelName(c));
+      stateLabel(btn.children[2], c);
+    });
+  } else {
+    $('#subagents-list').replaceChildren();
+  }
+}
 function review(j, loading = false) {
   write($('#by'),modelName(j));
   write($('#where'),projectName(j.project));
   write($('#title'),j.title);
   stateLabel($('#status'),j);
   write($('#elapsed'),idle(j) || age(j));
+  updateFamilyLinks(j);
   const need = j.status === 'needs-you' && j.need;
   $('#question').hidden = !need;
   const limitActions = $('#limit-actions');
@@ -1264,6 +1437,10 @@ function clearPanel() {
   $('#files').replaceChildren();
   $('#message').value = '';
   $('#worktree-bar').hidden = true;
+  $('#parent-link').hidden = true;
+  $('#parent-link').replaceChildren();
+  $('#subagents-section').hidden = true;
+  $('#subagents-list').replaceChildren();
   write($('#wt-error'),'');
   write($('#limit-error'),'');
   attachments.reply.close();
@@ -1558,6 +1735,9 @@ function onUpdate(event) {
     if (!pending && (!old || old.status !== j.status)) refresh();
   }
   if (selected === j.id) updateTask(old);
+  else if (selected != null && $('#loading').hidden && (selected === j.parentId || jobs.get(selected)?.parentId === j.id)) {
+    updateFamilyLinks(jobs.get(selected));
+  }
   if (jobs.get(selected)?.project === j.project && !timer) {
     timer = setTimeout(refreshChanges,1000);
   }

@@ -47,33 +47,63 @@ function cleanEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(CLAUDECODE|CLAUDE_CODE_)/i.test(key)))
 }
 
-function command(agent, mode, session, choice, models, files = []) {
+function tomlPath(value) {
+  const normalized = String(value).replace(/\\/g, '/')
+  if (/['\r\n\0]/.test(normalized)) throw Error('Invalid path for subagent tool configuration')
+  return normalized
+}
+
+const claudeSubagentTools = 'mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents'
+
+function command(agent, mode, session, choice, models, files = [], subagent = null) {
   if (session != null && !validId(session)) throw Error('Invalid session ID')
   if (choice && (choice.agent !== agent || !models.valid(choice))) throw Error('Invalid model or effort')
+  if (subagent?.enabled && agent === 'free') throw Error('Free models cannot use subagents')
   const options = typeof mode === 'object' && mode ? mode : { claudeMode: mode }
   const sandbox = options.codexMode === 'read-only' ? 'read-only' : 'workspace-write'
   const { model, effort } = choice || {}
   const directory = files.length ? ['--add-dir', path.dirname(files[0].path)] : []
   const images = files.filter(file => file.image)
   switch (agent) {
-    case 'claude':
+    case 'claude': {
       if (!modes.includes(options.claudeMode)) throw Error('Invalid Claude permission mode')
+      const extra = subagent?.enabled
+        ? ['--mcp-config', subagent.mcpConfig, '--allowedTools', claudeSubagentTools, '--disallowedTools', 'Agent,Task']
+        : subagent?.disableBuiltin ? ['--disallowedTools', 'Agent,Task'] : []
       return ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', options.claudeMode,
         ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
-        ...(session ? ['--resume', session] : []), ...directory]
-    case 'free': case 'codex':
+        ...(session ? ['--resume', session] : []), ...directory, ...extra]
+    }
+    case 'free': case 'codex': {
+      const extra = subagent?.enabled
+        ? ['-c', "mcp_servers.tesseract.command='" + tomlPath(subagent.execPath) + "'",
+          '-c', "mcp_servers.tesseract.args=['" + tomlPath(subagent.toolPath) + "']",
+          '-c', "mcp_servers.tesseract.env_vars=['MC_SUBAGENT_PIPE','MC_SUBAGENT_TOKEN']",
+          '-c', "mcp_servers.tesseract.env.ELECTRON_RUN_AS_NODE='1'",
+          // Runs without prompts would otherwise refuse these three tools.
+          '-c', "mcp_servers.tesseract.default_tools_approval_mode='approve'",
+          '-c', 'agents.enabled=false']
+        : subagent?.disableBuiltin ? ['-c', 'agents.enabled=false'] : []
       // TOML literal strings keep their quotes through cmd.exe and npm's %* shim.
       return ['exec', ...(session ? ['resume', session] : []),
         ...images.flatMap(file => ['-i', file.path]),
         ...(session ? ['--json', '-c', "sandbox_mode='" + sandbox + "'"]
           : ['--json', '-s', sandbox]),
         ...(model && (agent === 'free' || model !== 'default') ? ['-m', model] : []),
-        ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), '--skip-git-repo-check', '-']
-    case 'copilot':
+        ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), ...extra, '--skip-git-repo-check', '-']
+    }
+    case 'copilot': {
       if (session) throw Error('Copilot does not support replies')
+      const extra = subagent?.enabled
+        ? ['--additional-mcp-config', '@' + subagent.mcpConfig,
+          '--allow-tool=tesseract(list_subagents)',
+          '--allow-tool=tesseract(start_subagent)',
+          '--allow-tool=tesseract(wait_for_subagents)']
+        : []
       return ['-s', '--no-ask-user', '--no-color', '--no-auto-update', '--disable-builtin-mcps',
         options.copilotEdits === false ? '--deny-tool=write' : '--allow-tool=write',
-        '--model', 'auto', ...directory, ...images.flatMap(file => ['--attachment', file.path])]
+        '--model', 'auto', ...directory, ...images.flatMap(file => ['--attachment', file.path]), ...extra]
+    }
     case 'gemini':
       return require('./gemini').args({ mode: options.geminiMode, model, effort, session, attachmentsDir: directory[1] })
     default: throw Error('Unknown agent')

@@ -197,3 +197,15 @@ test('terminal batches events, applies backpressure, restores UTF-8 and kills on
   close()
   assert.ok(shells.every(item => item.killed === 1))
 })
+
+test('saving retries while Windows briefly locks the file, and still reports a lasting problem', t => {
+  const { replaceFile } = require('../src/engine/store')
+  let calls = 0
+  const rename = t.mock.method(fs, 'renameSync', () => {
+    if (++calls < 3) throw Object.assign(Error('locked'), { code: 'EPERM' })
+  })
+  replaceFile('a', 'b')
+  assert.equal(calls, 3)
+  rename.mock.mockImplementation(() => { throw Object.assign(Error('full'), { code: 'ENOSPC' }) })
+  assert.throws(() => replaceFile('a', 'b'), { code: 'ENOSPC' })
+})

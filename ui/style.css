@@ -171,6 +171,21 @@ option:not(:checked)::checkmark {display:none}
 #project option[value=new]:not(:first-child)::before {content:''; position:absolute; inset:-6px 0 auto; border-top:1px solid var(--line)}
 #chosen-mark:empty {display:none}
 #effort-picker {flex:none; font-size:var(--sm)}
+#subagents-toggle {
+  flex:none; white-space:nowrap; font-size:var(--sm); gap:5px;
+  padding:6px 9px; border:1px solid var(--edge); color:var(--muted);
+  background:transparent; max-width:none;
+}
+#subagents-toggle .glyph {width:15px; height:15px; color:inherit}
+#subagents-toggle:hover:not(:disabled) {background:var(--hover); color:var(--text)}
+#subagents-toggle[aria-pressed=true] {
+  background:var(--accent-tint); border-color:var(--accent); color:var(--text);
+}
+#subagents-toggle[aria-pressed=true] .glyph {color:var(--accent)}
+#subagents-toggle[aria-pressed=true]:hover:not(:disabled) {
+  background:color-mix(in srgb,var(--accent-tint) 82%,var(--accent));
+}
+#subagents-toggle:disabled {opacity:.5; cursor:not-allowed}
 #models {width:min(380px,100vw - 20px); padding:6px; font-size:var(--mid); outline:none}
 #models [role=group]+[role=group] {margin-top:5px; border-top:1px solid var(--line)}
 #models h2 {padding:8px 9px 5px; font-size:var(--mid)}
@@ -200,6 +215,7 @@ option:not(:checked)::checkmark {display:none}
   .compose-wrap {padding:16px 12px 0}
   #composer #folder-picker span {display:none}
   #composer #agent-picker {max-width:38%}
+  #composer #subagents-toggle {padding:6px 7px}
   #start {padding:7px 9px}
 }
 
@@ -228,24 +244,40 @@ option:not(:checked)::checkmark {display:none}
 .running .glyph svg {stroke-width:2.6}
 @keyframes spin {to {transform:rotate(1turn)}}
 .failed,.minus,[data-kind=error] summary {color:var(--red)}
-.task.child {padding-left:calc(var(--indent) + var(--inset))}
-.task.parent::before,.task.child::before,.task.child::after {
-  content:""; position:absolute; pointer-events:none;
-  left:calc(var(--inset) + 11px); width:2px; bottom:0;
+.task[data-depth]:not([data-depth="0"]) {padding-left:calc(min(var(--depth, 0), 4) * var(--indent) + var(--inset))}
+.task.parent::before,.task.child::before,.task.child::after {display:none}
+.branch-guides {position:absolute; inset:0 auto 0 0; pointer-events:none}
+.branch-guide {position:absolute; top:0; bottom:0; width:var(--indent)}
+.branch-guide.stem::before {
+  content:""; position:absolute; top:0; bottom:0; left:calc(var(--inset) + 11px);
+  width:2px; background:var(--guide-color,var(--line));
 }
-.task.parent::before {top:41px; background:var(--claude)}
-.task.child:not(.last)::before {top:0; background:var(--claude)}
-.task.child::after {
-  top:0; height:24px; width:calc(var(--indent) - 16px);
-  border-bottom-left-radius:14px;
-  background:linear-gradient(110deg,var(--claude) 24%,var(--branch) 95%);
-  padding:0 0 2px 2px;
-  mask:linear-gradient(white,white) content-box exclude,linear-gradient(white,white);
+.branch-guide.elbow::before {
+  content:""; position:absolute; top:0; height:24px; left:calc(var(--inset) + 11px);
+  width:calc(var(--indent) - 16px); border-left:2px solid var(--guide-color,var(--line));
+  border-bottom:2px solid var(--guide-color,var(--line)); border-bottom-left-radius:12px;
 }
-.child:has(.claude) {--branch:var(--claude)}
-.child:has(.codex) {--branch:var(--codex)}
-.child:has(.copilot) {--branch:var(--copilot)}
-.child:has(.gemini) {--branch:var(--gemini)}
+.branch-guide.elbow.cont::after {
+  content:""; position:absolute; top:22px; bottom:0; left:calc(var(--inset) + 11px);
+  width:2px; background:var(--guide-color,var(--line));
+}
+.branch-parent-stem {
+  position:absolute; top:41px; bottom:0; pointer-events:none;
+  left:calc(min(var(--depth, 0), 4) * var(--indent) + var(--inset) + 11px);
+  width:2px; background:var(--agent,var(--line));
+}
+.subagent-count {color:var(--subtle)}
+#parent-link button,.subagent-row {
+  width:100%; display:flex; align-items:center; gap:9px; padding:8px 10px;
+  border-radius:9px; background:var(--hover); font-size:var(--mid); text-align:left;
+}
+#parent-link button:hover,.subagent-row:hover {background:var(--active)}
+#parent-link .mark,.subagent-row .mark {width:18px; height:18px; flex:none}
+#parent-link span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.subagent-row-text {flex:1; display:grid; gap:1px}
+.subagent-row-text strong {font-size:var(--mid); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.subagent-row-text small {color:var(--subtle)}
+#subagents-list {display:grid; gap:6px}
 #empty {display:grid; justify-items:center; text-align:center; gap:10px; padding:14vh 10px 20px; overflow-wrap:anywhere}
 #empty>.glyph,#empty>i .glyph {color:var(--muted); width:38px; height:38px}
 #empty h2 {font-size:1.35rem}
@@ -265,6 +297,8 @@ option:not(:checked)::checkmark {display:none}
   .task strong {max-width:56%; grid-row:1; grid-column:2}
   .task .preview {grid-row:2; grid-column:2}
   .task.child::after {height:26px}
+  .branch-guide.elbow::before {height:26px}
+  .branch-guide.elbow.cont::after {top:24px}
 }
 
 /* Review */

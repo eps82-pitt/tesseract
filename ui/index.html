@@ -58,6 +58,7 @@
           <span></span><i data-icon="down"></i>
           <select id="effort" aria-label="Effort"></select>
         </label>
+        <button type="button" class="picker switch" id="subagents-toggle" aria-pressed="false" data-icon="handoff" title="Allow this agent to start subagents"><span>Subagents</span></button>
         <button id="start" class="primary" data-icon="up" title="Start (Ctrl+Enter)">Start</button>
         <p id="agent-note" class="muted"></p>
       </form>
@@ -178,6 +179,7 @@
     </header>
     <div id="review" tabindex="0" aria-label="Task details">
       <section id="loading" class="muted" role="status" hidden></section>
+      <section id="parent-link" aria-label="Parent task" hidden></section>
       <section id="worktree-bar" aria-label="Task branch" hidden>
         <div class="wt-head">
           <i data-icon="branch"></i>
@@ -200,6 +202,7 @@
         <small id="read-only" hidden></small>
       </section>
       <section id="outcome"><h2>Result</h2><div id="result"></div></section>
+      <section id="subagents-section" hidden><h2>Subagents <span id="subagent-total"></span></h2><div id="subagents-list"></div></section>
       <section id="changes"><h2>Files changed <span id="total"></span></h2><p id="scope" class="muted"></p><div id="files"></div></section>
       <section id="activity"><h2>Steps <span id="step-count"></span></h2><div id="steps"></div></section>
     </div>

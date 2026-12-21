@@ -95,3 +95,7 @@ OmniRoute also lists services nobody set up. Some use the signed-in ChatGPT or D
 
 ## Free models: open problem (paused by the user on 2026-12-21)
 The OmniRoute key works and NVIDIA, OpenRouter and Google AI Studio are connected. Nemotron 3.5 Super answered and called a tool correctly when asked directly. Through the Codex CLI with its own CODEX_HOME nothing gets written: "unsupported call: apply_patch" (Codex doesn't know the model) and commands are "blocked by policy" (probably missing Windows sandbox settings in that separate config; not confirmed). Kimi K3.1 Pro on NVIDIA gave no reply within 100 seconds. OmniRoute also stopped once by itself mid-request, cause unknown. Hide Free models in the interface until one real task passes.
+
+## Free models in the interface: decided 2026-12-21
+- Model selection: yes. They appear last in the model menu, after Copilot, only when a key is saved, the project allows them and one real task has passed. Show at most five coding models chosen by us (candidates: Kimi K3.1 Pro, GLM 5.3, Nemotron 3.5 Super), each marked with its service. Never the full list of over 1,000.
+- Usage circle: no. Each service limits differently (NVIDIA per minute, OpenRouter per day, Groq per model), so one percentage would be made up. Leave Free models out of the sidebar's usage list entirely; this replaces the "—" row. When a service refuses because of its limit, say so on the task and offer another model.

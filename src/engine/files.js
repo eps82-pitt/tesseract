@@ -6,6 +6,7 @@ const { spawn } = require('node:child_process')
 const { isUtf8 } = require('node:buffer')
 const { randomUUID, createHash } = require('node:crypto')
 const { safeFile, gitEnv } = require('./git')
+const { replaceFile } = require('./store')
 
 const mb = 1024 * 1024
 const images = new Map(Object.entries({
@@ -62,7 +63,7 @@ function writeFile({ project, path: file, text, stamp }) {
     created = true
     try { fs.writeFileSync(fd, content) } finally { fs.closeSync(fd) }
     if (snapshot(project, name).stamp !== stamp) return conflict
-    fs.renameSync(temp, target)
+    replaceFile(temp, target)
     created = false
     return { ok: true, stamp: snapshot(project, name).stamp }
   } catch { return fail('Could not save the file. Check the folder permissions.') }
