@@ -43,7 +43,7 @@ async function readHandoff(file, log, mtime, time) {
   return job
 }
 
-async function terminal(session, file, size, mtime, time) {
+async function terminal(session, file, size, mtime, time, stale = time - mtime >= 2 * hour) {
   const start = Math.max(0, size - 512 * 1024)
   let skipPartial = start > 0
   const job = createJob('terminal-' + session, 'terminal', 'claude', '', '', iso(mtime))
@@ -90,12 +90,27 @@ async function terminal(session, file, size, mtime, time) {
   }
   job.lastActivity = iso(mtime)
   if (complete) stream.end(0, '', false, iso(mtime))
-  else if (time - mtime >= 2 * hour) finish(job, 'stopped', iso(mtime))
+  else if (stale) finish(job, 'stopped', iso(mtime))
   return job
 }
 
 async function list(dir) {
   try { return await fs.readdir(dir, { withFileTypes: true }) } catch { return [] }
+}
+
+// Claude lists its open chats here, one file per process.
+async function openChats(dir) {
+  const open = new Set()
+  for (const entry of await list(dir)) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    try {
+      const { pid, sessionId } = JSON.parse(await fs.readFile(path.join(dir, entry.name), 'utf8'))
+      if (!Number.isSafeInteger(pid) || pid <= 0) continue
+      try { process.kill(pid, 0) } catch (err) { if (err.code !== 'EPERM') continue }
+      open.add(sessionId)
+    } catch { /* Claude may be writing it, or has just closed. */ }
+  }
+  return open
 }
 
 function createWatcher(home, store, publish) {
@@ -108,6 +123,7 @@ function createWatcher(home, store, publish) {
     scanning = true
     try {
       const current = new Map()
+      const open = await openChats(path.join(home, '.claude', 'sessions'))
       const dirs = (await list(projects)).filter(e => e.isDirectory()).map(e => path.join(projects, e.name))
       for (const dir of [handoffs, ...dirs]) {
         const external = dir === handoffs
@@ -124,7 +140,10 @@ function createWatcher(home, store, publish) {
             if (!external && time - mtimeMs > 24 * hour) continue
             const log = external && path.join(dir, key + '.log')
             const info = log && await fs.lstat(log).catch(() => null)
-            const stamp = [size, mtimeMs, time - mtimeMs >= 2 * hour, info?.size, info?.mtimeMs].join('/')
+            // The five minutes cover a chat that isn't in Claude's list but is still working.
+            const idle = time - mtimeMs
+            const stale = idle >= 2 * hour || (!external && idle >= hour / 12 && !open.has(key))
+            const stamp = [size, mtimeMs, stale, info?.size, info?.mtimeMs].join('/')
             if (seen.get(file) === stamp) {
               current.set(file, stamp)
               continue
@@ -132,7 +151,7 @@ function createWatcher(home, store, publish) {
             if (!external && [...store.sessions.values()].includes(key)) continue
             const job = external
               ? await readHandoff(file, info?.isFile() && log, mtimeMs, time)
-              : await terminal(key, file, size, mtimeMs, time)
+              : await terminal(key, file, size, mtimeMs, time, stale)
             if (!job || job.id !== id || closed || store.ignored.has(id)) continue
             const old = store.jobs.get(id)
             if (old && old.source !== job.source) continue

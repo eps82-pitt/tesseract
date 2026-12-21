@@ -209,3 +209,30 @@ test('saving retries while Windows briefly locks the file, and still reports a l
   rename.mock.mockImplementation(() => { throw Object.assign(Error('full'), { code: 'ENOSPC' }) })
   assert.throws(() => replaceFile('a', 'b'), { code: 'ENOSPC' })
 })
+
+test('an unanswered chat is running only while its program is open', async t => {
+  const { createWatcher } = require('../src/engine/watch')
+  const home = fs.mkdtempSync(path.join(__dirname, 'workspace-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
+  const chats = path.join(home, '.claude', 'projects', 'demo'), open = path.join(home, '.claude', 'sessions')
+  fs.mkdirSync(chats, { recursive: true })
+  fs.mkdirSync(open)
+  const row = JSON.stringify({ type: 'user', cwd: home, timestamp: new Date().toISOString(), message: { content: 'ok' } }) + '\n'
+  for (const id of ['live', 'closed', 'crashed', 'fresh']) {
+    const file = path.join(chats, id + '.jsonl')
+    fs.writeFileSync(file, row)
+    const at = Date.now() / 1000 - (id === 'fresh' ? 60 : 600)
+    fs.utimesSync(file, at, at)
+  }
+  fs.writeFileSync(path.join(open, '1.json'), JSON.stringify({ pid: process.pid, sessionId: 'live' }))
+  fs.writeFileSync(path.join(open, '2.json'), JSON.stringify({ pid: 2 ** 31 - 1, sessionId: 'crashed' }))
+  fs.writeFileSync(path.join(open, '3.json'), '{half')
+  const store = { ignored: new Set(), sessions: new Map(), jobs: new Map() }
+  const watcher = createWatcher(home, store, job => job && store.jobs.set(job.id, job))
+  const status = () => Object.fromEntries([...store.jobs.values()].map(j => [j.id.slice(9), j.status]))
+  await watcher.scan()
+  assert.deepEqual(status(), { live: 'running', closed: 'stopped', crashed: 'stopped', fresh: 'running' })
+  fs.rmSync(path.join(open, '1.json'))
+  await watcher.scan()
+  assert.equal(status().live, 'stopped')
+})
