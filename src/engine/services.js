@@ -1,0 +1,152 @@
+'use strict'
+
+const { createAccounts, order } = require('./accounts')
+const { createOmniRoute } = require('./omniroute')
+const { checkVersions, appUpdateNote, tools } = require('./versions')
+const { findCli, toolRunner, cleanEnv } = require('./agents')
+
+const fail = error => ({ ok: false, error })
+
+function createServices({ data, home, agents, env, windows, spawn, execFile, desktop, safeStorage,
+  fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, switched, credits }) {
+  const files = Object.fromEntries(agents.map(a => [a.id, a.file]))
+  for (const name of ['gh', 'npm', 'winget']) {
+    files[name === 'gh' ? 'github' : name] = findCli(name, env, windows)
+  }
+  const run = toolRunner({ data, spawn, execFile, windows })
+  const omni = createOmniRoute({ data, home, env, windows, spawn, safeStorage, fetch, isLocalOnly })
+  const accounts = createAccounts({ data, env, files, execFile: run,
+    copilotConnected: id => credits(id) || [...jobs.values()].some(j => j.agent === 'copilot'
+      && (j.profile || 'default') === id && j.status === 'done') })
+  const profile = agent => accounts.list().find(a => a.agent === agent)?.active || 'default'
+  const removing = new Set()
+  function busy(agent, id) {
+    return [...jobs.values()].some(j => j.agent === agent && j.profile === id && ['queued', 'running'].includes(j.status))
+  }
+  function profileEnv(agent, id) {
+    if (removing.has(id)) throw Error('That profile is being removed.')
+    return accounts.profileEnv(agent, id)
+  }
+  function status() {
+    const { installed, running, keySaved } = omni.status()
+    return { installed, running, keySaved }
+  }
+
+  function accountAction(input) {
+    const { agent, action, profile: id, name } = input || {}
+    if (!order.includes(agent) || (id != null && typeof id !== 'string') || (name != null && typeof name !== 'string')) {
+      return fail('Choose a known service and profile.')
+    }
+    if (removing.has(id)) return fail('That profile is being removed.')
+    try {
+      if (action === 'update') {
+        const tool = tools.find(t => t.id === agent)
+        if (!tool) return fail('This tool does not have an update command.')
+        const [program, ...args] = tool.updateCommand.split(' ')
+        return desktop.interactive({ file: files[program], args }, 'Update ' + tool.name, refresh)
+      }
+      if (action === 'add' || action === 'rename') {
+        const result = action === 'add' ? accounts.add(agent, name) : accounts.rename(agent, id, name)
+        if (!result.ok) return result
+        refresh()
+        return { ok: true, profile: result.profile }
+      }
+      if (action === 'choose' || action === 'switch') {
+        if (agent !== 'github') {
+          if (!id) return fail('Choose a profile.')
+          const result = accounts.choose(agent, id)
+          if (!result.ok) return result
+          switched(agent)
+          refresh()
+          return { ok: true, active: result.active }
+        }
+        return desktop.interactive(accounts.command(agent, 'switch', name || id), 'Switch GitHub account', code => {
+          if (code === 0) switched(agent)
+          refresh()
+        })
+      }
+      if (agent === 'copilot' && ['remove', 'removeSignedOut'].includes(action)) {
+        if (!id || id === 'default' || !accounts.list().find(a => a.agent === agent).profiles.some(p => p.id === id)) {
+          return fail('Choose an extra Copilot profile.')
+        }
+        if (busy(agent, id)) return fail('Finish or stop tasks on this account first.')
+        // Copilot has no non-interactive logout command.
+        if (action === 'remove') return { ...fail('Sign out in Copilot first, then confirm removal.'), needsSignOut: true }
+        const result = accounts.remove(agent, id)
+        if (result.ok) {
+          switched(agent)
+          refresh()
+        }
+        return result
+      }
+      if (!['signin', 'signout', 'remove'].includes(action)) return fail('Choose a supported account action.')
+      const target = id || profile(agent)
+      const row = accounts.list().find(a => a.agent === agent)
+      if (!row.profiles.some(p => p.id === target)) return fail('Choose a known account profile.')
+      if (action === 'remove' && (!id || target === 'default')) return fail('The default account cannot be removed.')
+      if (action !== 'signin' && busy(agent, target)) return fail('Finish or stop tasks on this account first.')
+      const cmd = accounts.command(agent, action === 'remove' ? 'signout' : action, target)
+      const result = desktop.interactive(cmd, row.name + ' account', code => {
+        if (action === 'remove') removing.delete(target)
+        if (code === 0) {
+          try {
+            if (action === 'remove' && !busy(agent, target)) accounts.remove(agent, target)
+            switched(agent)
+          } catch { /* The profile remains listed if removal failed. */ }
+        }
+        refresh()
+      })
+      if (result.ok && action === 'remove') removing.add(target)
+      return result
+    } catch (err) {
+      return fail(err.code ? 'Could not change this account.' : err.message)
+    }
+  }
+
+  async function freeModels(input) {
+    const { action, key } = input || {}
+    try {
+      if (action === 'install') {
+        const args = ['install', '-g', '--ignore-scripts', '--include=optional', 'omniroute']
+        return desktop.interactive({ file: files.npm, args }, 'Install OmniRoute', refresh)
+      }
+      if (action === 'save' || action === 'remove') {
+        const result = action === 'save' ? omni.saveKey(key) : omni.removeKey()
+        if (!result.ok) return fail('Could not save the key. Check the key and Windows encryption.')
+        models.setFree([])
+      } else if (['start', 'dashboard', 'test', 'models'].includes(action)) {
+        if (['test', 'models'].includes(action) && !omni.hasKey()) return fail('Save an OmniRoute key first.')
+        const result = await omni.start()
+        if (!result.ok) return fail(result.error)
+        if (action === 'dashboard') await openDashboard()
+        if (action === 'test' || action === 'models') {
+          const result = await omni.models()
+          if (!result.ok) return fail('Could not read models. Check the server and saved key.')
+          models.setFree(result.models)
+        }
+      } else if (action !== 'status') return fail('Choose a supported Free models action.')
+      return { ok: true, ...status(), models: structuredClone(models.list('free')) }
+    } catch { return fail('Could not complete the OmniRoute request.') }
+  }
+
+  async function versions() {
+    const tools = await checkVersions({ files, execFile: run, env })
+    return { ok: true, appVersion, note: appUpdateNote, tools }
+  }
+
+  async function rows() {
+    const rows = await accounts.status()
+    rows.splice(4, 0, { agent: 'free', name: 'Free models', ...status() })
+    return rows
+  }
+
+  function askGemini(done) {
+    if (!files.gemini) return
+    run(files.gemini, ['usage', '--json'], { env: cleanEnv(env), timeout: 15000, maxBuffer: 65536, windowsHide: true },
+      (err, text) => { if (!err) done(text) })
+  }
+
+  return { files, run, profile, profileEnv, omni, askGemini, api: { accounts: rows, accountAction, freeModels, versions } }
+}
+
+module.exports = { createServices }

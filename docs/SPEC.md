@@ -1,0 +1,136 @@
+# Tesseract: spec
+
+The app is called **Tesseract** everywhere the user can see it (window, tray, notifications, installer, sidebar). Internal names such as `window.mc`, `MC_*`, `MISSION_CONTROL_JOB` and `~/.claude/mission-control` stay as they are.
+
+Its logo is a tesseract: a small square inside a larger one, corners joined, in even strokes that stay clear at 16 px.
+
+A Windows desktop app (Electron, plain JavaScript, no UI framework; the only runtime npm dependency is `node-pty`, and xterm.js is vendored in `ui/vendor`). The user is not a programmer by habit: they open a project, type a task, watch AI agents work by themselves, and review the result. It covers the everyday parts of an editor (see Workspace); debugging and language features stay in VS Code. See `research.md` for why.
+
+## Files and owners
+- Engine: `src/main.js`, `src/preload.js`, `src/engine/*.js`, `test/*.test.js`
+- Interface: `ui/index.html`, `ui/style.css`, `ui/app.js`, `ui/sample.js`
+
+## Agents
+Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot. It comes from `names` in `agents.js`; the interface keeps the order it receives.
+Each runs through its own official CLI, signed in by the user. Never read, copy or forward login tokens. Prompts always go through stdin, never the command line. Strip env vars starting with `CLAUDECODE` or `CLAUDE_CODE_` from children.
+- claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Never offer a mode that skips all permission checks.
+- codex: `codex exec --json -s workspace-write --skip-git-repo-check -`; follow-ups `codex exec resume <sessionId> --json --skip-git-repo-check -`.
+- copilot: `copilot -s --no-ask-user --no-color --no-auto-update --disable-builtin-mcps --allow-tool=write`. Plain text output. No follow-ups.
+- gemini: Antigravity CLI `agy`. If it is not on PATH, `available:false` with `note:"Not set up yet"`. Do not guess its flags; starting it returns a clear error for now.
+On Windows npm CLIs are `.cmd` files in `%APPDATA%\npm`; prefer those (VS Code puts a Copilot stub on PATH). `claude` may be an `.exe`.
+
+## Handoffs
+Claude hands work to helpers through a script that writes `~/.claude/mission-control/jobs/<id>.json`: `{id, helper, mode, folder, title, status: running|done|failed, started, ended?, result?, parent?}` and `<id>.log`. The engine sets env `MISSION_CONTROL_JOB=<job id>` on every agent it starts, and the script copies it to `parent`. Watch that folder and show these as jobs with `parentId`. A `running` file not updated for 2 hours counts as failed ("Stopped without finishing"). Claude sessions started in a terminal are read from `~/.claude/projects/*/*.jsonl` changed in the last 24 h (read-only, skip ones the app started, tolerate unknown lines, read only the tail of large files).
+
+## Data
+Job:
+```
+{ id, parentId|null, source:'app'|'handoff'|'terminal', agent:'claude'|'codex'|'copilot'|'gemini',
+  project (folder path), title (first line of the prompt, max 80 chars), prompt,
+  status:'running'|'needs-you'|'done'|'failed'|'stopped',
+  need:null|{kind:'question'|'permission', text},
+  started, ended|null, lastActivity (ISO strings), now (short current step),
+  result (final answer, markdown text), steps:[Step], filesChanged:[path], usage:{input,output,costUsd|null}, canReply:boolean }
+```
+Step: `{ id, at, kind:'read'|'edit'|'run'|'search'|'handoff'|'say'|'error', text, detail, ok:boolean|null }`. `text` is plain English: "Edited feed.js", "Ran the tests", "Searched for login". `detail` holds the command, diff or output, capped at 20 KB.
+Claude finishing with permission denials gives need.kind `permission`; a final message ending in a question gives `question`. Both set status `needs-you`. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
+
+## Bridge: `window.mc` (contextIsolation on, nodeIntegration off, sandbox on)
+```
+state() -> { projects:[{path,name,isGit}], jobs:[Job], agents:[{id,name,available,note}], settings, usage }
+start({project, agent, prompt}) -> {ok, id?, error?}
+reply({id, text}) -> {ok, error?}      // continues the same job
+stop(id) -> {ok}                       // ends the whole process tree of that job only
+remove(id) -> {ok}                     // finished jobs only; never touches project files
+changes(projectPath) -> { isGit, branch, files:[{path,status:'added'|'modified'|'deleted'|'renamed',additions,deletions}] }
+diff(projectPath, file) -> { text }    // unified diff; new files shown as added; max 200 KB
+addProject() -> {ok, path?}            // native folder picker
+removeProject(path) -> {ok}            // only forgets it
+openIn(projectPath, 'vscode'|'explorer') -> {ok, error?}
+saveSettings(partial) -> settings      // {claudeMode, theme:'dark'|'light', textSize:'small'|'normal'|'large', notify:boolean, defaultAgent}
+onUpdate(cb) -> unsubscribe            // cb({type:'job', job}) | {type:'state'}
+```
+usage: `{ today:{claude:{tokens,jobs}, codex:{tokens,jobs}, copilot:{jobs}, gemini:{jobs}} }`. Only report numbers the CLIs really give.
+First run: projects are the git folders directly inside `~/dev`, if it exists.
+
+## Safety
+Validate every bridge argument in the main process: project must be in the known list, job ids must exist, `diff` file must resolve inside the project. Block navigation and new windows; external https links open in the browser. Strict CSP, no remote content. The app never deletes project files, and only commits, pushes or edits a file when the user presses that button. It never force-pushes. Notify (if on) when a job finishes or needs the user and the window is not focused. Closing the window with jobs running asks whether to stop them or keep running in the tray.
+
+## Memory budget
+The app itself (all Electron processes, not the agents) stays under 250 MB private memory with 300 stored jobs and 3 running, and does not grow over time. An empty Electron window here measures about 150 MB.
+- One window, one renderer. Spellcheck off. No language server. Terminal code loads (main and renderer) only when the first terminal opens; the file list and open file are dropped when their view closes. The 250 MB budget is for the app with no terminal open.
+- In the tray, destroy the window and recreate it on open; the engine keeps running.
+- Keep only running jobs in full. For finished jobs hold a summary; `state()` and updates send `steps` as `[]` and `prompt`/`result` cut to 300 characters unless the job is running. Running jobs carry steps without `detail`, and only for the job last opened with `job(id)`; the interface fetches output when a step is opened. `job(id) -> Job` on the bridge returns the full record from disk when one is opened.
+- Never keep raw agent output. Read log files as streams, never whole. At most 500 steps per job: keep the first 50 and the latest 450.
+- The interface shows 40 "Earlier" rows and a "Show more" button, and drops a job's details when its panel closes.
+- `MC_MEM=<file>`: 20 s after load write total private MB per process type there, then quit.
+
+## Running at once
+Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it.
+
+## Choosing a model
+The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Default" (flag omitted).
+- `state().agents[].models: [{id, name, note, efforts:[string]}]`; `start({project, agent, model, effort, prompt})`. Validate model and effort against the list. Replies keep the job's model and effort. Job gains `model`, `effort`, and rows and the panel show the model name.
+- claude: aliases `fable`, `opus`, `sonnet`, `haiku` via `--model`, efforts low, medium, high, xhigh, max via `--effort`. Aliases follow the newest version; names carry the version ("Opus 5.6"), and a run that reports a newer model id updates it.
+- codex: read `~/.codex/models_cache.json`, entries with `visibility:"list"`, in file order, offering only the newest version of each type (6.2 Sol, not 6 Sol) and naming them that way, number first: slug, display_name, description, supported_reasoning_levels[].effort. Pass `-m <slug>` and `-c model_reasoning_effort=<effort>`. Read the file again when it changes. If missing, offer only "Default".
+- copilot: "Auto" only (`--model auto`). The student plan does not include choosing a model; note says so.
+- gemini: heading shown disabled with its note.
+Handoffs that Claude makes on its own use the helper's default model.
+
+## New project
+"New project" beside "Add project" (rename that one "Open folder"). It asks for a name in a small dialog, creates the folder in `settings.projectsFolder` (default `~/dev`, changeable in Settings), runs `git init`, adds it and selects it. `newProject(name) -> {ok, path?, error?}`: reject empty names, path separators, `..`, characters and reserved names Windows forbids, and names that already exist. Never overwrite.
+
+## Usage limits
+In the sidebar each agent has a small ring (about 18 px) filled by percent used of its 5-hour limit only (Copilot: monthly credits), with the percent beside it; the weekly limit appears only in the card. It keeps the agent's color, turns yellow from 80% and red from 95%, always with the number. Hover, focus or click opens a card with:
+- every limit window: name ("5-hour limit", "Weekly limit", "Monthly credits"), bar, percent used and percent left, reset time in local time;
+- tokens and jobs today;
+- the forecast: "At this pace you run out around 6:40 PM", or "At this pace you will not run out before it resets". Take pace from samples of the last 60 minutes in the same window (at least 3 samples over 10 minutes with a rise); otherwise say "Not enough activity to predict yet". Always worded as an estimate.
+- how old the reading is. After its reset time a reading counts as unknown until a new one arrives. Unknown shows an empty ring and "Shows after the next job", never 0%.
+Limits come as percentages, so never state "tokens left"; the card says "Claude and Codex report limits as percentages, not tokens".
+
+`state().usage.limits: { [agent]: { windows:[{id, name, usedPercent, resetsAt, forecast:null|{runsOutAt}|{lasts:true}}], readAt, note } }`. Keep samples in one small file in userData, 8 days at most.
+Sources, all local or through the user's own signed-in tool:
+- claude: stream-json lines `{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.21,"resetsAt":<unix s>},"seven_day":{...}}}}` (utilization is 0 to 1). Arrives only while the app runs a Claude job. Between jobs, every 5 minutes while the window is open, ask Claude Code's own `/usage` command (`claude -p --output-format json --no-session-persistence`, `/usage` on stdin): it answers locally, with no model call and no tokens. Never send a real prompt just to read limits.
+- codex: `rate_limits` in `token_count` events of the newest `~/.codex/sessions/**/*.jsonl`: `primary` and `secondary` with `used_percent`, `window_minutes` (300 is 5-hour, 10080 is weekly), `resets_at` (unix s). Read only file tails, every 60 s at most.
+- copilot: `gh api copilot_internal/user --jq .quota_snapshots.premium_interactions` (`percent_remaining`, `entitlement`, `remaining`) and `quota_reset_date`; at start and every 15 minutes while the window is open. Credits may be shown as numbers. If gh is missing or it fails: unknown with a note.
+
+## Light theme
+All text needs 4.5:1. Known faults: "All projects", "Settings" and "Ctrl N" in the sidebar were nearly invisible.
+
+## Workspace
+Five features. Every new bridge method takes exactly the arguments listed, validates them in the main process (known project, `safeFile` for paths), and returns `{ok:false, error}` in plain English on failure.
+
+### Views
+A tab row under the composer: **Tasks | Files | Changes**. Tasks is the present feed. Files and Changes act on the selected project; with "All projects" selected they use the composer's project and select it in the sidebar. Changes shows a count when there are any. A terminal button sits at the right end of the row (also Ctrl+`). Shortcuts: Ctrl+P go to file, Ctrl+Shift+F search, Ctrl+S save, all listed in button tooltips. Same quiet look as the rest of the app: same colors, radii, icons (`glyph` strokes) and menus.
+
+### Terminal
+A panel along the bottom of the main area, resizable by dragging or arrow keys on the grip, hideable without ending its shells. Tabs for several terminals, "+" for a new one, close button per tab. Opens in the selected project's folder. Copy with Ctrl+C when text is selected (otherwise it interrupts), Ctrl+V pastes, right click pastes. Colors and text size follow the app theme. Links open through the existing external path only. App shortcuts, except Ctrl+`, do not fire while a terminal has focus.
+- `termOpen({project, cols, rows}) -> {ok, id?, title?}`: `node-pty`, `powershell.exe -NoLogo`, cwd the project, `cleanEnv`, required lazily. At most 8.
+- `termInput({id, data})`, `termResize({id, cols, rows})`, `termClose(id)` (ends that whole process tree only), `terminals() -> [{id, project, title, buffer}]` so a recreated window can restore them. Buffer: last 200 KB per terminal.
+- Events through `onUpdate`: `{type:'term', id, data}` batched about every 16 ms, `{type:'term-exit', id, code}`. Pause the pty when the unsent backlog passes 1 MB.
+- Quitting ends all terminals.
+- CSP: xterm adds style elements, so `style-src` gains `'unsafe-inline'` (header and meta). `script-src 'self'` stays.
+
+### Files
+Left: a file tree (folders first, collapsed at first, lazily rendered). Right: the open file in an editor: monospaced textarea with line numbers, Tab inserts two spaces or a tab to match the file, Save button and Ctrl+S, a dot when unsaved, and a question (Save, Discard, Cancel; an in-page dialog, never `confirm`) before leaving unsaved edits, including when the window closes. Images show as previews. Binary or files over 1 MB say so and offer "Open in VS Code".
+- `files(project) -> {ok, files:[relative paths with /], truncated}`: `git ls-files -z --cached --others --exclude-standard`, existing files only; without git, a walk that skips `node_modules`, `.git` and links. At most 20,000.
+- `readFile(project, path) -> {ok, kind:'text'|'image'|'binary'|'large', text?, url?, stamp}`; `url` is a data URL for images up to 5 MB.
+- `writeFile({project, path, text, stamp}) -> {ok, stamp?, conflict?}`: existing files only. If the file changed since it was read, do not write; return `conflict:true` and let the user choose reload or overwrite (overwrite sends the new stamp from a fresh read). Keep the file's line endings and BOM. Files that are not valid UTF-8 count as binary. Write to a temp file beside it, then rename.
+
+### Search
+In the Files view, a box above the tree: typing filters file names; Enter or Ctrl+Shift+F searches text in all files. Results grouped by file with line number and the match highlighted; clicking opens the file at that line.
+- `search({project, text, matchCase}) -> {ok, results:[{path, line, text}], truncated}`: `git grep -n -I -z --fixed-strings --untracked` (`--no-index --exclude-standard` without git), text passed with `-e`. At most 1,000 results, each line cut to 300 characters.
+
+### Images and files in prompts
+In the composer and the reply box: paste an image, drop files, or press the paperclip. Each shows as a small chip with thumbnail or name and a remove button. Typing `@` lists the project's files to pick from and inserts `@path`.
+- `attach({name, data:Uint8Array}) -> {ok, file?}` for pasted or dropped content; `pickFiles() -> {ok, files}` native picker. Both copy into `<userData>/attachments/<uuid><safe ext>`, at most 20 MB each and 10 per message, and return `{id, name, image:boolean}`. Copies older than 30 days are removed at start.
+- `start` and `reply` accept `files:[id]`. The prompt gets a closing "Attached files:" list of `original name: full path`. claude: `--add-dir <attachments>`. codex: images through `-i`, placed before other options because it takes several values. copilot: `--add-dir <attachments>` and `--attachment` for images. When launching a `.cmd`, pass such paths through environment variables like `MC_LAUNCHER`, never as raw text on the command line. Queued jobs keep their files.
+
+### Commit and push
+The Changes view: branch name, a checkbox per changed file (all on), click a file for its diff, a message box, **Commit**, and **Push** with the number of commits waiting. "New branch" asks for a name. After a push to a GitHub remote on a branch other than the default, show "Open pull request" linking to `https://github.com/<owner>/<repo>/compare/<branch>?expand=1`.
+- `gitState(project) -> {ok, isGit, branch, detached, ahead, behind, upstream, remote, pullRequestUrl, files}`; never return credentials embedded in a remote URL.
+- `commit({project, files, message}) -> {ok, error?}`: only the chosen files (`git add -A -- <files>` then `git commit --only -F - -- <files>`, message on stdin; include both names of a rename). Hooks run. Never `--no-verify`. Other staged files stay staged.
+- `push(project) -> {ok, error?, pullRequestUrl?}`: `git push`, or `git push -u origin HEAD` without an upstream. Never force. `GIT_TERMINAL_PROMPT=0`, two-minute limit. A rejected push says the remote has newer commits; no automatic pull.
+- `newBranch({project, name}) -> {ok, error?}`: `git check-ref-format --branch`, then `git switch -c`.
+- Warn before committing files that look like secrets (`.env*`, `*.pem`, `credentials*.json`) and leave them unticked.
+- Refuse commit and branch actions while a merge or rebase is in progress, and show git's own message in short on failure.

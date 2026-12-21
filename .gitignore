@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.log
+review.md
+ui/.edge-check/

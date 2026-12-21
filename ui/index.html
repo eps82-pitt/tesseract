@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tesseract</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="sample.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="files.js"></script>
+  <script defer src="changes.js"></script>
+  <script defer src="terminal.js"></script>
+  <script defer src="attach.js"></script>
+</head>
+<body spellcheck="false">
+  <nav aria-label="Workspace">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path stroke-linejoin="round" d="M4 4h24v24H4zM11 11h10v10H11zM4 4l7 7M28 4l-7 7M28 28l-7-7M4 28l7-7"/>
+      </svg>
+      <strong>Tesseract</strong>
+      <button id="collapse" class="icon" data-icon="sidebar" aria-controls="projects"></button>
+    </div>
+    <button id="new" data-icon="plus" aria-label="New task" title="New task (Ctrl+N)" aria-keyshortcuts="Control+n"><span>New task</span><kbd>Ctrl N</kbd></button>
+    <button id="needs" data-icon="bell"><span>Needs you</span><b id="waiting">0</b></button>
+    <div class="project-list">
+      <h2>Projects</h2>
+      <button id="all" data-icon="grid" title="All projects" aria-label="All projects"><span>All projects</span></button>
+      <div id="projects"></div>
+      <div class="project-actions">
+        <button id="add" data-icon="folder" title="Open folder" aria-label="Open folder"><span>Open folder</span></button>
+        <button id="new-project" data-icon="plus" title="New project" aria-label="New project"><span>New project</span></button>
+      </div>
+    </div>
+    <section class="usage" aria-label="Usage today">
+      <h2>Usage today</h2>
+      <div id="usage"></div>
+    </section>
+    <button id="settings" data-icon="settings" aria-label="Settings" title="Settings"><span>Settings</span></button>
+  </nav>
+
+  <main>
+    <div class="compose-wrap">
+      <form id="composer">
+        <textarea id="prompt" rows="1" placeholder="What should get done?" aria-label="What should get done?" aria-keyshortcuts="Control+Enter" required></textarea>
+        <label class="picker" id="folder-picker" data-icon="folder">
+          <span></span><i data-icon="down"></i>
+          <select id="project" aria-label="Project"></select>
+        </label>
+        <button type="button" class="picker" id="agent-picker" aria-haspopup="listbox" aria-expanded="false" aria-controls="models">
+          <i id="chosen-mark"></i><span></span><i data-icon="down"></i>
+        </button>
+        <div id="models" popover="manual" role="listbox" aria-label="Choose a model" tabindex="-1"></div>
+        <label class="picker" id="effort-picker" hidden>
+          <span></span><i data-icon="down"></i>
+          <select id="effort" aria-label="Effort"></select>
+        </label>
+        <button id="start" class="primary" data-icon="up" title="Start (Ctrl+Enter)">Start</button>
+        <p id="agent-note" class="muted"></p>
+      </form>
+    </div>
+    <div class="workspace-bar">
+      <div id="tabs" role="tablist" aria-label="Project views">
+        <button id="tasks-tab" role="tab" aria-controls="feed" aria-selected="true">Tasks</button>
+        <button id="files-tab" role="tab" aria-controls="browser" aria-selected="false" tabindex="-1" title="Go to file (Ctrl+P)">Files</button>
+        <button id="changes-tab" role="tab" aria-controls="history" aria-selected="false" tabindex="-1">Changes <span id="change-count"></span></button>
+      </div>
+      <button id="toggle-shell" class="icon" data-icon="run" title="Toggle terminal (Ctrl+`)" aria-label="Toggle terminal" aria-expanded="false" aria-controls="terminal"></button>
+    </div>
+    <div id="feed" role="tabpanel" tabindex="-1" aria-labelledby="tasks-tab">
+      <section id="attention"><h2>Needs you <span></span></h2></section>
+      <section id="running"><h2>Running <span></span></h2></section>
+      <section id="recent"><h2>Since you left <span></span></h2></section>
+      <section id="earlier"><h2>Earlier <span></span></h2><button id="more" class="muted" hidden>Show more</button></section>
+      <div id="empty" hidden>
+        <i data-icon="folder"></i>
+        <h2></h2><p class="muted"></p>
+        <button id="first" class="primary" data-icon="folder">Open folder</button>
+      </div>
+    </div>
+    <section id="browser" class="workspace" role="tabpanel" aria-labelledby="files-tab" hidden>
+      <div id="explorer">
+        <div class="tools">
+          <input id="find" type="search" aria-label="Find a file or search text" title="Go to file (Ctrl+P). Press Enter to search in files." placeholder="Find a file" autocomplete="off">
+          <button id="case" aria-label="Match case" aria-pressed="false" title="Match case">Aa</button>
+          <button id="search-text" class="icon" data-icon="search" aria-label="Search in files" title="Search in files (Ctrl+Shift+F)"></button>
+        </div>
+        <div class="tools muted"><span id="tree-info" role="status"></span>
+          <button id="reload-tree" class="icon" data-icon="refresh" title="Refresh files" aria-label="Refresh files"></button>
+        </div>
+        <div id="tree" aria-label="Project files" role="group"></div>
+      </div>
+      <div id="document">
+        <div id="file-bar" class="tools" hidden>
+          <button id="back-files" class="icon" data-icon="folder" title="Show files" aria-label="Show files"></button>
+          <span id="filename"></span><span id="dirty" role="status" aria-label="Unsaved changes" title="Unsaved changes" hidden>●</span>
+          <button id="save" class="primary" title="Save (Ctrl+S)" disabled>Save</button>
+          <button id="close-file" class="icon" data-icon="close" title="Close file" aria-label="Close file"></button>
+        </div>
+        <p id="file-error" class="error" role="alert"></p>
+        <div id="file-preview" class="placeholder"></div>
+        <div id="editor" hidden>
+          <div id="numbers" aria-hidden="true"></div>
+          <textarea id="source" aria-label="File contents" aria-describedby="editor-tip" wrap="off" autocapitalize="off" autocomplete="off"></textarea>
+        </div>
+        <small id="editor-tip" hidden>Tab indents. Press Esc to return to the toolbar.</small>
+      </div>
+    </section>
+    <section id="history" class="workspace" role="tabpanel" aria-labelledby="changes-tab" hidden>
+      <div class="tools" id="git-bar">
+        <i data-icon="branch"></i><strong id="branch"></strong>
+        <button id="new-branch" data-icon="plus">New branch</button>
+        <button id="refresh-git" class="icon" data-icon="refresh" aria-label="Refresh changes" title="Refresh changes"></button>
+      </div>
+      <div id="git-status" role="status" class="muted"></div>
+      <div id="patches"></div>
+      <div id="publish">
+        <textarea rows="2" id="commit-message" placeholder="Describe your changes" aria-label="Commit message"></textarea>
+        <div class="tools">
+          <span id="checked" class="muted"></span>
+          <button id="commit" class="primary">Commit</button>
+          <button id="push" data-icon="up">Push <span></span></button>
+        </div>
+        <p id="git-error" class="error" role="alert"></p>
+        <div id="git-result" role="status"></div>
+      </div>
+    </section>
+    <section id="terminal" aria-label="Terminal" hidden>
+      <div id="term-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Terminal height"></div>
+      <div class="tools">
+        <div id="shells" role="group" aria-label="Open terminals"></div>
+        <button id="add-shell" class="icon" data-icon="plus" aria-label="New terminal" title="New terminal"></button>
+        <button id="hide-shell" class="icon" data-icon="down" aria-label="Hide terminal" title="Hide terminal (Ctrl+`)"></button>
+      </div>
+      <p id="term-error" class="error" role="alert"></p>
+      <div id="screens"></div>
+    </section>
+  </main>
+
+  <aside hidden aria-labelledby="title">
+    <div id="resize" role="separator" tabindex="0" aria-label="Task panel width" aria-orientation="vertical"></div>
+    <header>
+      <div class="meta"><i id="author"></i><span id="by"></span><i data-icon="right"></i><span id="where"></span>
+        <button id="task-menu" class="icon" data-icon="dots" aria-label="Task options" title="Task options" hidden></button>
+        <button id="close" class="icon" data-icon="close" aria-label="Close task" title="Close task (Esc)"></button>
+      </div>
+      <h1 id="title"></h1>
+      <div class="meta"><span id="status"></span><span id="elapsed"></span></div>
+    </header>
+    <div id="review" tabindex="0" aria-label="Task details">
+      <section id="loading" class="muted" role="status" hidden></section>
+      <section id="question" hidden>
+        <h2 data-icon="bell"></h2><p></p>
+        <div id="answer"></div>
+        <small id="read-only" hidden></small>
+      </section>
+      <section id="outcome"><h2>Result</h2><div id="result"></div></section>
+      <section id="changes"><h2>Files changed <span id="total"></span></h2><p id="scope" class="muted"></p><div id="files"></div></section>
+      <section id="activity"><h2>Steps <span id="step-count"></span></h2><div id="steps"></div></section>
+    </div>
+    <footer>
+      <div id="follow">
+        <form id="reply">
+          <textarea rows="1" id="message" placeholder="Ask a follow-up" aria-label="Ask a follow-up" required></textarea>
+          <button class="primary" data-icon="up" title="Send (Ctrl+Enter)" aria-label="Send"></button>
+        </form>
+      </div>
+      <div class="actions">
+        <button id="stop" data-icon="stop"><span>Stop</span></button>
+        <button id="retry" data-icon="refresh" hidden>Try again</button>
+        <button id="open" data-icon="external">Open in VS Code</button>
+      </div>
+    </footer>
+  </aside>
+  <section id="usage-card" role="dialog" aria-labelledby="usage-title" tabindex="-1" hidden>
+    <div class="meta"><h2 id="usage-title"></h2><small id="read-at"></small>
+      <button type="button" class="icon" data-icon="close" aria-label="Close usage details"></button>
+    </div>
+    <div id="limits"></div>
+    <p id="usage-note"></p>
+    <p id="totals"></p>
+    <small>Claude and Codex report limits as percentages, not tokens.</small>
+  </section>
+  <dialog id="create-project" aria-labelledby="project-title">
+    <form id="creation">
+      <h1 id="project-title">New project</h1>
+      <label>Project name<input id="project-name" autocomplete="off" required autofocus aria-describedby="destination"></label>
+      <small id="destination"></small>
+      <p role="alert" hidden></p>
+      <div class="actions"><button type="button" id="cancel-project">Cancel</button><button class="primary">Create project</button></div>
+    </form>
+  </dialog>
+  <dialog id="decision" aria-labelledby="decision-title" aria-describedby="decision-text">
+    <h1 id="decision-title"></h1><p id="decision-text"></p><div class="actions"></div>
+  </dialog>
+  <div id="actions-menu" popover="auto"><button></button><small>Project files won’t be touched.</small><p role="alert" class="error"></p></div>
+  <dialog id="options" aria-labelledby="settings-title">
+    <form id="preferences">
+      <div class="meta"><h1 id="settings-title">Settings</h1><button type="button" class="icon" data-icon="close" aria-label="Close settings" id="cancel"></button></div>
+      <label>New projects folder<input id="projectsFolder" required autocomplete="off"></label>
+      <label>Jobs running at once
+        <select id="maxRunning">
+          <option>1</option><option>2</option><option selected>3</option><option>4</option>
+          <option>5</option><option>6</option><option>7</option><option>8</option>
+        </select>
+        <small>Each running agent uses memory. Extra jobs wait for a free slot.</small>
+      </label>
+      <label>Claude permissions
+        <select id="claudeMode">
+          <option value="auto">Automatic</option>
+          <option value="acceptEdits">Allow file edits</option>
+          <option value="plan">Plan only</option>
+        </select>
+        <small id="mode-note"></small>
+      </label>
+      <label>Theme<select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+      <label>Text size<select id="textSize"><option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option></select></label>
+      <label><span><input type="checkbox" id="notify"> Notifications</span><small>Let me know when a task finishes or needs me while I’m away.</small></label>
+      <p role="alert" hidden></p>
+      <button class="primary">Save settings</button>
+    </form>
+  </dialog>
+  <div id="notice" role="alert" hidden><span></span><button class="icon" data-icon="close" aria-label="Dismiss"></button></div>
+</body>
+</html>

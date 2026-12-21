@@ -1,0 +1,97 @@
+# Settings: spec
+
+Builds on SPEC.md (same owners, style, safety and design rules). Build this only after the Workspace features exist.
+
+## Shape
+Settings becomes a full view, not a small dialog: section list on the left, one section at a time on the right, a search box on top. Ctrl+, opens it, Escape returns. Every change saves at once (no Save button) and shows "Saved" briefly; anything destructive or account-related asks first with an in-page dialog. Sections: Accounts, Agents, Usage, Projects and Git, Notifications, Appearance, Terminal and editor, Shortcuts, History and updates.
+All values are validated in `settings.js`; unknown or bad saved values fall back to defaults; old settings files keep working.
+
+## Accounts
+Order: Claude, Codex, Gemini, Copilot, then Free models, then GitHub. Free models comes last in the model picker and usage too.
+A row per service: logo, name, connection state, plan when reported, account label, and Sign in / Sign out / Switch.
+The app never reads, copies, stores or shows login tokens or credential files. It only runs each tool's own commands. Emails are shown only here, never logged or saved in jobs.
+- claude: `claude auth status --json` (`loggedIn`, `email`, `subscriptionType`), `claude auth login`, `claude auth logout`.
+- codex: `codex login status`, `codex login`, `codex logout`.
+- copilot: `copilot login`; there is no status command, so show "Connected" after a successful credits reading or job, else "Unknown".
+- github: `gh auth status --json hosts` if supported, else its text without the token line; `gh auth login --web`, `gh auth logout`, `gh auth switch --user <name>`.
+- gemini: `agy login`, `agy logout`; state from `agy login --status` (exit 0 is signed in).
+- Sign in opens the app's own terminal running that command, because these tools are interactive. The row refreshes when the command ends. Status checks: 15 s limit, run when the section opens, not on a timer.
+
+**Switching.** Extra accounts are named profiles, each with its own config folder under `<userData>/accounts/<agent>/<uuid>`, passed by environment: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`. "Default" sets nothing and uses the normal login. GitHub uses `gh auth switch`. Add (name it, then sign in), rename, choose, remove (asks; signs out first, then deletes only that profile folder after checking it is directly inside `accounts/<agent>`; never the default). A job records its profile, and replies use the same one. Switching is always manual: never rotate accounts automatically or suggest it when a limit is reached. Limits and samples are kept per profile. Terminal-session watching stays on the default Claude folder.
+
+## Gemini
+Replace the "not set up" stub. CLI `agy` 1.6 (installed by winget as `Google.AntigravityCLI`; also look in `%LOCALAPPDATA%\Microsoft\WinGet\Links` and its package folder, since PATH may be stale).
+Verified with a real signed-in run (samples: `docs/samples/gemini-run.jsonl`, `docs/samples/gemini-usage.json`; copy what tests need into `test/`):
+- Run: `agy --output-format stream-json --mode <plan|accept-edits|auto> --model <id> [--conversation <id>] [--add-dir <attachments>]` with the plain prompt on stdin. Do NOT pass `--print` or `-p`: they demand the prompt as an argument. Never `--dangerously-skip-permissions`.
+- Lines: `init` (has `conversation_id`), `step_update` (`step_type` user_input, tool, agent_response; `state` ACTIVE or DONE; join `text_delta` by `step_index`, one Step per `step_index`), `result` (`status` SUCCESS or ERROR, `response`, `error`, `usage`). Input tokens in the samples do not include `cache_read_tokens`; count new input, output and thinking.
+- Follow-ups: the same command with `--conversation <conversation_id>`.
+- Signed in: `agy login --status` exits 0. Sign in: `agy login`.
+- Models: `agy models` prints `id<TAB>name (Effort)`, for example `gemini-4-hydrogen-high<TAB>Gemini Hydrogen (High)`. The effort is the last part of the id. Show one model per name ("Gemini Helium", "Gemini Hydrogen") with its efforts in the effort control; "Default" means high.
+- Limits: `agy usage --json` gives `command.data.groups[].buckets[]` with `window` (`5h`, `weekly`), `remaining_fraction` and `reset_time`. It uses no tokens. Poll like Claude's `/usage`.
+
+## OmniRoute ("Free models")
+An extra agent, id `free`, name "Free models", using OmniRoute (npm `omniroute`, local server `http://127.0.0.1:20128/v1`). It runs through the Codex CLI with a separate `CODEX_HOME` at `<userData>/omniroute-codex` whose `config.toml` holds `model_provider = "omniroute"` and `[model_providers.omniroute]` with `base_url`, `env_key = "OMNIROUTE_API_KEY"`, `requires_openai_auth = false`, `wire_api = "responses"`. It must never use or change `~/.codex`.
+- Setup steps in Accounts: 1 Install (button; `npm install -g --ignore-scripts --include=optional omniroute` in the app terminal), 2 Start (the app runs it only while needed: starts it for a free-model job or the dashboard, stops it after 10 idle minutes, and ends only the process it started; OmniRoute listens on 0.0.0.0 without a key by default, so always set `OMNIROUTE_SERVER_HOST`, `HOST`, `HOSTNAME` and `API_HOST` to `127.0.0.1` and `REQUIRE_API_KEY=true`, then check the real listening address and stop it if it is anything else), 3 Open dashboard in the browser to add free API keys, 4 paste the OmniRoute key, stored with Electron `safeStorage` (main process only, never returned to the page, "Saved" and Remove shown), 5 Test connection via `GET /v1/models`.
+- Text in setup: use free API keys only; do not connect Claude, ChatGPT or Copilot subscriptions, because that can get those accounts banned; prompts and code go to outside companies that may keep them.
+- Per project "Allow free models" is off by default. Without it, `start` refuses `free` for that project and the picker explains why.
+- Models from `/v1/models`, searchable in the picker, at most 200, plus "Auto".
+
+## Agents
+- `enabledAgents`: turned-off agents disappear from the picker, sidebar usage and handoffs. At least one stays on.
+- `defaultChoice {agent, model, effort}` for all projects, and per project. This prefills the picker; the user can always change it.
+- Permissions: claude as now; codex `read-only` or `workspace-write`; copilot edits allowed or read-only; gemini plan, accept-edits, auto. Never offer a mode that skips every check.
+- Handoffs: `handoffs {enabled, first:'codex'|'copilot'}`. Pass `MISSION_CONTROL_HANDOFF=off|codex|copilot` to Claude jobs. The delegate script lives outside this repo and will read it.
+- `instructions`: up to 4,000 characters for all agents plus per-project text. Added to the start of a new job's prompt under "Standing instructions from the user:"; the job's own title and stored prompt stay as typed. Not repeated on replies.
+
+## Usage
+- `warnAt` 50 to 95 or off, default 80: one notification per agent, window and reset period, and none on first launch for limits already passed.
+- `onLimit`: `ask` (default), `wait`, `stop`. A job that ends on a usage limit gets status `needs-you`, need.kind `limit`, with buttons "Continue after reset (time)", "Use another agent", "Leave it". `wait` does the first by itself: the job becomes queued with `notBefore` at the reset time plus one minute, survives a restart, resumes the same session, and shows "Continues at 5:13 PM". At most three automatic continuations per job. "Use another agent" fills the composer with the prompt and a note that earlier changes may already be in the folder.
+
+## Projects and Git
+- `projects[path]`: default choice, instructions, `runCommand` (a Run button opens it in the terminal), allow free models. Opened from a project's menu and from Settings.
+- `branchPerTask` (off by default, also per project) and `branchName`, default `{agent}/{title}`, made safe and unique. When on, a new job in a Git project runs in its own worktree at `<userData>/worktrees/<project>-<id>` on a new branch from the current commit, so parallel tasks cannot overwrite each other. Uncommitted changes are not carried over; say so before starting when there are any. The job's Changes, Files, Terminal and "Open in" use that folder. The finished job offers "Open changes", "Merge into <branch>" (only when the main folder is clean; stop and explain on conflict, leaving nothing half-merged) and "Remove copy" (asks when it holds uncommitted or unmerged work; never forces without that answer). Branches are never deleted automatically.
+
+## Notifications
+Per event (finished, failed, needs you, limit warning) on or off, sound on or off, quiet hours from and to (may cross midnight; needs-you notices wait until they end).
+
+## Startup and closing
+Open with Windows (`app.setLoginItemSettings`, packaged app only; explain when run from source), start hidden in tray, and what closing does while tasks run: ask, keep in tray, quit.
+
+## Appearance
+Theme dark, light or match Windows (live changes); accent from six tested choices with 4.5:1 text contrast in both themes; density comfortable or compact; text size as now.
+
+## Terminal and editor
+Shell: detected ones only (Windows PowerShell, PowerShell 7, Command Prompt, Git Bash); terminal font size 10 to 24. "Open in": detected ones of VS Code, Cursor, Visual Studio, File Explorer.
+
+## Shortcuts
+A list of every app shortcut, each changeable by pressing new keys. Refuse duplicates and keys Windows or text editing need; reset one or all.
+
+## History and updates
+- Keep tasks: 100, 300 (default) or 1,000, and "Clear finished tasks" (asks; app records only, never project files or the agents' own histories). A search box over past tasks (title, prompt, result) above Earlier.
+- Export and import settings as JSON, without keys, accounts or project paths unless ticked.
+- About: app version and each agent tool's version with "Check for updates": show the installed and newest version of each tool and offer its own update command in the terminal. The app itself has no update server yet, so say "Updates are installed by hand for now".
+
+## Bridge additions
+`accounts()`, `accountAction({agent, action, profile?, name?})`, `freeModels({action, key?})`, `projectSettings({project, values})`, `limitChoice({id, choice})`, `worktree({id, action})`, `clearHistory()`, `searchJobs(text)`, `exportSettings(options)`, `importSettings()`, `versions()`. Exact parameters, validated in main, plain-English errors.
+
+## Decisions where this differs from SPEC.md (this file wins)
+- Retention: up to 1,000 stored tasks. Summaries only stay in memory, so the 250 MB budget must also hold with 1,000 tasks.
+- Attachments: each message gets its own folder `<userData>/attachments/<job id>/`, and only that folder is passed to the agent. Move files there when the task starts.
+- Copilot cannot resume. For it, "Continue after reset" starts a new task with the original prompt plus "Some of this may already be done; check the folder first", linked to the old one.
+- `termOpen` gains `shell` (an id from the detected list) and `openIn` accepts any detected editor id. Never accept a path from the page.
+- Worktree folder: `<userData>/worktrees/<first 24 safe characters of the folder name>-<first 8 of the job id>`. Turn on `core.longpaths` for that worktree's commands.
+- Merge conflict: `git merge --abort`, then confirm the branch, commit and clean state equal those recorded before. If not, stop and show exactly what to check. Never reset or clean.
+- `state().usage` reports the profile in use for each agent (`profile` id beside its limits). Samples are stored under `<agent>/<profile>.<window>`; existing samples belong to the default profile.
+- Profiles exist for claude, codex and copilot only. Gemini has one account (sign out and in to change it). GitHub uses `gh auth switch`, which also changes git pushes and the credits reading; say so before switching.
+- Free models: usage shows tasks today and "Free limits vary by service", with no circle percentage and no forecast.
+- Finding tools: `agy.exe` from PATH, then `WinGet\Links\agy.exe`, then `WinGet\Packages\Google.AntigravityCLI_*\agy.exe`. `omniroute.cmd` from `%APPDATA%\npm`, then PATH.
+
+## Finished modules to connect (do not rewrite)
+`accounts.js`, `gemini.js`, `versions.js` are written, reviewed and tried against the real tools. On Windows their `execFile` argument must be a wrapper that starts the tool through `launch()` from `agents.js`: Node cannot run `codex.cmd`, `copilot.cmd` or `npm.cmd` directly, and with plain `execFile` they only return "Unknown". Pass full paths from `findCli` in `files` (`claude, codex, gemini, copilot, github: gh, npm, winget`).
+`worktrees.js`, `omniroute.js` and `rules.js` are finished too. `merge()` returns `needsCommit` when the task's copy has uncommitted work: offer "Commit and merge" there, using the task title as the message.
+
+## Free models: only services the user added with an API key
+OmniRoute also lists services nobody set up. Some use the signed-in ChatGPT or Devin tools on this computer (`cxa/`, `dva/`), others imitate websites (`cfp/`, `ddgw/`, `veo-free/`), and `auto` can choose any of them. So `models()` keeps only ids whose first part is on a fixed list of official API-key services: `openrouter` (only ids ending in `:free`), `nvidia`, `groq`, `gemini`, `cohere`, and `zai` (only its Flash models). Services that bill, such as DeepSeek, Mistral and Cerebras, stay off the list. Never offer or send `auto`, `auto/*` or `no-think/*`, and `start` refuses anything outside the list. This replaces "plus Auto" above. If the list is empty say "Add a free API key in OmniRoute first".
+
+## Free models: open problem (paused by the user on 2026-12-21)
+The OmniRoute key works and NVIDIA, OpenRouter and Google AI Studio are connected. Nemotron 3.5 Super answered and called a tool correctly when asked directly. Through the Codex CLI with its own CODEX_HOME nothing gets written: "unsupported call: apply_patch" (Codex doesn't know the model) and commands are "blocked by policy" (probably missing Windows sandbox settings in that separate config; not confirmed). Kimi K3.1 Pro on NVIDIA gave no reply within 100 seconds. OmniRoute also stopped once by itself mid-request, cause unknown. Hide Free models in the interface until one real task passes.
