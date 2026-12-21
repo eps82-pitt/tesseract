@@ -6,7 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto')
 const { StringDecoder } = require('node:string_decoder')
-const { names, validId, discover, command, launch, cleanEnv } = require('./agents')
+const { names, validId, discover, command, launch, cleanEnv, killTree } = require('./agents')
 const { parser, createJob, now, short, limit, finish, addStep } = require('./parse')
 const { createStore, usage } = require('./store')
 const { createGit } = require('./git')
@@ -28,7 +28,7 @@ const message = text => typeof text === 'string' && !!text.trim() && !text.inclu
 const SUBAGENT_AGENTS = ['claude', 'codex', 'gemini', 'copilot']
 const MAX_SUBAGENTS_ACTIVE = 3
 const MAX_SUBAGENTS_TOTAL = 10
-const MAX_PIPE_BYTES = 256 * 1024
+const MAX_PIPE_BYTES = 1024 * 1024
 const SUBAGENT_WAIT_MS = 45000
 const BEST_FOR = {
   claude: 'Complex architecture, careful refactoring, and multi-file reasoning',
@@ -105,6 +105,9 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   }
   const accountState = id => (accountStateOverride ? accountStateOverride(id) : services.accountState(id))
   const isReadOnlyJob = job => {
+    // Settings may change while a task runs, but its own rights don't.
+    const started = active.get(job.id)?.readOnly
+    if (started !== undefined) return started
     if (job.readOnly) return true
     if (job.agent === 'claude') return values.claudeMode === 'plan'
     if (job.agent === 'codex') return values.codexMode === 'read-only'
@@ -386,7 +389,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     try {
       const child = launch(spawn, claude.file, ['-p', '--output-format', 'json', '--no-session-persistence'], data,
         { ...env, ...profileEnv('claude', account), MISSION_CONTROL_JOB: 'usage' }, windows)
-      const timer = setTimeout(() => child.kill(), 30000)
+      const timer = setTimeout(() => killTree(spawn, child, env, windows), 30000)
       let out = ''
       child.stdout.on('data', chunk => { out = limit(out + chunk) })
       child.stderr.resume()
@@ -557,12 +560,15 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       profileEnv(job.agent, job.profile)
       if (reply && !sessions.has(job.id)) return fail('There is no session to resume.')
       const legacy = reply && job.model === undefined && job.effort === undefined
-      if (!legacy && !models.valid(job) && !(job.agent === 'free' && reply)) return fail('Invalid model or effort')
+      if (!legacy && !models.valid(job)) return fail('Invalid model or effort')
       const files = attachments.resolve(ids)
       if (!job.subagent && slotCount() >= values.maxRunning) return enqueue(job, reply, files.map(file => file.id))
       if (job.agent === 'free') return runFree(job, reply, ids)
       return startChild(job, reply, files, legacy)
-    } catch (err) { return fail(err.code ? 'Could not launch this task.' : err.message) }
+    } catch (err) {
+      if (!active.has(job.id)) revokeSubagentToken(job.id)
+      return fail(err.code ? 'Could not launch this task.' : err.message)
+    }
   }
 
   async function runFree(job, reply, ids) {
@@ -573,11 +579,6 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       const result = await omni.acquire()
       if (!result.ok) return fail(result.error)
       acquired = true
-      if (!models.valid(job)) {
-        const list = await omni.models()
-        if (!list.ok) return fail('Could not check the free model.')
-        models.setFree(list.models)
-      }
       if (closed || proc.stopping) return fail('Task cancelled.')
       const denied = permission(job)
       if (denied) return denied
@@ -626,11 +627,12 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     if (job.agent === 'free') environment = omni.childEnv(environment)
     if (job.worktree) Object.assign(environment, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.longpaths', GIT_CONFIG_VALUE_0: 'true' })
     const files = attachments.move(selected, reply ? randomUUID() : job.id)
-    const args = command(job.agent, effectiveOptions(job), sessions.get(job.id), legacy ? null : job, models, files, subagentOpts)
+    const args = command(job.agent, { ...effectiveOptions(job), ownCodexHome: !!environment.CODEX_HOME }, sessions.get(job.id), legacy ? null : job, models, files, subagentOpts)
     if (files.length) prompt += '\n\nAttached files:\n' + files.map(file => file.name + ': ' + file.path).join('\n')
     const child = launch(spawn, agent.file, args, job.worktree ? job.folder : job.project, environment, windows)
     delete job.notBefore
-    const proc = { child, stopping: false, subagent: !!job.subagent, parentId: job.parentId || null }
+    const readOnly = isReadOnlyJob(job)
+    const proc = { child, readOnly, stopping: false, subagent: !!job.subagent, parentId: job.parentId || null }
     active.set(job.id, proc)
     if (reply) {
       addStep(job, { at: now(), kind: 'say', text: 'You replied', detail: limit(reply), ok: true })
@@ -674,6 +676,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
         }
       }
       job.canReply = sessions.has(job.id)
+      if (!job.subagent && ['stopped', 'failed'].includes(job.status)) stopChildren(job.id)
       if (job.status === 'failed' && stream.usageError) {
         if (!job.subagent) {
           job.status = 'needs-you'
@@ -690,7 +693,6 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       persist(job)
       changed(job)
       notifyWaiters(job.id)
-      if (!job.subagent && job.status !== 'done') stopChildren(job.id)
       completed(job)
       drain()
     }
@@ -866,7 +868,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
         settings: structuredClone(values), usage: { ...usage(jobs.values()), limits: limits.state() },
         shells: detected.shells.map(describe), editors: detected.editors.map(describe), packaged,
         agents: agents.map(({ id, name, available, note }) => ({
-          id, name, available, note, enabled: enabled(id), models: structuredClone(models.list(id))
+          id, name, ...(id === 'free' && available && !omni.hasKey()
+            ? { available: false, note: 'Not set up yet' } : { available, note }), enabled: enabled(id), models: structuredClone(models.list(id))
         }))
       }
     },
@@ -967,7 +970,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       ready = true
       drain()
     },
-    running: () => active.size,
+    running: () => active.size + desktop.working(),
     async stopAll() {
       for (const id of queued.keys()) if (!jobs.get(id).notBefore) endWaiting(id)
       return (await Promise.all([...active.keys()].map(stop))).every(r => r.ok)

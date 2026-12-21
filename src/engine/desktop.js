@@ -103,7 +103,7 @@ function createDesktop({ env, userEnv = env, windows, update, pty, spawn, openFo
     return result
   }
 
-  return { interactive, openIn, termOpen, terminals, close() { terminal?.close() } }
+  return { working: () => terminal?.working() || 0, interactive, openIn, termOpen, terminals, close() { terminal?.close() } }
 }
 
 module.exports = { detect, createDesktop }

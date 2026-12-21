@@ -75,7 +75,7 @@ function mark(id) {
     logo.src = 'logos/' + id + '.svg';
     logo.alt = '';
     el.append(logo);
-  }
+  } else if (id === 'free') el.append(icon('key'));
   return el;
 }
 
@@ -200,8 +200,10 @@ function resolvedTheme() {
 osLight.onchange = () => {
   if (data?.settings?.theme === 'system') render();
 };
-function visibleAgents() {
-  return data.agents.filter(a => a.enabled !== false && (typeof SHOW_FREE_MODELS === 'undefined' || SHOW_FREE_MODELS || a.id !== 'free'));
+// Free models only count for a project that allows them. They share no single limit, so the sidebar leaves them out.
+function visibleAgents(project) {
+  return data.agents.filter(a => a.enabled !== false &&
+    (a.id !== 'free' || a.available && data.settings.projects?.[project]?.allowFreeModels));
 }
 function editorInfo() {
   const id = data?.settings?.editor || 'vscode';
@@ -369,19 +371,17 @@ function usage() {
     };
     return button;
   }, (button,a) => {
-    const isFree = a.id === 'free';
-    const limits = isFree ? [] : windows(a.id);
+    const limits = windows(a.id);
     for (const w of limits) reset = Math.min(reset,date(w.resetsAt));
     // The circle shows the 5-hour limit only; the card adds the weekly one. Copilot has just a monthly limit.
-    const shown = isFree ? null : limits.find(w => w.name === '5-hour limit') || limits.find(w => w.name === 'Monthly credits');
+    const shown = limits.find(w => w.name === '5-hour limit') || limits.find(w => w.name === 'Monthly credits');
     const used = shown?.usedPercent;
     button.classList.toggle('warning',used >= 80);
     button.classList.toggle('critical',used >= 95);
     button.style.setProperty('--used',shown ? used + '%' : '0%');
-    button.setAttribute('aria-label',a.name + ' usage · ' + (isFree ? 'Free limits vary by service' :
-      shown ? shown.name + ' ' + percent(used) + ' used' : a.note || unknown));
+    button.setAttribute('aria-label',a.name + ' usage · ' + (shown ? shown.name + ' ' + percent(used) + ' used' : a.note || unknown));
     button.setAttribute('aria-expanded',anchor === button);
-    write(button.lastChild,isFree ? '—' : shown ? percent(used) : '—');
+    write(button.lastChild,shown ? percent(used) : '—');
   });
   clearTimeout(resetTimer);
   if (reset < Infinity) resetTimer = setTimeout(usage,Math.min(2147483647,reset-Date.now()+1));
@@ -420,8 +420,8 @@ function renderUsage() {
   });
   const note = reading?.note || data.agents.find(a => a.id === id)?.note;
   const profileNote = reading?.profile && reading.profile !== 'default' ? 'Profile: ' + reading.profile : '';
-  write($('#usage-note'),[id === 'free' ? 'Free limits vary by service' : !limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
-  const tokens = id === 'free' || today?.tokens == null ? '' : today.tokens.toLocaleString() + ' tokens · ';
+  write($('#usage-note'),[!limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
+  const tokens = today?.tokens == null ? '' : today.tokens.toLocaleString() + ' tokens · ';
   write($('#totals'),'Today · ' + tokens + (today?.jobs ?? 0) + (today?.jobs === 1 ? ' job' : ' jobs'));
   positionUsage();
 }
@@ -486,8 +486,7 @@ function pickers() {
 function choice() {
   const path = projectSelect.value;
   const saved = data.settings.modelByProject[path] || data.settings.projects?.[path]?.defaultChoice || data.settings.defaultChoice;
-  const allowFree = !!data.settings.projects?.[path]?.allowFreeModels;
-  const agent = saved && visibleAgents().find(a => a.id === saved.agent && a.available && (a.id !== 'free' || allowFree));
+  const agent = saved && visibleAgents(path).find(a => a.id === saved.agent && a.available);
   const model = agent?.models.find(m => m.id === saved.model);
   if (model) return {agent,model,effort:model.efforts.includes(saved.effort) ? saved.effort : ''};
 }
@@ -581,17 +580,16 @@ function buildModels(last = false) {
   const picked = choice(), active = models.querySelector('.highlight')?.key;
   models.replaceChildren();
   let match, count = 0;
-  for (const agent of visibleAgents()) {
+  for (const agent of visibleAgents(projectSelect.value)) {
     const group = create('div');
     group.setAttribute('role','group');
     group.setAttribute('aria-label',agent.name);
     const heading = create('h2');
     heading.append(mark(agent.id),agent.name);
     group.append(heading);
-    const freeBlocked = agent.id === 'free' && !data.settings.projects?.[projectSelect.value]?.allowFreeModels;
-    if (!agent.available || !agent.models.length || freeBlocked) {
+    if (!agent.available || !agent.models.length) {
       group.setAttribute('aria-disabled','true');
-      heading.append(create('small','',freeBlocked ? 'Allow in project settings' : agent.note || 'Unavailable'));
+      heading.append(create('small','',agent.note || 'Unavailable'));
     } else for (const model of agent.models) {
       const option = create('div','model');
       option.id = 'model-' + count++;

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
-const { createOmniRoute, validModelId, maxModels } = require('../src/engine/omniroute')
+const { createOmniRoute, validModelId, freeModels } = require('../src/engine/omniroute')
 
 function fakeStorage(available = true) {
   return {
@@ -112,6 +112,9 @@ test('finds command and writes separate Codex config never under ~/.codex', t =>
   assert.match(toml, /env_key = "OMNIROUTE_API_KEY"/)
   assert.match(toml, /requires_openai_auth = false/)
   assert.match(toml, /wire_api = "responses"/)
+  assert.match(toml, /\[windows\]\r?\nsandbox = "unelevated"/)
+  const catalog = JSON.parse(fs.readFileSync(path.join(written.codexHome, 'models.json'), 'utf8'))
+  assert.deepEqual(catalog.models.map(m => m.slug), freeModels.map(m => m.id))
 
   const bad = setup(t, { home, data: path.join(home, '.codex') })
   assert.throws(() => bad.manager.writeConfig(), /never ~\/\.codex/)
@@ -229,23 +232,12 @@ test('uses external server only if it answers on 127.0.0.1 only and never stops 
   localOnly.manager.close()
 })
 
-test('lists at most 200 validated model ids without duplicates', async t => {
-  const items = [
-    { id: 'bad model with space' },
-    { id: '../escape' },
-    { id: '-leading-dash' },
-    { id: 'good/model-a:1' },
-    { id: 'good/model-a:1' },
-    ...Array.from({ length: 220 }, (_, i) => ({ id: 'provider/m-' + i }))
-  ]
+test('offers only the tested models, whatever OmniRoute lists', async t => {
+  const ids = ['auto', 'cxa/gpt', 'nvidia/other', freeModels[0].id, freeModels[0].id]
   const { manager } = setup(t, {
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ data: items }) })
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ data: ids.map(id => ({ id })) }) })
   })
-  const res = await manager.models()
-  assert.equal(res.ok, true)
-  assert.equal(res.models.length, maxModels)
-  assert.equal(res.models[0].id, 'good/model-a:1')
-  assert.equal(res.models[1].id, 'provider/m-0')
+  assert.deepEqual(await manager.models(), { ok: true, models: [freeModels[0]] })
   assert.equal(validModelId('openai/gpt-5:free'), true)
   assert.equal(validModelId('bad;rm -rf'), false)
 })

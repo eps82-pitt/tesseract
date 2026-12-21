@@ -236,3 +236,27 @@ test('an unanswered chat is running only while its program is open', async t => 
   await watcher.scan()
   assert.equal(status().live, 'stopped')
 })
+
+test('a finished update keeps its output until its tab is closed, and only a running one blocks closing', () => {
+  const { createTerminals } = require('../src/engine/terminals')
+  const events = [], codes = [], shells = []
+  const pty = { spawn: () => {
+    const shell = { onData(fn) { this.data = fn }, onExit(fn) { this.exit = fn }, kill() { assert.fail('Already ended') } }
+    shells.push(shell)
+    return shell
+  } }
+  const terms = createTerminals({ env: {}, pty, update: e => events.push(e) })
+  const open = () => terms.termOpen({ project: 'p', cols: 80, rows: 24 }, { file: 'npm', args: [], name: 'Update', onExit: c => codes.push(c) })
+  const { id } = open()
+  assert.equal(terms.working(), 1)
+  shells[0].data('added 1 package')
+  shells[0].exit({ exitCode: 1 })
+  assert.equal(terms.working(), 0)
+  assert.deepEqual(codes, [1])
+  assert.match(terms.terminals()[0].buffer, /added 1 package[^]*error \(code 1\)/)
+  assert.deepEqual(events.at(-1), { type: 'term-exit', id, code: 1, keep: true })
+  assert.equal(terms.termInput({ id, data: 'x' }).ok, true)
+  for (let i = 1; i < 8; i++) open()
+  assert.equal(open().ok, true, 'a finished tab makes room')
+  assert.equal(terms.terminals().some(t => t.id === id), false)
+})

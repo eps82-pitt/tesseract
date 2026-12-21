@@ -79,6 +79,14 @@ test('Copilot preserves plain text, empty lines, CRLF and final unterminated lin
   assert.equal(job.canReply, false)
 })
 
+test('Copilot text hides the subagent token while it is still running', () => {
+  const job = createJob('id', 'app', 'copilot', 'dir', 'Hi')
+  const stream = parser(job, undefined, undefined, { sanitize: (key, value) => typeof value === 'string' ? value.replaceAll('secret', '[hidden]') : value })
+  stream.write('token secret\n')
+  assert.equal(job.result, 'token [hidden]')
+  assert.equal(JSON.stringify(job).includes('secret'), false)
+})
+
 test('error events are failures and long step detail ends on a UTF-8 boundary', () => {
   const { job, stream } = fixture('codex')
   stream.record({ type: 'item.completed', item: { type: 'command_execution', command: 'a', aggregated_output: '🚦'.repeat(6000) } })

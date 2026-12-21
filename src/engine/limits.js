@@ -244,6 +244,13 @@ function createLimits({ data, home, env, execFile, refresh, windowOpen, askClaud
     }
     if (agent === 'copilot' || agent === 'github') nextCopilot = 0
     if (agent === 'claude') nextClaude = 0
+    if (agent === 'gemini') {
+      // Gemini has one sign-in, so the old numbers belong to somebody else.
+      for (const key of Object.keys(history)) if (key.startsWith('gemini/')) delete history[key]
+      dirty = true
+      save()
+      nextGemini = 0
+    }
     if (timer) poll()
   }
   return { state, claude, switched,

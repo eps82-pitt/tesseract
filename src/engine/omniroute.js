@@ -9,7 +9,11 @@ const { replaceFile } = require('./store')
 const defaultPort = 20128
 const defaultHost = '127.0.0.1'
 const idleMs = 10 * 60 * 1000
-const maxModels = 200
+// Only models that finished a real coding task, on services reached with the user's own free key.
+// OmniRoute's other entries can use signed-in accounts or imitate websites, so nothing else is accepted.
+const freeModels = [
+  { id: 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super' }
+]
 const maxKeyLen = 512
 
 const validModelId = id =>
@@ -27,17 +31,47 @@ function sameOrInside(target, folder, windows) {
   return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + (windows ? '\\' : path.sep)))
 }
 
-function codexConfig(baseUrl) {
+function codexConfig(baseUrl, catalog) {
   return [
     'model_provider = "omniroute"',
+    `model_catalog_json = ${JSON.stringify(catalog)}`,
+    'web_search = "disabled"',
+    '',
+    '[windows]',
+    // "elevated" asks for administrator rights for every separate Codex folder.
+    'sandbox = "unelevated"',
+    '',
+    '[agents]',
+    'enabled = false',
     '',
     '[model_providers.omniroute]',
+    'name = "OmniRoute"',
     `base_url = ${JSON.stringify(baseUrl)}`,
     'env_key = "OMNIROUTE_API_KEY"',
     'requires_openai_auth = false',
     'wire_api = "responses"',
     ''
   ].join('\n')
+}
+
+// Without this Codex gives models it does not know tools they cannot use, and no file gets written.
+function modelCatalog() {
+  return JSON.stringify({ models: freeModels.map(({ id, name }) => ({
+    slug: id, display_name: name, description: '', visibility: 'hide', supported_in_api: true, priority: 11,
+    default_reasoning_level: null, supported_reasoning_levels: [], default_reasoning_summary: 'none',
+    supports_reasoning_effort_updates: false, support_verbosity: false, default_verbosity: null,
+    shell_type: 'shell_command', apply_patch_tool_type: null, tool_mode: null, multi_agent_version: null,
+    web_search_tool_type: 'text_and_image', experimental_supported_tools: [], supports_search_tool: false,
+    supports_image_detail_original: false, supports_experimental_context: false, use_responses_lite: false,
+    node_repl_auto_review_required: false, node_repl_disabled: true, input_modalities: ['text'],
+    include_skills_usage_instructions: false, include_plugin_usage_instructions: true, include_apps_usage_instructions: true,
+    context_window: 128000, max_context_window: 128000, effective_context_window_percent: 95,
+    truncation_policy: { mode: 'tokens', limit: 10000 }, additional_speed_tiers: [], service_tiers: [],
+    availability_nux: null, upgrade: null, model_messages: null,
+    base_instructions: 'You are a coding agent working in the current folder on Windows. Use the shell tool, which runs PowerShell, '
+      + 'to read files, edit files and run tests. Write files with Set-Content -Encoding utf8. Check your work before finishing. '
+      + 'Finish with a short summary.'
+  })) })
 }
 
 function writeAtomic(file, data) {
@@ -98,7 +132,9 @@ function createOmniRoute({
   function writeConfig() {
     assertSafeCodexHome()
     const file = path.join(codexHome, 'config.toml')
-    writeAtomic(file, codexConfig(baseUrl))
+    const catalog = path.join(codexHome, 'models.json')
+    writeAtomic(catalog, modelCatalog())
+    writeAtomic(file, codexConfig(baseUrl, catalog))
     return { ok: true, codexHome, file }
   }
 
@@ -339,16 +375,8 @@ function createOmniRoute({
         return { ok: false, models: [], error: redact(`Could not list models (HTTP ${res?.status ?? 'error'}).`, key) }
       }
       const body = await res.json()
-      const seen = new Set()
-      const list = []
-      for (const item of Array.isArray(body?.data) ? body.data : []) {
-        const id = item?.id
-        if (!validModelId(id) || (key && id.includes(key)) || seen.has(id)) continue
-        seen.add(id)
-        list.push({ id, name: id })
-        if (list.length >= maxModels) break
-      }
-      return { ok: true, models: list }
+      const ids = new Set((Array.isArray(body?.data) ? body.data : []).map(item => item?.id))
+      return { ok: true, models: freeModels.filter(model => ids.has(model.id)) }
     } catch (err) {
       return { ok: false, models: [], error: redact(err?.message || 'Could not reach OmniRoute.', key) }
     } finally {
@@ -389,4 +417,4 @@ function createOmniRoute({
   }
 }
 
-module.exports = { createOmniRoute, validModelId, defaultPort, idleMs, maxModels, codexConfig }
+module.exports = { createOmniRoute, validModelId, defaultPort, idleMs, freeModels, codexConfig, modelCatalog }

@@ -24,6 +24,8 @@ setFlagsFromString('--optimize-for-size')
 app.commandLine.appendSwitch('js-flags', heap)
 app.commandLine.appendSwitch('disable-gpu')
 
+app.setAppUserModelId('local.tesseract.app')
+
 if (diagnostic) {
   const temp = mkdtempSync(path.join(app.getPath('temp'), 'tesseract-'))
   app.setPath('userData', temp)
@@ -79,9 +81,9 @@ async function chooseAction() {
   asking = true
   try {
     const { response } = await dialog.showMessageBox(win, {
-      type: 'question', message: 'Tasks are still running',
+      type: 'question', message: 'Tasks or updates are still running',
       detail: 'Keep Tesseract in the tray to let them finish, or stop them and quit.',
-      buttons: ['Keep running in tray', 'Stop tasks and quit', 'Cancel'], defaultId: 0, cancelId: 2
+      buttons: ['Keep running in tray', 'Stop them and quit', 'Cancel'], defaultId: 0, cancelId: 2
     })
     if (response === 2) return
     action = response === 0 ? 'tray' : 'stop'

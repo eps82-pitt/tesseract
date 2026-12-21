@@ -133,11 +133,12 @@ function createGit(execFile, env) {
     return files
   }
 
-  async function checkOperation(root) {
+  async function inProgress(root) {
     const dir = (await run(root, ['rev-parse', '--absolute-git-dir'])).trim()
-    for (const file of ['MERGE_HEAD', 'rebase-apply', 'rebase-merge', 'REBASE_HEAD']) {
-      if (fs.existsSync(path.join(dir, file))) throw Error('Finish the merge or rebase first.')
-    }
+    return ['MERGE_HEAD', 'rebase-apply', 'rebase-merge', 'REBASE_HEAD'].some(file => fs.existsSync(path.join(dir, file)))
+  }
+  async function checkOperation(root) {
+    if (await inProgress(root)) throw Error('Finish the merge or rebase first.')
   }
 
   async function branchInfo(root) {
@@ -192,8 +193,8 @@ function createGit(execFile, env) {
           return { ok: true, isGit: false, branch: '', files: [], detached: false, ahead: 0, behind: 0,
             upstream: '', remote: '', pullRequestUrl: '' }
         }
-        const [{ state }, files] = await Promise.all([branchInfo(root), changedFiles(root)])
-        return { ok: true, isGit: true, files, ...state }
+        const [{ state }, files, busy] = await Promise.all([branchInfo(root), changedFiles(root), inProgress(root)])
+        return { ok: true, isGit: true, files, inProgress: busy, ...state }
       } catch (err) { return failure(err) }
     },
     async commit(input) {

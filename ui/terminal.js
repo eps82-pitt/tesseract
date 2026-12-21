@@ -147,9 +147,10 @@ const terminalPanel = (() => {
     }
     screen.oncontextmenu = e => { e.preventDefault(); term.focus(); paste(); };
     term.attachCustomKeyEventHandler(e => {
+      // The page handles this one, also when the user has chosen another key.
+      if (matchesShortcut(e, data?.settings?.shortcuts?.terminal || fallbackShortcuts.terminal)) return false;
       if (!e.ctrlKey) return true;
       const key = e.key.toLowerCase();
-      if (e.code === 'Backquote' || key === '`') return false;
       const copy = key === 'c' && term.hasSelection();
       if (!copy && key !== 'v') return true;
       if (e.type === 'keydown') {
@@ -178,11 +179,12 @@ const terminalPanel = (() => {
     if (!session) { early?.push(event); return; }
     if (event.type === 'term') session.term.write(event.data);
     else {
+      if (event.keep) session.ended = true;
       const hook = exitHooks.get(event.id);
       exitHooks.delete(event.id);
-      remove(session);
+      if (!event.keep) remove(session);
       if (hook) hook(event.code);
-      if (!sessions.size && !hook) write(error,'Terminal closed' + (event.code ? ' (exit code ' + event.code + ')' : '') + '. Use + to start another.');
+      if (!sessions.size && !hook && !session.ended) write(error,'Terminal closed' + (event.code ? ' (exit code ' + event.code + ')' : '') + '. Use + to start another.');
     }
   }
   async function ensureReady() {
@@ -236,12 +238,18 @@ const terminalPanel = (() => {
       await ensureReady();
       const existing = sessions.get(id);
       if (existing) return select(existing, true);
+      // A quick command can finish while its tab is still being prepared.
+      early ||= [];
+      const seen = early;
       const list = await bridge.terminals();
       const item = Array.isArray(list) ? list.find(s => s.id === id) : null;
       const project = item?.project || filter || currentProject || data.settings.projectsFolder;
       const session = make(project);
       connect(session, item || {id, title:title || 'Command', buffer:''});
       select(session, true);
+      if (!opening) early = null;
+      const ended = item?.ended ? {type:'term-exit',id,code:item.code,keep:true} : seen.find(e => e.id === id && e.type === 'term-exit');
+      if (ended && exitHooks.has(id)) update(ended);
     },false,error);
   }
   async function runCommand(project) {

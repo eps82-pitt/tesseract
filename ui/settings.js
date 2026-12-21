@@ -1,8 +1,5 @@
 'use strict';
 
-// Single flag hiding Free models until one real end-to-end task passes (docs/SETTINGS.md).
-const SHOW_FREE_MODELS = false;
-
 const settingsView = (() => {
   const viewEl = $('#settings-view');
   const navEl = $('#settings-nav');
@@ -133,10 +130,6 @@ const settingsView = (() => {
     return b;
   }
 
-  function agentCatalog() {
-    return data.agents.filter(a => SHOW_FREE_MODELS || a.id !== 'free');
-  }
-
   function buildChoiceControl(current, allowNone, onPick, allowFree = false) {
     const wrap = create('div');
     wrap.style.display = 'flex';
@@ -144,7 +137,7 @@ const settingsView = (() => {
     wrap.style.gap = '6px';
     wrap.style.alignItems = 'center';
 
-    const list = agentCatalog().filter(a => (allowFree || a.id !== 'free') && a.models?.length);
+    const list = data.agents.filter(a => (allowFree || a.id !== 'free') && a.models?.length);
     const modelSel = create('select', 'settings-select');
     modelSel.setAttribute('aria-label', 'Default model');
     if (allowNone) {
@@ -218,7 +211,7 @@ const settingsView = (() => {
     const enabledErr = create('p', 'error');
     enabledErr.setAttribute('role', 'alert');
 
-    for (const agent of agentCatalog()) {
+    for (const agent of data.agents) {
       const checked = s.enabledAgents.includes(agent.id);
       const { label } = makeCheckbox(checked, 'Enabled', async (on, box) => {
         write(enabledErr, '');
@@ -233,7 +226,7 @@ const settingsView = (() => {
         if (!ok) box.checked = !on;
       }, { ariaLabel: 'Enable ' + agent.name });
       const row = makeRow(agent.name,
-        agent.available ? 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
+        agent.available ? agent.id === 'free' ? 'Show in the picker for projects that allow them.' : 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
         label);
       enabledGroup.append(row);
     }
@@ -520,12 +513,10 @@ const settingsView = (() => {
     pBranch.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitPBranch(); } };
     target.append(pBranchRow);
 
-    if (SHOW_FREE_MODELS) {
-      const freeRow = makeRow('Allow free models', 'Prompts and code may be sent to outside services.', null);
-      const { label: freeCheck } = makeCheckbox(!!entry.allowFreeModels, 'Allowed', on => saveProject(project, { allowFreeModels: on }, freeRow.errorBox));
-      freeRow.ctrlWrap.append(freeCheck);
-      target.append(freeRow);
-    }
+    const freeRow = makeRow('Allow free models', 'Prompts and code go to outside companies that may keep them.', null);
+    const { label: freeCheck } = makeCheckbox(!!entry.allowFreeModels, 'Allowed', on => saveProject(project, { allowFreeModels: on }, freeRow.errorBox));
+    freeRow.ctrlWrap.append(freeCheck);
+    target.append(freeRow);
 
     const pInstr = create('textarea');
     pInstr.id = nextId('pinstr');
@@ -630,7 +621,7 @@ const settingsView = (() => {
     const closeSel = makeSelect([
       { value: 'ask', label: 'Ask every time' },
       { value: 'tray', label: 'Keep running in tray' },
-      { value: 'quit', label: 'Stop tasks and quit' }
+      { value: 'quit', label: 'Stop them and quit' }
     ], s.closeAction || 'ask', 'When closing with running tasks', nextId('closeaction'));
     const closeRow = makeRow('When closing while tasks run', '', closeSel, { forId: closeSel.id });
     closeSel.onchange = () => save({ closeAction: closeSel.value }, closeRow.errorBox);
@@ -652,21 +643,23 @@ const settingsView = (() => {
       { value: 'system', label: 'Match Windows' }
     ], s.theme || 'dark', 'Theme', nextId('theme'));
     const themeRow = makeRow('Theme', '', themeSel, { forId: themeSel.id });
-    themeSel.onchange = () => save({ theme: themeSel.value }, themeRow.errorBox);
+    themeSel.onchange = async () => {
+      await save({ theme: themeSel.value }, themeRow.errorBox);
+      paintSwatches();
+    };
     group.append(themeRow);
 
     const swatches = create('div', 'swatches');
     swatches.setAttribute('role', 'group');
     swatches.setAttribute('aria-label', 'Accent color');
     const accentRow = makeRow('Accent color', '', swatches);
-    const currentTheme = resolvedTheme();
+    const paintSwatches = () => ACCENTS.forEach((a, i) =>
+      swatches.children[i].style.setProperty('--sw', resolvedTheme() === 'light' ? a.light : a.dark));
     for (const a of ACCENTS) {
       const btn = create('button', 'swatch');
       btn.type = 'button';
       btn.setAttribute('aria-pressed', (s.accent || 'blue') === a.id);
       const dot = create('span', 'swatch-dot');
-      const color = currentTheme === 'light' ? a.light : a.dark;
-      btn.style.setProperty('--sw', color);
       btn.append(dot, create('span', '', a.label));
       btn.onclick = async () => {
         if (!await save({ accent: a.id }, accentRow.errorBox)) return;
@@ -674,6 +667,7 @@ const settingsView = (() => {
       };
       swatches.append(btn);
     }
+    paintSwatches();
     group.append(accentRow);
 
     const densitySel = makeSelect([
@@ -918,11 +912,12 @@ const settingsView = (() => {
     aboutGroup.append(verList, aboutErr);
     section.append(aboutGroup);
 
-    if (lastVersions) drawVersions(verList, appVer, lastVersions, aboutErr);
+    if (lastVersions) drawVersions(verList, appVer, lastVersions, aboutErr, checkBtn);
     container.append(section);
   }
 
-  function drawVersions(list, appVer, info, errorBox) {
+  function drawVersions(list, appVer, info, errorBox, btn) {
+    const onUpdated = () => loadVersions(list, appVer, errorBox, btn);
     appVer.replaceChildren(
       create('strong', '', 'Tesseract' + (info.appVersion ? ' ' + info.appVersion : '')),
       create('small', 'muted', info.note || 'Updates are installed by hand for now')
@@ -945,7 +940,7 @@ const settingsView = (() => {
       if (tool.updateAvailable) {
         row.append(makeButton('Update', 'primary', async () => {
           const res = await attempt(() => bridge.accountAction({ agent: tool.id, action: 'update' }), false, errorBox);
-          if (res?.ok && res.id) terminalPanel.attach(res);
+          if (res?.ok && res.id) terminalPanel.attach(res, onUpdated);
         }));
       } else {
         row.append(create('small', '', tool.installed === 'Unknown' ? 'Not found' : 'Up to date'));
@@ -963,7 +958,12 @@ const settingsView = (() => {
     write(btn, 'Check for updates');
     if (!res?.ok) return;
     lastVersions = res;
-    drawVersions(list, appVer, res, errorBox);
+    // Settings may have been redrawn while this was checking.
+    if (!list.isConnected) {
+      if (isOpen && activeSection === 'history') renderSection();
+      return;
+    }
+    drawVersions(list, appVer, res, errorBox, btn);
   }
 
   function renderNav(filterText = '') {

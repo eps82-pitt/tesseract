@@ -34,7 +34,7 @@ An extra agent, id `free`, name "Free models", using OmniRoute (npm `omniroute`,
 - Setup steps in Accounts: 1 Install (button; `npm install -g --ignore-scripts --include=optional omniroute` in the app terminal), 2 Start (the app runs it only while needed: starts it for a free-model job or the dashboard, stops it after 10 idle minutes, and ends only the process it started; OmniRoute listens on 0.0.0.0 without a key by default, so always set `OMNIROUTE_SERVER_HOST`, `HOST`, `HOSTNAME` and `API_HOST` to `127.0.0.1` and `REQUIRE_API_KEY=true`, then check the real listening address and stop it if it is anything else), 3 Open dashboard in the browser to add free API keys, 4 paste the OmniRoute key, stored with Electron `safeStorage` (main process only, never returned to the page, "Saved" and Remove shown), 5 Test connection via `GET /v1/models`.
 - Text in setup: use free API keys only; do not connect Claude, ChatGPT or Copilot subscriptions, because that can get those accounts banned; prompts and code go to outside companies that may keep them.
 - Per project "Allow free models" is off by default. Without it, `start` refuses `free` for that project and the picker explains why.
-- Models from `/v1/models`, searchable in the picker, at most 200, plus "Auto".
+- Models: a fixed list, see "Free models: a fixed list of tested models".
 
 ## Agents
 - `enabledAgents`: turned-off agents disappear from the picker, sidebar usage and handoffs. At least one stays on.
@@ -90,11 +90,14 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 `accounts.js`, `gemini.js`, `versions.js` are written, reviewed and tried against the real tools. On Windows their `execFile` argument must be a wrapper that starts the tool through `launch()` from `agents.js`: Node cannot run `codex.cmd`, `copilot.cmd` or `npm.cmd` directly, and with plain `execFile` they only return "Unknown". Pass full paths from `findCli` in `files` (`claude, codex, gemini, copilot, github: gh, npm, winget`).
 `worktrees.js`, `omniroute.js` and `rules.js` are finished too. `merge()` returns `needsCommit` when the task's copy has uncommitted work: offer "Commit and merge" there, using the task title as the message.
 
-## Free models: only services the user added with an API key
-OmniRoute also lists services nobody set up. Some use the signed-in ChatGPT or Devin tools on this computer (`cxa/`, `dva/`), others imitate websites (`cfp/`, `ddgw/`, `veo-free/`), and `auto` can choose any of them. So `models()` keeps only ids whose first part is on a fixed list of official API-key services: `openrouter` (only ids ending in `:free`), `nvidia`, `groq`, `gemini`, `cohere`, and `zai` (only its Flash models). Services that bill, such as DeepSeek, Mistral and Cerebras, stay off the list. Never offer or send `auto`, `auto/*` or `no-think/*`, and `start` refuses anything outside the list. This replaces "plus Auto" above. If the list is empty say "Add a free API key in OmniRoute first".
+## Free models: a fixed list of tested models
+OmniRoute also lists over 1,000 entries nobody set up. Some use the signed-in ChatGPT or Devin tools on this computer (`cxa/`, `dva/`), others imitate websites (`cfp/`, `ddgw/`, `veo-free/`), and `auto` can choose any of them. So `freeModels` in `omniroute.js` is the whole list: at most five, each added only after it finished the same small coding task twice in a row through Codex. `start` refuses everything else. This replaces the 200-model list and "plus Auto" above.
 
-## Free models: open problem (paused by the user on 2026-12-21)
-The OmniRoute key works and NVIDIA, OpenRouter and Google AI Studio are connected. Nemotron 3.5 Super answered and called a tool correctly when asked directly. Through the Codex CLI with its own CODEX_HOME nothing gets written: "unsupported call: apply_patch" (Codex doesn't know the model) and commands are "blocked by policy" (probably missing Windows sandbox settings in that separate config; not confirmed). Kimi K3.1 Pro on NVIDIA gave no reply within 100 seconds. OmniRoute also stopped once by itself mid-request, cause unknown. Hide Free models in the interface until one real task passes.
+Tried on 2026-12-21: Nemotron 3.5 Super passed. Nemotron 3.5 Lightning passed some runs only, Kimi K3.1 Pro never answered, Nemotron 3 Ultra is not available to the account, GLM 5.3 and Intellect 4 on OpenRouter dropped the connection, gpt-oss-20b on NVIDIA was refused (401).
+
+What makes Codex work with them:
+- `model_catalog_json` describes each model. Without it Codex offers `apply_patch`, which these models get refused for, and nothing is written.
+- `[windows] sandbox = "unelevated"`. With no setting every command is "blocked by policy". Never use `elevated` with a separate `CODEX_HOME`: each one asks for administrator rights and resets the shared sandbox password, so the user's normal Codex asks again too. Extra Codex accounts get the same setting on the command line.
 
 ## Free models in the interface: decided 2026-12-21
 - Model selection: yes. They appear last in the model menu, after Copilot, only when a key is saved, the project allows them and one real task has passed. Show at most five coding models chosen by us (candidates: Kimi K3.1 Pro, GLM 5.3, Nemotron 3.5 Super), each marked with its service. Never the full list of over 1,000.

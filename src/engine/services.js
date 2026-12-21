@@ -114,6 +114,7 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
 
   async function freeModels(input) {
     const { action, key } = input || {}
+    let found = models.list('free')
     try {
       if (action === 'install') {
         const args = ['install', '-g', '--ignore-scripts', '--include=optional', 'omniroute']
@@ -122,7 +123,7 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
       if (action === 'save' || action === 'remove') {
         const result = action === 'save' ? omni.saveKey(key) : omni.removeKey()
         if (!result.ok) return fail('Could not save the key. Check the key and Windows encryption.')
-        models.setFree([])
+        refresh()
       } else if (['start', 'dashboard', 'test', 'models'].includes(action)) {
         if (['test', 'models'].includes(action) && !omni.hasKey()) return fail('Save an OmniRoute key first.')
         const result = await omni.start()
@@ -131,10 +132,10 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
         if (action === 'test' || action === 'models') {
           const result = await omni.models()
           if (!result.ok) return fail('Could not read models. Check the server and saved key.')
-          models.setFree(result.models)
+          found = result.models
         }
       } else if (action !== 'status') return fail('Choose a supported Free models action.')
-      return { ok: true, ...status(), models: structuredClone(models.list('free')) }
+      return { ok: true, ...status(), models: structuredClone(found) }
     } catch { return fail('Could not complete the OmniRoute request.') }
   }
 
@@ -146,6 +147,10 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
   async function rows() {
     const rows = await accounts.status()
     for (const row of rows) rememberState(row)
+    // Gemini may have been signed in after Tesseract started.
+    if (rows.some(r => r.agent === 'gemini' && r.state === 'connected') && !models.list('gemini').length) {
+      models.loadGemini(files.gemini, run, env)?.then(refresh)
+    }
     rows.splice(4, 0, { agent: 'free', name: 'Free models', ...status() })
     return rows
   }

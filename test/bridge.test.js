@@ -73,7 +73,7 @@ async function diagnostic(env) {
   const paths = { temp: 'temp', userData: 'real' }
   let removed
   Object.assign(app, {
-    commandLine: { appendSwitch() {} }, getPath: name => paths[name], setPath(name, value) { paths[name] = value },
+    setAppUserModelId() {}, commandLine: { appendSwitch() {} }, getPath: name => paths[name], setPath(name, value) { paths[name] = value },
     requestSingleInstanceLock: () => assert.fail('Diagnostic must not request a lock'), whenReady: async () => {},
     getAppMetrics: () => [{ type: 'Browser', memory: { privateBytes: 2048 } },
       { type: 'Tab', memory: { privateBytes: 512 } }, { type: 'Tab', memory: { privateBytes: 1024 } }],
@@ -141,7 +141,7 @@ test('tray destroys and reopens one window with the same engine and fresh IPC se
   let handlers = 0, state, update, notify, notice, starts = 0, closeNow
   let running = 1, quits = 0
   const ready = Promise.withResolvers()
-  Object.assign(app, { commandLine: { appendSwitch() {} }, getPath: name => name, requestSingleInstanceLock: () => true, whenReady: async () => {},
+  Object.assign(app, { setAppUserModelId() {}, commandLine: { appendSwitch() {} }, getPath: name => name, requestSingleInstanceLock: () => true, whenReady: async () => {},
     quit: () => { quits++ }, exit: () => ready.reject(Error('Main failed')) })
   class BrowserWindow extends EventEmitter {
     constructor() {
@@ -229,7 +229,7 @@ test('hidden startup, packaged login, native theme, quiet sound and both automat
   let options, stops = 0, quits = 0
   Object.assign(app, { isPackaged: true, setLoginItemSettings: item => login.push(item.openAtLogin),
     getPath: name => name, requestSingleInstanceLock: () => true, whenReady: async () => {},
-    commandLine: { appendSwitch() {} }, quit() { quits++ }, exit() { assert.fail('Main failed') } })
+    setAppUserModelId() {}, commandLine: { appendSwitch() {} }, quit() { quits++ }, exit() { assert.fail('Main failed') } })
   Object.assign(tray, { setToolTip() {}, setContextMenu() {} })
   class BrowserWindow extends EventEmitter {
     constructor() {

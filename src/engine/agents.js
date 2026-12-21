@@ -49,8 +49,8 @@ function cleanEnv(env) {
 
 function tomlPath(value) {
   const normalized = String(value).replace(/\\/g, '/')
-  if (/['\r\n\0]/.test(normalized)) throw Error('Invalid path for subagent tool configuration')
-  return normalized
+  if (/["\r\n\0]|'''/.test(normalized)) throw Error('Invalid path for subagent tool configuration')
+  return "'''" + normalized + "'''"
 }
 
 const claudeSubagentTools = 'mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents'
@@ -76,8 +76,8 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
     }
     case 'free': case 'codex': {
       const extra = subagent?.enabled
-        ? ['-c', "mcp_servers.tesseract.command='" + tomlPath(subagent.execPath) + "'",
-          '-c', "mcp_servers.tesseract.args=['" + tomlPath(subagent.toolPath) + "']",
+        ? ['-c', "mcp_servers.tesseract.command=" + tomlPath(subagent.execPath),
+          '-c', "mcp_servers.tesseract.args=[" + tomlPath(subagent.toolPath) + "]",
           '-c', "mcp_servers.tesseract.env_vars=['MC_SUBAGENT_PIPE','MC_SUBAGENT_TOKEN']",
           '-c', "mcp_servers.tesseract.env.ELECTRON_RUN_AS_NODE='1'",
           // Runs without prompts would otherwise refuse these three tools.
@@ -90,7 +90,9 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
         ...(session ? ['--json', '-c', "sandbox_mode='" + sandbox + "'"]
           : ['--json', '-s', sandbox]),
         ...(model && (agent === 'free' || model !== 'default') ? ['-m', model] : []),
-        ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), ...extra, '--skip-git-repo-check', '-']
+        ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), ...extra,
+        // Every separate Codex folder would ask for administrator rights and reset the others' sandbox password.
+        ...(options.ownCodexHome ? ['-c', "windows.sandbox='unelevated'"] : []), '--skip-git-repo-check', '-']
     }
     case 'copilot': {
       if (session) throw Error('Copilot does not support replies')
@@ -132,6 +134,13 @@ function launch(spawn, file, args, cwd, env, windows) {
   return spawn(file, args, options)
 }
 
+// A .cmd tool runs under cmd.exe, so ending only the child would leave the tool itself running.
+function killTree(spawn, child, env, windows) {
+  if (!windows || !Number.isSafeInteger(child.pid)) return child.kill()
+  spawn(path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
+    { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill())
+}
+
 function toolRunner({ spawn, execFile, data, windows }) {
   return (file, args, options, done) => {
     if (!windows) return execFile(file, args, options, done)
@@ -148,7 +157,7 @@ function toolRunner({ spawn, execFile, data, windows }) {
     function fail(code) {
       out = err = ''
       finish({ code })
-      child.kill()
+      killTree(spawn, child, options.env || process.env, windows)
     }
     for (const stream of [child.stdout, child.stderr]) {
       stream.setEncoding('utf8').on('data', chunk => {
@@ -165,4 +174,4 @@ function toolRunner({ spawn, execFile, data, windows }) {
   }
 }
 
-module.exports = { toolRunner, names, modes, validId, findCli, discover, cleanEnv, command, launch }
+module.exports = { toolRunner, killTree, names, modes, validId, findCli, discover, cleanEnv, command, launch }

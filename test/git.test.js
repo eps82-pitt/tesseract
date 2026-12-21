@@ -93,8 +93,10 @@ test('new branch validates names, honors hooks and blocks commits and switches d
     write('.git/' + marker, '')
     assert.match((await branch('feature')).error, /merge or rebase/)
     assert.match((await commit()).error, /merge or rebase/)
+    assert.equal((await api.gitState(project)).inProgress, true)
     fs.unlinkSync(path.join(project, '.git', marker))
   }
+  assert.equal((await api.gitState(project)).inProgress, false)
   git('config', 'core.hooksPath', '.git/hooks')
   write('.git/hooks/pre-commit', '#!/bin/sh\necho "hook blocked" >&2\nexit 1\n')
   fs.chmodSync(path.join(project, '.git/hooks/pre-commit'), 0o755)

@@ -275,9 +275,10 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
   }
   const stream = lines(line => {
     if (job.agent === 'copilot') {
+      if (events.sanitize) line = events.sanitize('', line)
       checkLimit(line)
       job.lastActivity = now()
-      if (job.source === 'app') job.result += (job.result ? '\n' : '') + line
+      if (job.source === 'app') job.result = limit(job.result + (job.result ? '\n' : '') + line, 200 * 1024)
       if (line.trim()) step('say', line, line, true)
       changed()
       return

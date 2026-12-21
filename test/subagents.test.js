@@ -530,3 +530,71 @@ test('subagentsByProject persists, old handoffs.first loads, and wait_for_subage
   assert.equal(restarted.api.job(p2.id).subagents, true)
   assert.ok(fs.existsSync(path.join(data, 'settings.json')))
 })
+
+test('a parent that asks a question keeps its subagents; one stopped by its limit ends them', async t => {
+  const { api, project, children, home, jobsDir } = fixture(t)
+  const run = async () => {
+    const at = children.length
+    const parent = api.start({ project, agent: 'claude', model: 'opus', prompt: 'main', subagents: true })
+    const env = children[at].options.env
+    const sub = await sendPipe(env.MC_SUBAGENT_PIPE, { token: env.MC_SUBAGENT_TOKEN, call: 'start_subagent',
+      args: { agent: 'codex', title: 'One', task: 'T1' } })
+    assert.equal(sub.ok, true)
+    return { parent, child: children[at], sub: sub.result.id }
+  }
+  const killed = () => children.filter(c => /taskkill\.exe$/i.test(c.file)).length
+
+  const asking = await run()
+  asking.child.send({ type: 'result', subtype: 'success', result: 'Which one should I use?', session_id: 'abc' })
+  asking.child.finish(0)
+  assert.equal(api.job(asking.parent.id).status, 'needs-you')
+  assert.equal(api.job(asking.sub).status, 'running')
+  assert.equal(killed(), 0)
+
+  api.saveSettings({ onLimit: 'wait' })
+  const limited = await run()
+  limited.child.send({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected',
+    unifiedWindows: { five_hour: { utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } })
+  limited.child.send({ type: 'result', is_error: true, result: "You've hit your limit · resets 11pm" })
+  limited.child.finish(1)
+  assert.notEqual(api.job(limited.parent.id).status, 'running')
+  assert.equal(killed(), 1)
+})
+
+test('a running task keeps the rights it started with when settings change', async t => {
+  const { api, project, children } = fixture(t)
+  api.saveSettings({ claudeMode: 'plan' })
+  api.start({ project, agent: 'claude', model: 'opus', prompt: 'plan', subagents: true })
+  const env = children[0].options.env
+  api.saveSettings({ claudeMode: 'auto' })
+  const sub = await sendPipe(env.MC_SUBAGENT_PIPE, { token: env.MC_SUBAGENT_TOKEN, call: 'start_subagent',
+    args: { agent: 'codex', title: 'One', task: '中'.repeat(100 * 1024), readOnly: false } })
+  assert.equal(sub.ok, false)
+  assert.match(sub.error, /read-only/i)
+})
+
+test('an apostrophe in the app folder does not stop Codex, and extra accounts avoid administrator prompts', t => {
+  const { home } = fixture(t)
+  const models = createModels(home, new Map(), () => {})
+  const paths = { enabled: true, execPath: "C:\\Users\\O'Brien\\Tesseract.exe", toolPath: "C:\\O'Brien\\tool.js", mcpConfig: '' }
+  const args = own => command('codex', { codexMode: 'workspace-write', ownCodexHome: own }, null, null, models, [], paths)
+  assert.ok(args(true).includes("mcp_servers.tesseract.command='''C:/Users/O'Brien/Tesseract.exe'''"))
+  assert.ok(args(true).includes("windows.sandbox='unelevated'"))
+  assert.ok(!args(false).some(a => a.startsWith('windows.sandbox')))
+})
+
+test('a tool that takes too long is ended with everything it started', async () => {
+  const spawned = []
+  const { toolRunner } = require('../src/engine/agents')
+  const spawn = (file, args) => {
+    const child = Object.assign(new EventEmitter(), { file, args, pid: 77, stdin: new PassThrough(),
+      stdout: new PassThrough(), stderr: new PassThrough(), kill() { assert.fail('Only the wrapper was ended') } })
+    spawned.push(child)
+    return child
+  }
+  const run = toolRunner({ spawn, data: __dirname, windows: true })
+  const error = await new Promise(done => run('C:\\npm\\codex.cmd', ['--version'], { env: {}, timeout: 5, maxBuffer: 100 }, done))
+  assert.equal(error.code, 'ETIMEDOUT')
+  assert.match(spawned[1].file, /taskkill\.exe$/)
+  assert.deepEqual(spawned[1].args, ['/PID', '77', '/T', '/F'])
+})

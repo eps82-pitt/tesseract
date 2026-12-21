@@ -425,6 +425,10 @@ textarea:focus-visible {outline:2px solid var(--ring)!important; outline-offset:
 .project-row .icon {opacity:0}
 .project-row:is(:hover,:focus-within) .icon,.project-row .icon[aria-expanded=true] {opacity:1}
 .collapsed .project-row .icon {position:absolute; right:-8px; top:-3px; padding:2px; background:var(--side)}
+@media (max-width:690px) {
+  .project-list {overflow-x:hidden}
+  .project-row .icon {position:absolute; right:-8px; top:-3px; padding:2px; background:var(--side)}
+}
 .project-row .icon .glyph,#task-menu .glyph {width:19px; height:19px}
 :is(.project-row,#task-menu) .glyph svg {stroke-width:2.2}
 #task-menu:not([hidden])+#close {margin-left:0}
@@ -693,7 +697,7 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 .settings-row-ctrl { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap; max-width:100% }
 .settings-row-ctrl.full { flex:1 1 100%; display:grid; gap:6px }
 .settings-row .error { flex-basis:100%; margin:0 }
-.settings-row-ctrl .settings-select,
+:is(.settings-row-ctrl,.profile-row) .settings-select,
 .settings-row-ctrl input[type=text],
 .settings-row-ctrl input[type=password],
 .settings-row-ctrl input[type=number],
@@ -709,7 +713,7 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
   width:100%; min-height:92px; resize:vertical; line-height:1.5;
   padding:8px 10px;
 }
-.settings-row-ctrl .settings-select {
+:is(.settings-row-ctrl,.profile-row) .settings-select {
   min-width:168px; max-width:100%; min-height:34px; padding-right:10px;
 }
 .settings-btn {

@@ -367,6 +367,8 @@ test('old samples migrate to default, Codex reads only the selected profile and 
   assert.equal(polls, 2)
 })
 
+const freeId = require('../src/engine/omniroute').freeModels[0].id
+
 test('Free models use a separate Codex home and a child-only key, rechecking project consent on replies', async t => {
   const secret = 'simulated-key'
   const safeStorage = { isEncryptionAvailable: () => true, encryptString: s => Buffer.from(s).reverse(),
@@ -375,24 +377,29 @@ test('Free models use a separate Codex home and a child-only key, rechecking pro
   const { api, project, data, children, terminals, task } = setup(t, { safeStorage, isLocalOnly: async () => true,
     openDashboard: () => dashboard++, fetch: async (_url, opts) => {
       if (opts.headers) assert.equal(opts.headers.Authorization, 'Bearer ' + secret)
-      return { ok: true, status: 200, json: async () => ({ data: [{ id: 'provider/free:1' }, { id: secret }, { id: 'bad&cmd' }] }) }
+      return { ok: true, status: 200, json: async () => ({ data: [{ id: freeId }, { id: 'openrouter/auto' }, { id: secret }, { id: 'bad&cmd' }] }) }
     } })
   await api.addProject()
-  const request = { agent: 'free', model: 'provider/free:1', project, prompt: 'hello' }
+  const request = { agent: 'free', model: freeId, project, prompt: 'hello' }
   assert.equal((await api.freeModels({ action: 'install' })).ok, true)
   assert.match(terminals[0].args, /install -g --ignore-scripts --include=optional omniroute/)
+  const free = () => api.state().agents.find(a => a.id === 'free').available
+  assert.equal(free(), false)
   assert.equal((await api.freeModels({ action: 'save', key: secret })).keySaved, true)
+  assert.equal(free(), true)
   await api.freeModels({ action: 'dashboard' })
   assert.equal(dashboard, 1)
   const list = await api.freeModels({ action: 'test' })
-  assert.deepEqual(list.models.map(m => m.id), ['auto', 'provider/free:1'])
+  assert.deepEqual(list.models.map(m => m.id), [freeId])
   assert.equal((await api.start(request)).ok, false)
   api.projectSettings({ project, values: { allowFreeModels: true } })
+  // OmniRoute lists services the user never set up, and auto may choose any of them.
+  for (const model of ['auto', 'openrouter/auto']) assert.equal((await api.start({ ...request, model })).ok, false)
   const { id } = await api.start(request)
   const child = children[0]
   assert.equal(child.options.env.CODEX_HOME, path.join(data, 'omniroute-codex'))
   assert.equal(child.options.env.OMNIROUTE_API_KEY, secret)
-  assert.doesNotMatch(child.args.join(' '), /simulated-key|provider\/free/)
+  assert.doesNotMatch(child.args.join(' '), /simulated-key/)
   assert.equal(child.stdin.read().toString(), 'hello')
   assert.match(fs.readFileSync(path.join(data, 'omniroute-codex', 'config.toml'), 'utf8'), /model_provider = "omniroute"/)
   child.send({ type: 'thread.started', thread_id: 'free-session' })
@@ -523,7 +530,7 @@ test('revoking permission while OmniRoute starts prevents launch and leaks no lo
   await api.addProject()
   await api.freeModels({ action: 'save', key: 'simulated' })
   api.projectSettings({ project, values: { allowFreeModels: true } })
-  const result = api.start({ project, agent: 'free', model: 'auto', prompt: 'review' })
+  const result = api.start({ project, agent: 'free', model: freeId, prompt: 'review' })
   api.projectSettings({ project, values: { allowFreeModels: false } })
   gate.resolve(true)
   assert.equal((await result).ok, false)

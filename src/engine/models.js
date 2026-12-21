@@ -3,6 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { readJson } = require('./store')
+const { freeModels } = require('./omniroute')
 
 // Even a locally edited cache must not introduce cmd.exe syntax or CLI switches.
 const safeValue = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
@@ -45,12 +46,8 @@ function createModels(home, jobs, refresh) {
     id: name.split(' ')[0].toLowerCase(), name, note: '', efforts: ['low', 'medium', 'high', 'xhigh', 'max']
   }))
   const copilot = [{ id: 'auto', name: 'Auto', note: 'The student plan does not include model selection.', efforts: [] }]
-  let codex, stamp, gemini = [], free = []
-  const auto = { id: 'auto', name: 'Auto', note: '', efforts: [] }
-  function setFree(entries) {
-    free = entries.filter(m => m.id !== 'auto').map(m => ({ ...m, note: '', efforts: [] }))
-    refresh()
-  }
+  let codex, stamp, gemini = []
+  const free = freeModels.map(m => ({ ...m, note: '', efforts: [] }))
   function loadGemini(file, execFile, env) {
     if (!file) return
     return new Promise(resolve => {
@@ -66,7 +63,7 @@ function createModels(home, jobs, refresh) {
     if (agent === 'claude') return claude
     if (agent === 'copilot') return copilot
     if (agent === 'gemini') return gemini
-    if (agent === 'free') return [auto, ...free]
+    if (agent === 'free') return free
     if (agent !== 'codex') return []
     let stat
     try { stat = fs.statSync(file) } catch { /* Cache unavailable. */ }
@@ -99,7 +96,7 @@ function createModels(home, jobs, refresh) {
     const item = claude.find(m => m.id === job.model)
     if (item && job.agent === 'claude' && safeValue(job.reportedModel)) rename(item, job.reportedModel)
   }
-  return { list, valid, reported, setFree, loadGemini,
+  return { list, valid, reported, loadGemini,
     start() { fs.watchFile(file, { persistent: false }, refresh) },
     close() { fs.unwatchFile(file, refresh) }
   }

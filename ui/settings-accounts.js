@@ -342,7 +342,6 @@ const accountsSection = (() => {
   function draw(list, rows, reload) {
     list.replaceChildren();
     const visible = rows
-      .filter(r => SHOW_FREE_MODELS || r.agent !== 'free')
       .sort((a, b) => SERVICE_ORDER.indexOf(a.agent) - SERVICE_ORDER.indexOf(b.agent));
     if (!visible.length) {
       const empty = create('div', 'settings-row');
