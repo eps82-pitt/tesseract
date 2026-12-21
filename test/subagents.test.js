@@ -123,6 +123,7 @@ test('command lines for all four agents with switch on vs off, and no token in a
     assert.doesNotMatch(line, /--mcp-config|--additional-mcp-config|--allowedTools|mcp_servers|tesseract/)
     if (spec.agent === 'claude') assert.match(line, /--disallowedTools Agent,Task/)
     if (spec.agent === 'codex') assert.match(line, /agents\.enabled=false/)
+    if (spec.agent === 'copilot') assert.match(line, /--excluded-tools=task --excluded-tools=search_code_subagent --excluded-tools=run_dynamic_workflow/)
     child.finish(0)
   }
   const models = createModels(data, new Map(), () => {})

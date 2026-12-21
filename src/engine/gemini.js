@@ -118,7 +118,7 @@ function describeTool(name, info) {
       return { kind: 'search',
         text: 'Searched for ' + (string(params.query || params.pattern || params.Query || params.Pattern) || 'files'),
         detail: JSON.stringify(params) }
-    case 'invoke_subagent': case 'send_message':
+    case 'invoke_subagent': case 'run_workflow': case 'swarm': case 'send_message':
       return { kind: 'handoff', text: 'Asked a helper to work on the task',
         detail: string(params.Prompt || params.Message) || JSON.stringify(params) }
     default:

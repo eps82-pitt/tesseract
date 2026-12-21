@@ -153,7 +153,7 @@ Calls: `list_subagents()` gives each enabled, installed agent with its models, o
 - A subagent works in its parent's folder (`job.folder` for a branch copy) and never has more rights than its parent: a read-only or plan parent only gets read-only subagents.
 - Disabled agents, signed-out agents and agents at 100% of a limit are refused with a sentence the main agent can act on.
 - Stopping or losing the parent stops its subagents. Quitting too.
-- The agent's own built-in subagents are off (Claude: disallow its agent tool; Codex: `agents.enabled=false`), so nothing works out of sight.
+- The agent's own built-in subagents are off (Claude: disallow its agent tool; Codex: `agents.enabled=false`; Copilot: `--excluded-tools`), so nothing works out of sight. Gemini has no switch for one run, so it is told not to use them, and any use shows as a step.
 - A subagent hitting a limit ends as failed with that reason, so the main agent can choose another. It never becomes a needs-you card or an automatic continuation.
 
 **Prompt.** With the switch on, add a short text (under 200 words): use subagents only for self-contained parts worth handing over, call list_subagents first, pick by fit and remaining limit, give full context because they know nothing of the conversation, never let two edit the same files at once, check their work, and do small things yourself.

@@ -223,7 +223,7 @@ test('Gemini discovery, grouping, usage, streamed steps, tokens and conversation
   const { id } = api.start({ project, agent: 'gemini', model: 'gemini-test', prompt: 'Fix it' })
   const child = children.at(-1)
   assert.deepEqual(child.args, ['--output-format', 'stream-json', '--mode', 'accept-edits', '--model', 'gemini-test-high'])
-  assert.equal(child.stdin.read().toString(), 'Fix it')
+  assert.equal(child.stdin.read().toString(), 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.\n\nFix it')
   child.stdout.write(fs.readFileSync(path.join(__dirname, 'fixtures', 'gemini-run.jsonl')))
   child.end()
   const job = api.job(id)

@@ -615,6 +615,12 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
         prompt = subagentPrompt(job.agent, execPath, toolPath) + '\n\n' + prompt
       }
     }
+    // Gemini has no setting for one run that turns these off.
+    if (!reply && job.agent === 'gemini') {
+      prompt = (allowSubagents ? 'Start other agents only with the commands below, never with your built-in tools or in any other way.'
+        : 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.')
+        + '\n\n' + prompt
+    }
     if (!reply && instructions) prompt = 'Standing instructions from the user:\n' + instructions + '\n\n' + prompt
     if (!reply && job.retry) prompt += '\n\nSome of this may already be done; check the folder first'
     if (job.agent === 'free') environment = omni.childEnv(environment)

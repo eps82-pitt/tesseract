@@ -102,6 +102,7 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
         : []
       return ['-s', '--no-ask-user', '--no-color', '--no-auto-update', '--disable-builtin-mcps',
         options.copilotEdits === false ? '--deny-tool=write' : '--allow-tool=write',
+        ...(subagent ? ['task', 'search_code_subagent', 'run_dynamic_workflow'].map(name => '--excluded-tools=' + name) : []),
         '--model', 'auto', ...directory, ...images.flatMap(file => ['--attachment', file.path]), ...extra]
     }
     case 'gemini':
