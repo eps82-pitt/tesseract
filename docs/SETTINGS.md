@@ -93,7 +93,7 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 ## Free models: a fixed list of tested models
 OmniRoute also lists over 1,000 entries nobody set up. Some use the signed-in ChatGPT or Devin tools on this computer (`cxa/`, `dva/`), others imitate websites (`cfp/`, `ddgw/`, `veo-free/`), and `auto` can choose any of them. So `freeModels` in `omniroute.js` is the whole list: at most five, each added only after it finished the same small coding task twice in a row through Codex. `start` refuses everything else. This replaces the 200-model list and "plus Auto" above.
 
-Tried on 2026-12-21: Nemotron 3.5 Super passed. Nemotron 3.5 Lightning passed some runs only, Kimi K3.1 Pro never answered, Nemotron 3 Ultra is not available to the account, GLM 5.3 and Intellect 4 on OpenRouter dropped the connection, gpt-oss-20b on NVIDIA was refused (401).
+Tried on 2026-12-21: Nemotron 3.5 Super passed. Nemotron 3.5 Lightning passed some runs only, Kimi K3.1 Pro never answered, Nemotron 3 Ultra is not available to the account, GLM 5.3, Intellect 4 and Flint 1.1 on OpenRouter dropped the connection, gpt-oss-20b on NVIDIA was refused (401).
 
 What makes Codex work with them:
 - `model_catalog_json` describes each model. Without it Codex offers `apply_patch`, which these models get refused for, and nothing is written.
