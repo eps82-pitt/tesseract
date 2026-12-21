@@ -5,6 +5,8 @@ const fs = require('node:fs')
 const { createWorktrees, assertSafeDir, folderName } = require('./worktrees')
 
 const fail = error => ({ ok: false, error })
+// Keep in step with the same check in ui/changes.js.
+const secret = file => /(^|\/)(\.env[^/]*|[^/]*\.pem|credentials[^/]*\.json)$/i.test(file)
 
 function createCopies({ data, execFile, env, store, config, git, refresh }) {
   const root = path.join(data, 'worktrees')
@@ -43,6 +45,10 @@ function createCopies({ data, execFile, env, store, config, git, refresh }) {
     const state = await git.gitState(job.folder)
     if (!state.ok) return state
     if (state.files.length !== check.uncommitted) return fail('Review all changes in the copy before committing.')
+    const secrets = state.files.map(f => f.path).filter(secret)
+    if (secrets.length) {
+      return fail(secrets.join(', ') + ' may contain passwords or keys, so nothing was committed. Remove or ignore it in the copy, then try again.')
+    }
     const result = await git.commit({ project: job.folder, files: state.files.map(f => f.path), message: job.title })
     return result.ok ? manager.merge(args) : result
   }

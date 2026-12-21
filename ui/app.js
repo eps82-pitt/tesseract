@@ -42,7 +42,16 @@ const paths = {
   read:'M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1zM12 6v14',
   edit:'m4 16 12-12 4 4L8 20l-5 1ZM14 6l4 4',
   run:'m5 6 6 6-6 6m8 0h6', search:'M16 10A6 6 0 1 1 4 10a6 6 0 1 1 12 0m-1 5 6 6',
-  handoff:'M5 4v8q0 4 4 4h11m-5-5 5 5-5 5', say:'M4 4h16v13H9l-5 4z'
+  handoff:'M5 4v8q0 4 4 4h11m-5-5 5 5-5 5', say:'M4 4h16v13H9l-5 4z',
+  shield:'M12 3 5 6v6c0 4.5 3 8 7 9 4-1 7-4.5 7-9V6l-7-3Z',
+  sliders:'M4 6h10m4 0h2M4 12h4m4 0h8M4 18h12m4 0h0M14 4v4M8 10v4M16 16v4',
+  palette:'M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 0-4H12a2 2 0 0 1 0-4h4a5 5 0 0 0-4-10ZM7.5 10h.1M10.5 7h.1M14.5 7h.1',
+  terminal:'M4 5h16v14H4zM8 10l3 2-3 2M13 14h3',
+  key:'M14 10a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm0 0h7v3m-3-3v2',
+  history:'M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5M12 7v5l3 2',
+  trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+  play:'m7 5 12 7-12 7V5Z',
+  limit:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2'
 };
 function icon(name) {
   const node = create('i', 'glyph');
@@ -110,7 +119,7 @@ function idle(j) {
   return j.status === 'running' && ms >= 300000 ? 'No activity for ' + duration(ms) : '';
 }
 function preview(j) {
-  if (j.status === 'queued') return 'Waiting for a free slot';
+  if (j.status === 'queued') return j.now || 'Waiting for a free slot';
   if (j.need) return j.need.text;
   if (j.status === 'running') return idle(j) || j.now || 'Starting…';
   return (j.result || j.now || j.steps.at(-1)?.text || 'No result').trim().split('\n')[0].replace(/\*\*|\x60/g, '');
@@ -118,7 +127,7 @@ function preview(j) {
 function stateLabel(el, j) {
   const name = j.need?.kind || j.status;
   const label = {done:'Done',running:'Running',queued:'Queued',question:'Needs a choice',permission:'Needs permission',
-    'needs-you':'Needs you',failed:'Failed',stopped:'Stopped'}[name];
+    limit:'Limit reached','needs-you':'Needs you',failed:'Failed',stopped:'Stopped'}[name];
   if (el.dataset.state === name) return;
   el.dataset.state = name;
   el.className = 'state ' + (j.need ? 'waiting' : j.status);
@@ -183,17 +192,36 @@ function iconButton(name,label) {
   b.setAttribute('aria-label',b.title = label);
   return b;
 }
+const osLight = matchMedia('(prefers-color-scheme: light)');
+function resolvedTheme() {
+  const t = data?.settings?.theme || 'dark';
+  return t === 'system' ? (osLight.matches ? 'light' : 'dark') : t;
+}
+osLight.onchange = () => {
+  if (data?.settings?.theme === 'system') render();
+};
+function visibleAgents() {
+  return data.agents.filter(a => a.enabled !== false && (typeof SHOW_FREE_MODELS === 'undefined' || SHOW_FREE_MODELS || a.id !== 'free'));
+}
+function editorInfo() {
+  const id = data?.settings?.editor || 'vscode';
+  const entry = data?.editors?.find(e => e.id === id);
+  return { id: entry ? entry.id : 'vscode', name: entry?.name || 'VS Code' };
+}
 let view = 'tasks';
 async function switchView(next, path = filter, changeProject = false) {
   const project = path || currentProject;
   if (next !== 'tasks' && !project) {
+    if (typeof settingsView !== 'undefined' && settingsView.isOpen()) settingsView.close();
     promptBox.focus();
     return false;
   }
+  const wasSettings = typeof settingsView !== 'undefined' && settingsView.isOpen();
   const changing = next !== view || (view !== 'tasks' && project !== filter);
   if (changing && view === 'files' && !await fileView.leave()) return false;
   if (changing && view === 'changes') gitView.leave();
   view = next;
+  if (wasSettings) settingsView.close();
   if (changeProject || next !== 'tasks') {
     filter = next === 'tasks' ? path : project;
     if (filter) projectSelect.value = filter;
@@ -235,10 +263,28 @@ function removalMenu(button,project) {
   button.setAttribute('aria-expanded','false');
   button.onclick = () => {
     const id = selected;
-    const action = actionsMenu.querySelector('button');
+    const list = actionsMenu.querySelector('.menu-items');
+    const note = actionsMenu.querySelector('.menu-note');
     const error = actionsMenu.querySelector('.error');
     write(error,'');
-    write(action,project ? 'Remove from Tesseract' : 'Remove from list');
+    list.replaceChildren();
+    if (project) {
+      const cfg = create('button','','Project settings');
+      cfg.prepend(icon('settings'));
+      cfg.onclick = () => { actionsMenu.hidePopover(); settingsView.open('projects', project); };
+      list.append(cfg);
+      if (data.settings.projects?.[project]?.runCommand) {
+        const runBtn = create('button','','Run command');
+        runBtn.prepend(icon('play'));
+        runBtn.onclick = () => { actionsMenu.hidePopover(); terminalPanel.runCommand(project); };
+        list.append(runBtn);
+      }
+      list.append(create('div','menu-sep'));
+      write(note,'Project files won’t be touched.');
+    } else {
+      write(note,'Project files won’t be touched.');
+    }
+    const action = create('button','',project ? 'Remove from Tesseract' : 'Remove from list');
     action.onclick = async () => {
       if (project && filter === project && !await switchView('tasks')) return;
       const result = await attempt(() => project ? bridge.removeProject(project) : bridge.remove(id),false,error);
@@ -248,11 +294,12 @@ function removalMenu(button,project) {
       await refresh();
       (project ? $('#all') : $('#tasks-tab')).focus();
     };
+    list.append(action);
     actionsMenu.showPopover({source:button});
     positionMenu(actionsMenu,button);
     button.setAttribute('aria-expanded','true');
     actionsMenu.ontoggle = () => button.setAttribute('aria-expanded',actionsMenu.matches(':popover-open'));
-    action.focus();
+    list.querySelector('button')?.focus();
   };
 }
 removalMenu($('#task-menu'));
@@ -299,7 +346,7 @@ function windows(id) {
 }
 function usage() {
   let reset = Infinity;
-  sync($('#usage'),data.agents,a => a.id,a => {
+  sync($('#usage'),visibleAgents(),a => a.id,a => {
     const button = create('button',a.id);
     button.setAttribute('aria-haspopup','dialog');
     button.setAttribute('aria-controls','usage-card');
@@ -322,17 +369,19 @@ function usage() {
     };
     return button;
   }, (button,a) => {
-    const limits = windows(a.id);
+    const isFree = a.id === 'free';
+    const limits = isFree ? [] : windows(a.id);
     for (const w of limits) reset = Math.min(reset,date(w.resetsAt));
     // The circle shows the 5-hour limit only; the card adds the weekly one. Copilot has just a monthly limit.
-    const shown = limits.find(w => w.name === '5-hour limit') || limits.find(w => w.name === 'Monthly credits');
+    const shown = isFree ? null : limits.find(w => w.name === '5-hour limit') || limits.find(w => w.name === 'Monthly credits');
     const used = shown?.usedPercent;
     button.classList.toggle('warning',used >= 80);
     button.classList.toggle('critical',used >= 95);
     button.style.setProperty('--used',shown ? used + '%' : '0%');
-    button.setAttribute('aria-label',a.name + ' usage · ' + (shown ? shown.name + ' ' + percent(used) + ' used' : a.note || unknown));
+    button.setAttribute('aria-label',a.name + ' usage · ' + (isFree ? 'Free limits vary by service' :
+      shown ? shown.name + ' ' + percent(used) + ' used' : a.note || unknown));
     button.setAttribute('aria-expanded',anchor === button);
-    write(button.lastChild,shown ? percent(used) : '—');
+    write(button.lastChild,isFree ? '—' : shown ? percent(used) : '—');
   });
   clearTimeout(resetTimer);
   if (reset < Infinity) resetTimer = setTimeout(usage,Math.min(2147483647,reset-Date.now()+1));
@@ -369,9 +418,10 @@ function renderUsage() {
       w.forecast?.runsOutAt ? 'At this pace you run out around ' + localTime(w.forecast.runsOutAt) + '.' :
       'Not enough activity to predict yet.');
   });
-  const note = reading?.note || data.agents.find(a => a.id === id).note;
-  write($('#usage-note'),[!limits.length && unknown,note].filter(Boolean).join(' · '));
-  const tokens = today?.tokens == null ? '' : today.tokens.toLocaleString() + ' tokens · ';
+  const note = reading?.note || data.agents.find(a => a.id === id)?.note;
+  const profileNote = reading?.profile && reading.profile !== 'default' ? 'Profile: ' + reading.profile : '';
+  write($('#usage-note'),[id === 'free' ? 'Free limits vary by service' : !limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
+  const tokens = id === 'free' || today?.tokens == null ? '' : today.tokens.toLocaleString() + ' tokens · ';
   write($('#totals'),'Today · ' + tokens + (today?.jobs ?? 0) + (today?.jobs === 1 ? ' job' : ' jobs'));
   positionUsage();
 }
@@ -434,8 +484,10 @@ function pickers() {
   if (models.matches(':popover-open')) buildModels();
 }
 function choice() {
-  const saved = data.settings.modelByProject[projectSelect.value];
-  const agent = saved && data.agents.find(a => a.id === saved.agent && a.available);
+  const path = projectSelect.value;
+  const saved = data.settings.modelByProject[path] || data.settings.projects?.[path]?.defaultChoice || data.settings.defaultChoice;
+  const allowFree = !!data.settings.projects?.[path]?.allowFreeModels;
+  const agent = saved && visibleAgents().find(a => a.id === saved.agent && a.available && (a.id !== 'free' || allowFree));
   const model = agent?.models.find(m => m.id === saved.model);
   if (model) return {agent,model,effort:model.efforts.includes(saved.effort) ? saved.effort : ''};
 }
@@ -465,9 +517,13 @@ function showPicks() {
     !picked ? 'Choose a model to start this task.' : picked.agent.id === 'claude' ?
     'Claude leads and hands parts to the others' : picked.agent.name + ' works on this task alone';
   $('#start').disabled = !path || !picked || busy;
+  const runCmd = data.settings.projects?.[filter || path]?.runCommand;
+  $('#run-command').hidden = !runCmd;
+  if (runCmd) $('#run-command').title = 'Run: ' + runCmd;
   gitView.count(filter || path);
   attachments.composer.projectChanged();
 }
+$('#run-command').onclick = () => terminalPanel.runCommand(filter || currentProject);
 projectSelect.onchange = async () => {
   const path = projectSelect.value;
   projectSelect.value = currentProject;
@@ -499,16 +555,17 @@ function buildModels(last = false) {
   const picked = choice(), active = models.querySelector('.highlight')?.key;
   models.replaceChildren();
   let match, count = 0;
-  for (const agent of data.agents) {
+  for (const agent of visibleAgents()) {
     const group = create('div');
     group.setAttribute('role','group');
     group.setAttribute('aria-label',agent.name);
     const heading = create('h2');
     heading.append(mark(agent.id),agent.name);
     group.append(heading);
-    if (!agent.available || !agent.models.length) {
+    const freeBlocked = agent.id === 'free' && !data.settings.projects?.[projectSelect.value]?.allowFreeModels;
+    if (!agent.available || !agent.models.length || freeBlocked) {
       group.setAttribute('aria-disabled','true');
-      heading.append(create('small','',agent.note || 'Unavailable'));
+      heading.append(create('small','',freeBlocked ? 'Allow in project settings' : agent.note || 'Unavailable'));
     } else for (const model of agent.models) {
       const option = create('div','model');
       option.id = 'model-' + count++;
@@ -653,7 +710,21 @@ composer.onsubmit = async event => {
   if (!await switchView('tasks')) { busy = false; return; }
   const files = attachments.composer.ids();
   showPicks();
-  const result = await attempt(() => bridge.start({project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files}),false,attachments.composer.error);
+  const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files};
+  let result;
+  try {
+    result = await bridge.start(payload);
+    if (result?.ok === false && result.needsConfirm) {
+      const ok = await decide('Start in a clean branch copy?',
+        result.error || 'Uncommitted changes in the main folder will not be carried over.', 'Start anyway');
+      if (ok) result = await bridge.start({...payload, confirmed:true});
+      else { busy = false; showPicks(); return; }
+    }
+    if (result?.ok === false) throw new Error(result.error || 'Couldn’t start that task.');
+  } catch (err) {
+    write(attachments.composer.error, err.message || 'Couldn’t connect. Try again.');
+    result = null;
+  }
   busy = false;
   showPicks();
   if (!result?.ok) return;
@@ -698,6 +769,30 @@ function updateRow(row,j) {
 const groups = ['attention','running','recent','earlier'];
 const pageSize = 40;
 let earlierLimit = pageSize;
+let searchMatches = null, searchSeq = 0, searchTimer;
+const jobSearch = $('#job-search'), jobSearchStatus = $('#job-search-status');
+jobSearch.oninput = () => {
+  clearTimeout(searchTimer);
+  const text = jobSearch.value.trim();
+  if (!text) {
+    ++searchSeq;
+    searchMatches = null;
+    write(jobSearchStatus,'');
+    earlierLimit = pageSize;
+    feed();
+    return;
+  }
+  searchTimer = setTimeout(async () => {
+    const seq = ++searchSeq;
+    const res = await attempt(() => bridge.searchJobs(text),false,jobSearchStatus);
+    if (seq !== searchSeq) return;
+    if (!res?.ok) return;
+    searchMatches = new Set(res.ids || []);
+    write(jobSearchStatus, searchMatches.size ? searchMatches.size + (searchMatches.size === 1 ? ' match' : ' matches') : 'No matches');
+    earlierLimit = pageSize;
+    feed();
+  }, 200);
+};
 $('#more').onclick = () => {
   earlierLimit += pageSize;
   feed();
@@ -720,6 +815,7 @@ function feed() {
     if (!has('needs-you') && filter && !family.some(j => j.project === filter)) continue;
     const latest = Math.max(...family.map(j => date(timestamp(j))));
     const index = has('needs-you') ? 0 : has('running') ? 1 : latest >= left ? 2 : 3;
+    if (index === 3 && searchMatches && !family.some(j => searchMatches.has(j.id))) continue;
     family.sort((a,b) => a.id === id ? -1 : b.id === id ? 1 : date(a.started)-date(b.started));
     buckets[index].push({family,latest});
   }
@@ -731,13 +827,14 @@ function feed() {
       queued.sort((a,b) => date(a.lastActivity)-date(b.lastActivity));
       for (const j of queued) list.push({family:[j]});
     }
-    section.hidden = !list.length;
+    section.hidden = name === 'earlier' && !!searchMatches ? false : !list.length;
     const tasks = list.flatMap(f => f.family);
     const count = name === 'attention' ? tasks.filter(j => j.status === 'needs-you').length :
       name === 'running' ? tasks.filter(j => j.status === 'running').length + queued.length : tasks.length;
     write(section.querySelector('h2 span'),String(count));
     if (name === 'earlier') $('#more').hidden = count <= earlierLimit;
-    let next = section.querySelector('h2').nextElementSibling;
+    const host = name === 'earlier' ? $('#earlier-list') : section;
+    let next = name === 'earlier' ? host.firstElementChild : section.querySelector('h2').nextElementSibling;
     let remaining = name === 'earlier' ? earlierLimit : tasks.length;
     for (const {family} of list) {
       if (!remaining) break;
@@ -750,7 +847,7 @@ function feed() {
         row.classList.toggle('parent', !k && visible.length > 1);
         row.classList.toggle('child', k > 0);
         row.classList.toggle('last', k === visible.length-1);
-        place(section,row,next);
+        place(host,row,next);
         next = row.nextElementSibling;
       });
     }
@@ -918,19 +1015,112 @@ async function showDiff(el,project,path) {
     delete area.dataset.loaded;
   }
 }
-let changesRequest = 0, jobRequest = 0, timer;
-async function showChanges({id,project}) {
+let changesRequest = 0, jobRequest = 0, wtRequest = 0, timer;
+async function showChanges({id,project,folder}) {
+  const target = folder || project;
   const request = ++changesRequest;
   let result;
-  try { result = await bridge.changes(project); }
+  try { result = await bridge.changes(target); }
   catch { /* Show the error inline only if this panel is still open. */ }
   if (request !== changesRequest || selected !== id) return;
   const list = result?.files || [];
   write($('#total'),String(list.length));
   write($('#scope'),!result ? 'Couldn’t load changes.' : !result.isGit ? 'This folder doesn’t track changes.' :
-    list.length ? 'Current changes across ' + projectName(project) : 'No changes in this project.');
-  renderDiffs($('#files'),project,list);
+    list.length ? 'Current changes across ' + (folder ? 'branch copy' : projectName(project)) :
+    folder ? 'No uncommitted changes in this branch copy.' : 'No changes in this project.');
+  renderDiffs($('#files'),target,list);
 }
+async function updateWorktree(j) {
+  const bar = $('#worktree-bar');
+  if (!j?.worktree || !j.folder) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  write($('#wt-branch'), j.worktree.branch || 'task branch');
+  write($('#wt-error'), '');
+  write($('#wt-status'), 'Checking…');
+  $('#wt-commit-merge').hidden = true;
+  $('#wt-merge').hidden = false;
+  const active = ['running','queued'].includes(j.status);
+  $('#wt-merge').disabled = $('#wt-remove').disabled = active;
+  const req = ++wtRequest;
+  const res = await attempt(() => bridge.worktree({id:j.id, action:'status'}), false, $('#wt-error'));
+  if (req !== wtRequest || selected !== j.id) return;
+  if (!res?.ok) {
+    write($('#wt-status'), '');
+    return;
+  }
+  if (res.missing) {
+    write($('#wt-status'), 'Copy missing');
+    $('#wt-merge').disabled = true;
+    return;
+  }
+  const parts = [];
+  if (res.uncommitted > 0) parts.push(res.uncommitted + ' uncommitted');
+  if (res.unmerged > 0) parts.push(res.unmerged + ' unmerged');
+  write($('#wt-status'), parts.length ? parts.join(' · ') : 'Clean and merged');
+  if (res.uncommitted > 0) {
+    $('#wt-merge').hidden = true;
+    $('#wt-commit-merge').hidden = false;
+    $('#wt-commit-merge').disabled = active;
+  }
+}
+$('#wt-open-changes').onclick = () => {
+  const j = jobs.get(selected);
+  if (!j?.folder) return;
+  $('#changes').scrollIntoView({block:'nearest',behavior:'smooth'});
+  showChanges(j);
+};
+async function runWorktreeMerge(action) {
+  const j = jobs.get(selected);
+  if (!j?.worktree) return;
+  $('#wt-merge').disabled = $('#wt-commit-merge').disabled = true;
+  write($('#wt-error'), '');
+  let res;
+  try { res = await bridge.worktree({id:j.id, action}); }
+  catch (err) { res = {ok:false, error:err.message || 'Merge failed.'}; }
+  if (selected !== j.id) return;
+  $('#wt-merge').disabled = $('#wt-commit-merge').disabled = false;
+  if (res?.needsCommit) {
+    $('#wt-merge').hidden = true;
+    $('#wt-commit-merge').hidden = false;
+    write($('#wt-error'), res.error || 'Uncommitted changes need to be committed first.');
+    return;
+  }
+  if (!res?.ok) {
+    const extra = res?.conflict ? (res.verified ? ' Main folder verified unchanged.' : ' Check the main folder in Git before continuing.') : '';
+    write($('#wt-error'), (res?.error || 'Could not merge.') + extra);
+    return;
+  }
+  $('#wt-commit-merge').hidden = true;
+  $('#wt-merge').hidden = false;
+  write($('#wt-status'), res.alreadyMerged ? 'Already merged' : 'Merged into ' + (res.branch || 'main branch'));
+  showChanges(j);
+}
+$('#wt-merge').onclick = () => runWorktreeMerge('merge');
+$('#wt-commit-merge').onclick = () => runWorktreeMerge('commitAndMerge');
+$('#wt-remove').onclick = async () => {
+  const j = jobs.get(selected);
+  if (!j?.worktree) return;
+  write($('#wt-error'), '');
+  let res;
+  try { res = await bridge.worktree({id:j.id, action:'remove'}); }
+  catch (err) { res = {ok:false, error:err.message || 'Could not remove copy.'}; }
+  if (selected !== j.id) return;
+  if (res?.needsConfirm) {
+    const parts = [];
+    if (res.uncommitted > 0) parts.push(res.uncommitted + (res.uncommitted === 1 ? ' uncommitted change' : ' uncommitted changes'));
+    if (res.unmerged > 0) parts.push(res.unmerged + (res.unmerged === 1 ? ' unmerged commit' : ' unmerged commits'));
+    const detail = 'This branch copy holds ' + (parts.join(' and ') || 'unsaved work') + '. Removing it deletes only the copy folder; the Git branch will be kept.';
+    if (!await decide('Remove branch copy?', detail, 'Remove copy')) return;
+    res = await attempt(() => bridge.worktree({id:j.id, action:'confirmRemove'}), false, $('#wt-error'));
+  } else if (!res?.ok) {
+    write($('#wt-error'), res?.error || 'Could not remove branch copy.');
+    return;
+  }
+  if (res?.ok) await refresh();
+};
 function renderDiffs(parent,project,list,checkbox) {
   sync(parent,list,f => f.path,f => {
     const el = detail();
@@ -964,20 +1154,58 @@ function review(j, loading = false) {
   write($('#elapsed'),idle(j) || age(j));
   const need = j.status === 'needs-you' && j.need;
   $('#question').hidden = !need;
+  const limitActions = $('#limit-actions');
+  limitActions.hidden = true;
+  write($('#limit-error'), '');
   if (need) {
     const h = $('#question h2');
+    const isLimit = need.kind === 'limit';
     const permission = need.kind === 'permission';
     if (h.dataset.kind !== need.kind) {
       h.dataset.kind = need.kind;
-      h.replaceChildren(icon(need.kind),permission ? 'Needs permission' : 'Needs a choice');
+      h.replaceChildren(icon(isLimit ? 'limit' : need.kind),
+        isLimit ? 'Usage limit reached' : permission ? 'Needs permission' : 'Needs a choice');
     }
     write($('#question p'),loading ? '' : need.text);
-    $('#read-only').hidden = j.canReply;
+    if (isLimit && !loading) {
+      limitActions.replaceChildren();
+      const waitLabel = need.resetsAt && date(need.resetsAt) > Date.now()
+        ? 'Wait (resets ' + localTime(need.resetsAt) + ')' : 'Wait';
+      const waitBtn = create('button', 'primary', waitLabel);
+      waitBtn.type = 'button';
+      waitBtn.disabled = !need.resetsAt;
+      waitBtn.onclick = async () => {
+        const res = await attempt(() => bridge.limitChoice({id:j.id, choice:'wait'}), false, $('#limit-error'));
+        if (res?.ok) refresh();
+      };
+      const anotherBtn = create('button', '', 'Use another model');
+      anotherBtn.type = 'button';
+      anotherBtn.onclick = async () => {
+        if ((promptBox.value || attachments.composer.active()) &&
+            !await decide('Replace your draft?', 'This task’s prompt will replace the text in the composer.', 'Replace')) return;
+        const res = await attempt(() => bridge.limitChoice({id:j.id, choice:'another'}), false, $('#limit-error'));
+        if (!res?.ok) return;
+        if (await chooseProject(res.project || j.project, 'tasks')) {
+          promptBox.value = res.prompt || j.prompt;
+          grow(promptBox);
+          openModels();
+        }
+      };
+      const stopBtn = create('button', '', 'Stop');
+      stopBtn.type = 'button';
+      stopBtn.onclick = async () => {
+        const res = await attempt(() => bridge.limitChoice({id:j.id, choice:'stop'}), false, $('#limit-error'));
+        if (res?.ok) refresh();
+      };
+      limitActions.append(waitBtn, anotherBtn, stopBtn);
+      limitActions.hidden = false;
+    }
+    $('#read-only').hidden = isLimit || j.canReply;
     write($('#read-only'),j.source === 'terminal' ? 'Reply in the window where you started this task.' : 'This task can’t accept replies. Start a new task to continue.');
   }
   const reply = $('#reply'), holder = need ? $('#answer') : $('#follow');
   if (reply.parentNode !== holder) place(holder,reply,null);
-  reply.hidden = !j.canReply;
+  reply.hidden = !j.canReply || need?.kind === 'limit';
   $('#message').placeholder = need ? 'Write your reply' : 'Ask a follow-up';
   $('#message').setAttribute('aria-label',$('#message').placeholder);
   const queued = j.status === 'queued';
@@ -1029,11 +1257,15 @@ function updateTask(previous) {
 function clearPanel() {
   ++jobRequest;
   ++changesRequest;
+  ++wtRequest;
   clearTimeout(timer);
   timer = null;
   clearDetails();
   $('#files').replaceChildren();
   $('#message').value = '';
+  $('#worktree-bar').hidden = true;
+  write($('#wt-error'),'');
+  write($('#limit-error'),'');
   attachments.reply.close();
 }
 function openTask(id) {
@@ -1050,7 +1282,10 @@ function openTask(id) {
     attachments.reply.render();
     $('#total').textContent = '';
     $('#scope').textContent = 'Loading…';
+    const ed = editorInfo();
+    write($('#open'), 'Open in ' + ed.name);
     loadTask(id);
+    updateWorktree(j);
     grow($('#message'));
     $('#review').scrollTop = 0;
     showChanges(j);
@@ -1070,7 +1305,12 @@ function closeTask(restore = true) {
   if (restore) (view === 'tasks' ? row || promptBox : $('#tabs [aria-selected=true]')).focus({preventScroll:true});
 }
 $('#close').onclick = () => closeTask();
-$('#open').onclick = () => attempt(() => bridge.openIn(jobs.get(selected).project,'vscode'));
+$('#open').onclick = () => {
+  const j = jobs.get(selected);
+  if (!j) return;
+  const ed = editorInfo();
+  attempt(() => bridge.openIn(j.folder || j.project, ed.id));
+};
 $('#stop').onclick = () => attempt(() => bridge.stop(selected));
 $('#retry').onclick = async () => {
   const id = selected;
@@ -1111,35 +1351,9 @@ $('#reply').onsubmit = async event => {
   }
 };
 
-const dialog = $('#options');
-const prefs = ['claudeMode','theme','textSize','projectsFolder'];
-function explainMode() {
-  $('#mode-note').textContent = {
-    auto:'Claude checks each action and pauses if it needs your help.',
-    acceptEdits:'Claude can edit files without asking for each change. Other checks still apply.',
-    plan:'Claude can look around and suggest changes. It won’t edit files.'
-  }[$('#claudeMode').value];
-}
-$('#claudeMode').onchange = explainMode;
 $('#settings').onclick = () => {
-  for (const key of prefs) $('#' + key).value = data.settings[key];
-  $('#maxRunning').value = data.settings.maxRunning ?? 3;
-  $('#notify').checked = data.settings.notify;
-  $('#preferences p').hidden = true;
-  explainMode();
-  dialog.showModal();
-};
-$('#cancel').onclick = () => dialog.close();
-$('#preferences').onsubmit = async e => {
-  e.preventDefault();
-  const partial = {notify:$('#notify').checked,maxRunning:Number($('#maxRunning').value)};
-  for (const key of prefs) if ($('#'+key).value) partial[key] = $('#'+key).value;
-  if (!/^[a-z]:[\\/]/i.test(partial.projectsFolder)) return alertUser('Enter a full folder path, including the drive letter.');
-  const result = await attempt(() => bridge.saveSettings(partial));
-  if (!result) return;
-  data.settings = result;
-  dialog.close();
-  render();
+  if (settingsView.isOpen()) settingsView.close();
+  else settingsView.open();
 };
 
 let collapsed = storage('collapsed') === 'true';
@@ -1181,31 +1395,75 @@ grip.onkeydown = e => {
   storage('width',width);
 };
 addEventListener('resize',layout);
+const fallbackShortcuts = {
+  newTask:'Ctrl+N', settings:'Ctrl+,', terminal:'Ctrl+`', file:'Ctrl+P', search:'Ctrl+Shift+F', save:'Ctrl+S'
+};
+function matchesShortcut(e, spec) {
+  if (!spec || typeof spec !== 'string') return false;
+  const parts = spec.split('+');
+  const keyPart = parts.pop().toUpperCase();
+  const wantCtrl = parts.includes('Ctrl');
+  const wantAlt = parts.includes('Alt');
+  const wantShift = parts.includes('Shift');
+  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey) return false;
+  const actual = e.code === 'Backquote' ? '`' : e.key.toUpperCase();
+  return actual === keyPart;
+}
+function updateShortcutLabels() {
+  const sc = {...fallbackShortcuts, ...(data?.settings?.shortcuts || {})};
+  const kbd = $('#new kbd');
+  if (kbd) write(kbd, sc.newTask.replace(/\+/g,' '));
+  $('#new').title = 'New task (' + sc.newTask + ')';
+  $('#settings').title = 'Settings (' + sc.settings + ')';
+  $('#toggle-shell').title = 'Toggle terminal (' + sc.terminal + ')';
+  $('#files-tab').title = 'Go to file (' + sc.file + ')';
+  $('#search-text').title = 'Search in files (' + sc.search + ')';
+  $('#save').title = 'Save (' + sc.save + ')';
+}
 addEventListener('keydown',async e => {
   if (e.defaultPrevented || e.isComposing || $('dialog[open],:popover-open') || !data) return;
+  if (typeof settingsView !== 'undefined' && settingsView.isRecording()) return;
   // An open dropdown handles its own keys.
   if (e.target.matches('option,select:open')) return;
   if (e.key === 'Escape' && anchor) return hideUsage();
   if (card.contains(e.target)) return;
-  const key = e.key.toLowerCase();
-  if (e.ctrlKey && (key === '`' || e.code === 'Backquote')) {
+  const sc = {...fallbackShortcuts, ...(data.settings.shortcuts || {})};
+  if (matchesShortcut(e, sc.terminal)) {
     e.preventDefault();
     if ($('main').inert) closeTask(false);
     return terminalPanel.toggle();
   }
   if (e.target.closest('#terminal')) return;
-  if (e.ctrlKey && (key === 'p' || (e.shiftKey && key === 'f'))) {
+  if (matchesShortcut(e, sc.settings)) {
     e.preventDefault();
     if ($('main').inert) closeTask(false);
-    if (await switchView('files')) fileView.find(key === 'f');
+    if (settingsView.isOpen()) settingsView.close();
+    else settingsView.open();
     return;
   }
-  if (e.ctrlKey && key === 's' && view === 'files' && !$('main').inert) {
+  if (e.key === 'Escape' && settingsView.isOpen()) {
+    e.preventDefault();
+    return settingsView.close();
+  }
+  if (settingsView.isOpen()) return;
+  if (matchesShortcut(e, sc.file)) {
+    e.preventDefault();
+    if ($('main').inert) closeTask(false);
+    if (await switchView('files')) fileView.find(false);
+    return;
+  }
+  if (matchesShortcut(e, sc.search)) {
+    e.preventDefault();
+    if ($('main').inert) closeTask(false);
+    if (await switchView('files')) fileView.find(true);
+    return;
+  }
+  if (matchesShortcut(e, sc.save) && view === 'files' && !$('main').inert) {
     e.preventDefault();
     return fileView.save();
   }
   if (e.target.closest('.workspace,#tabs') || e.target.matches('select')) return;
-  if (e.ctrlKey && key === 'n') {
+  if (matchesShortcut(e, sc.newTask)) {
     e.preventDefault();
     newTask();
   } else if (e.key === 'Escape') {
@@ -1231,14 +1489,19 @@ addEventListener('blur',() => {
   if (data) feed();
 });
 function render() {
-  document.documentElement.dataset.theme = data.settings.theme;
+  document.documentElement.dataset.theme = resolvedTheme();
+  document.documentElement.dataset.accent = data.settings.accent || 'blue';
+  document.documentElement.dataset.density = data.settings.density || 'comfortable';
   document.documentElement.dataset.size = data.settings.textSize;
+  updateShortcutLabels();
   if (filter && !data.projects.some(p => p.path === filter)) filter = '';
   if (!jobs.has(selected)) closeTask(false);
+  else write($('#open'), 'Open in ' + editorInfo().name);
   sidebar();
   feed();
   showPicks();
   terminalPanel.theme();
+  if (typeof settingsView !== 'undefined') settingsView.refreshIfOpen();
 }
 let version = 0;
 let pending;
@@ -1267,7 +1530,9 @@ async function refresh() {
   else if (first && bridge.selected) openTask(bridge.selected);
   else if (selected != null) {
     updateTask(previous);
-    showChanges(jobs.get(selected));
+    const cur = jobs.get(selected);
+    updateWorktree(cur);
+    showChanges(cur);
   }
 }
 function refreshChanges() {
@@ -1297,12 +1562,17 @@ function onUpdate(event) {
     timer = setTimeout(refreshChanges,1000);
   }
 }
-const ticker = setInterval(() => {
+function tick() {
+  if (document.hidden || !data) return;
   if (anchor) renderUsage();
   for (const [id,row] of rows) updateRow(row,jobs.get(id));
   const j = jobs.get(selected);
   if (j) write($('#elapsed'),idle(j) || age(j));
-},15000);
+}
+const ticker = setInterval(tick,15000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) tick();
+});
 addEventListener('pagehide',() => {
   clearInterval(ticker);
   clearTimeout(resetTimer);

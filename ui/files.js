@@ -234,9 +234,11 @@ const fileView = (() => {
         image.src = file.url;
         preview.append(image);
       } else {
-        const open = create('button','','Open in VS Code');
+        const edId = data.settings.editor || 'vscode';
+        const edName = data.editors?.find(e => e.id === edId)?.name || 'VS Code';
+        const open = create('button','','Open in ' + edName);
         open.prepend(icon('external'));
-        open.onclick = () => attempt(() => bridge.openIn(project,'vscode'),false,error);
+        open.onclick = () => attempt(() => bridge.openIn(project,edId),false,error);
         preview.append(file.kind === 'large' ? 'This file is too large to edit here (over 1 MB).' :
           'This is a binary file. It can’t be shown as text.',open);
       }

@@ -3,6 +3,7 @@ const terminalPanel = (() => {
   const panel = $('#terminal'), grip = $('#term-grip'), tabs = $('#shells'), screens = $('#screens');
   const error = $('#term-error'), add = $('#add-shell'), toggleButton = $('#toggle-shell');
   const sessions = new Map();
+  const exitHooks = new Map();
   let loading, restored = false, opening = false, current, previous, early, appearance;
   let height = Number(storage('terminalHeight')) || 280;
 
@@ -24,14 +25,15 @@ const terminalPanel = (() => {
   function colors() {
     const style = getComputedStyle(document.documentElement);
     const color = key => style.getPropertyValue('--' + key).trim();
+    const size = Number(data?.settings?.terminalFontSize);
     return {
-      fontSize:Math.round(parseFloat(style.fontSize)*.93),
+      fontSize:Number.isInteger(size) && size >= 10 && size <= 24 ? size : Math.round(parseFloat(style.fontSize)*.93),
       theme:{background:color('pane'),foreground:color('text'),cursor:color('text'),cursorAccent:color('pane'),
         selectionBackground:color('edge'),red:color('red'),green:color('green'),yellow:color('attention')}
     };
   }
   function theme() {
-    const key = data.settings.theme + data.settings.textSize;
+    const key = [resolvedTheme(), data.settings.accent || 'blue', data.settings.textSize, data.settings.terminalFontSize || 14].join(':');
     if (appearance === key) return;
     appearance = key;
     for (const {term} of sessions.values()) term.options = colors();
@@ -176,29 +178,38 @@ const terminalPanel = (() => {
     if (!session) { early?.push(event); return; }
     if (event.type === 'term') session.term.write(event.data);
     else {
+      const hook = exitHooks.get(event.id);
+      exitHooks.delete(event.id);
       remove(session);
-      if (!sessions.size) write(error,'Terminal closed' + (event.code ? ' (exit code ' + event.code + ')' : '') + '. Use + to start another.');
+      if (hook) hook(event.code);
+      if (!sessions.size && !hook) write(error,'Terminal closed' + (event.code ? ' (exit code ' + event.code + ')' : '') + '. Use + to start another.');
     }
   }
-  async function start() {
+  async function ensureReady() {
+    loading ||= Promise.all([load('xterm.css'),load('xterm.js'),load('addon-fit.js')]);
+    await loading;
+    if (!restored) {
+      const list = await bridge.terminals();
+      if (!Array.isArray(list)) throw new Error(list?.error || 'Couldn’t restore the terminals.');
+      for (const item of list) connect(make(item.project),item);
+      restored = true;
+    }
+  }
+  async function start(runSaved = false, targetProject) {
     if (opening) return;
-    const project = filter || currentProject;
+    const project = targetProject || filter || currentProject;
     opening = add.disabled = true;
     await attempt(async () => {
-      loading ||= Promise.all([load('xterm.css'),load('xterm.js'),load('addon-fit.js')]);
-      await loading;
-      if (!restored) {
-        const list = await bridge.terminals();
-        if (!Array.isArray(list)) throw new Error(list?.error || 'Couldn’t restore the terminals.');
-        for (const item of list) connect(make(item.project),item);
-        restored = true;
-        if (sessions.size) return;
-      }
+      const had = sessions.size;
+      await ensureReady();
+      if (!runSaved && !had && sessions.size) return;
       if (!project) throw new Error('Open a project to start a terminal.');
       const session = make(project);
       early = [];
       const {cols,rows} = session.term;
-      const result = await attempt(() => bridge.termOpen({project,cols,rows}),false,error);
+      const payload = {project,cols,rows,shell:data.settings.shell || undefined};
+      if (runSaved) payload.run = true;
+      const result = await attempt(() => bridge.termOpen(payload),false,error);
       if (!result?.ok) {
         session.term.dispose();
         session.screen.remove();
@@ -211,6 +222,36 @@ const terminalPanel = (() => {
     opening = false;
     add.disabled = sessions.size >= 8;
     if (!panel.hidden && panel.contains(document.activeElement)) current?.term.focus();
+  }
+  async function attach({id,title}, onExit) {
+    if (!id) return;
+    if (typeof onExit === 'function') exitHooks.set(id, onExit);
+    if (panel.hidden) {
+      previous = document.activeElement;
+      panel.hidden = false;
+      toggleButton.setAttribute('aria-expanded','true');
+      resize(height);
+    }
+    await attempt(async () => {
+      await ensureReady();
+      const existing = sessions.get(id);
+      if (existing) return select(existing, true);
+      const list = await bridge.terminals();
+      const item = Array.isArray(list) ? list.find(s => s.id === id) : null;
+      const project = item?.project || filter || currentProject || data.settings.projectsFolder;
+      const session = make(project);
+      connect(session, item || {id, title:title || 'Command', buffer:''});
+      select(session, true);
+    },false,error);
+  }
+  async function runCommand(project) {
+    if (panel.hidden) {
+      previous = document.activeElement;
+      panel.hidden = false;
+      toggleButton.setAttribute('aria-expanded','true');
+      resize(height);
+    }
+    return start(true, project);
   }
   function toggle() {
     panel.hidden = !panel.hidden;
@@ -226,5 +267,5 @@ const terminalPanel = (() => {
   }
   toggleButton.onclick = $('#hide-shell').onclick = toggle;
   add.onclick = () => { grip.focus(); start(); };
-  return {toggle,theme,update};
+  return {toggle,theme,update,attach,runCommand};
 })();

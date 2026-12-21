@@ -9,24 +9,63 @@
   const projects = empty ? [] : paths.map(folder);
   const levels = ['low','medium','high','xhigh'];
   const models = {
-    Claude: ['Fable','Opus','Sonnet','Haiku'].map(name => ({
-      id:name.toLowerCase(), name, note:name === 'Sonnet' ? 'claude-sonnet-4-6' : '', efforts:[...levels,'max']
+    Claude: ['Fable 5.2','Opus 5.6','Sonnet 5.6','Haiku 5.5'].map(name => ({
+      id:name.split(' ')[0].toLowerCase(), name, note:'', efforts:[...levels,'max']
     })),
     Codex: [
-      {id:'gpt-5.4',name:'GPT-5.4',note:'Coding and complex reasoning',efforts:levels},
-      {id:'gpt-5.3-codex',name:'GPT-5.3-Codex',note:'Long coding tasks',efforts:levels},
-      {id:'gpt-5.4-mini',name:'GPT-5.4 mini',note:'Quick edits and smaller tasks',efforts:levels.slice(0,3)}
+      {id:'gpt-5.4',name:'5.4',note:'Coding and complex reasoning',efforts:levels},
+      {id:'gpt-5.3-codex',name:'5.3 Codex',note:'Long coding tasks',efforts:levels},
+      {id:'gpt-5.4-mini',name:'5.4 Mini',note:'Quick edits and smaller tasks',efforts:levels.slice(0,3)}
     ],
-    Gemini: [],
-    Copilot: [{id:'auto',name:'Auto',note:'The student plan does not include model selection.',efforts:[]}]
+    Gemini: [
+      {id:'gemini-4-helium',name:'Gemini Helium',note:'',efforts:['low','medium','high']},
+      {id:'gemini-4-hydrogen',name:'Gemini Hydrogen',note:'',efforts:['low','medium','high']}
+    ],
+    Copilot: [{id:'auto',name:'Auto',note:'The student plan does not include model selection.',efforts:[]}],
+    'Free models': [{id:'nvidia/nemotron-3.5-super',name:'nvidia/nemotron-3.5-super',note:'',efforts:[]}]
   };
-  const agents = Object.entries(models).map(([name,models]) => ({
-    id: name.toLowerCase(), name, models, available: name !== 'Gemini', note: name === 'Gemini' ? 'Not set up yet' : ''
-  }));
-  const settings = { projectsFolder:'C:\\Users\\Alex\\dev', modelByProject:{}, claudeMode: 'auto', notify: true, maxRunning: 3,
-    theme: variant.includes('-light') ? 'light' : 'dark', textSize: 'normal' };
+  const agentIds = {'Free models':'free'};
+  const agents = Object.entries(models).map(([name,models]) => {
+    const id = agentIds[name] || name.toLowerCase();
+    return {
+      id, name, models: id === 'gemini' ? [] : models, available: id !== 'gemini', enabled: true,
+      note: id === 'gemini' ? 'Not set up yet' : id === 'free' ? 'Free limits vary by service' : ''
+    };
+  });
+  const defaultShortcuts = {
+    newTask:'Ctrl+N', settings:'Ctrl+,', terminal:'Ctrl+`', file:'Ctrl+P', search:'Ctrl+Shift+F', save:'Ctrl+S'
+  };
+  const shells = [
+    {id:'powershell', name:'Windows PowerShell'},
+    {id:'pwsh', name:'PowerShell 7'},
+    {id:'cmd', name:'Command Prompt'},
+    {id:'bash', name:'Git Bash'}
+  ];
+  const editors = [
+    {id:'vscode', name:'VS Code'},
+    {id:'cursor', name:'Cursor'},
+    {id:'explorer', name:'File Explorer'}
+  ];
+  const settings = {
+    projectsFolder:'C:\\Users\\Alex\\dev', projects:{}, modelByProject:{}, defaultChoice:null,
+    enabledAgents:['claude','codex','gemini','copilot'], instructions:'',
+    handoffs:{enabled:true, first:'codex'},
+    claudeMode:'auto', codexMode:'workspace-write', copilotEdits:true, geminiMode:'auto',
+    warnAt:80, onLimit:'ask',
+    branchPerTask:false, branchName:'{agent}/{title}',
+    notifications:{finished:true, failed:true, needsYou:true, limitWarning:true, sound:true},
+    quietHours:{enabled:false, from:'22:00', to:'08:00'},
+    openAtLogin:false, startHidden:false, closeAction:'ask',
+    theme:variant.includes('-light') ? 'light' : 'dark', accent:'blue', density:'comfortable', textSize:'normal',
+    shell:'powershell', terminalFontSize:14, editor:'vscode',
+    shortcuts:{...defaultShortcuts},
+    historySize:300, notify:true, maxRunning:3
+  };
+  if (!empty) {
+    settings.projects[well] = { runCommand:'npm test' };
+  }
   const today = { claude: { tokens: 128420, jobs: 4 }, codex: { tokens: 42810, jobs: 3 },
-    copilot: { jobs: 2 }, gemini: { jobs: 0 } };
+    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 2 }, free: { jobs: 0 } };
   if (empty) for (const count of Object.values(today)) count.jobs = count.tokens = 0;
 
   const listeners = new Set();
@@ -39,7 +78,7 @@
   const emit = job => listeners.forEach(cb => cb(job ? { type: 'job', job: structuredClone(summary(job)) } : { type: 'state' }));
   const ago = min => new Date(Date.now() - min * 60000).toISOString();
   function limitsFor(id,short,weekly,forecast) {
-    return {readAt:ago(2),note:'',windows:[
+    return {readAt:ago(2),note:'',profile:'default',windows:[
       {id:id === 'claude' ? 'five_hour' : 'primary',name:'5-hour limit',usedPercent:short,resetsAt:ago(-170),forecast},
       {id:id === 'claude' ? 'seven_day' : 'secondary',name:'Weekly limit',usedPercent:weekly,resetsAt:ago(-5800),
         forecast:forecast.lasts ? forecast : {runsOutAt:ago(-2850)}}
@@ -48,10 +87,11 @@
   const limits = empty ? {} : {
     claude:limitsFor('claude',21,16,{lasts:true}),
     codex:limitsFor('codex',63,39,{runsOutAt:ago(-75)}),
-    copilot:{readAt:ago(8),note:'1 of 200 credits used',windows:[
+    copilot:{readAt:ago(8),note:'1 of 200 credits used',profile:'default',windows:[
       {id:'monthly',name:'Monthly credits',usedPercent:0.5,resetsAt:ago(-14400),forecast:null}
     ]},
-    gemini:{readAt:null,note:'Not set up yet',windows:[]}
+    gemini:{readAt:null,note:'Not set up yet',profile:'default',windows:[]},
+    free:{readAt:null,note:'Free limits vary by service',profile:'default',windows:[]}
   };
   let serial = 0;
   function step(min, kind, text, detail = '') {
@@ -100,6 +140,21 @@
     job('login',bot,'claude','Fix the expired login',42,12,'The session ends after **one hour**. I can use the saved sign-in or show a prompt when it expires.',{
       status:'needs-you', need:{kind:'question',text:question},
       steps:[step(41,'read','Read client.py'),step(30,'search','Found the one-hour timeout','SESSION_TTL = 3600'),step(12,'say',question)]
+    }),
+    job('limit-hit',well,'codex','Refactor forecast caching layer',28,9,'5-hour usage limit reached. Try again after the reset.',{
+      status:'needs-you', canReply:false,
+      need:{kind:'limit',text:'Codex reached its 5-hour usage limit.',resetsAt:ago(-95)},
+      steps:[step(27,'read','Read src/api.js'),step(18,'edit','Updated cache helper'),step(9,'error','Usage limit reached','Resets in ~95 min')]
+    }),
+    job('wt-task',well,'claude','Add keyboard shortcuts to Explorer',95,62,'Added arrow navigation and Enter handling to the Explore search list.',{
+      folder:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\WellCast-wt-task1',
+      worktree:{
+        path:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\WellCast-wt-task1',
+        folder:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\WellCast-wt-task1',
+        branch:'claude/add-keyboard-shortcuts',
+        baseBranch:'saved-searches'
+      },
+      steps:[step(94,'read','Read src/explore.js'),step(72,'edit','Added key handlers'),step(62,'say','Finished keyboard shortcuts in its own branch.')]
     }),
     job('diner',town,'codex','Build the diner interior',57,32,
       'Added booth seating, counter lights and a tiled floor.\n\n' +
@@ -169,11 +224,27 @@
     }, 9000));
   }
 
-  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach)\b/)?.[1];
+  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach|settings(?:-accounts|-agents|-usage|-projects|-notifications|-appearance|-terminal|-shortcuts|-history)?|worktree|limit)\b/)?.[1];
   if (preview && !empty) settings.modelByProject[well] = {agent:'claude',model:'sonnet',effort:'high'};
-  const repositories = new Map(), shells = new Map(), copies = new Map();
+  const repositories = new Map(), shellsMap = new Map(), copies = new Map();
   const success = {ok:true};
   const fail = error => ({ok:false,error});
+  const accountState = {
+    claude:{name:'Claude',state:'connected',account:'alex@example.com',plan:'Pro',active:'default',
+      profiles:[{id:'default',name:'Default'},{id:'work-1',name:'Work'}]},
+    codex:{name:'Codex',state:'connected',account:'alex@example.com',plan:'',active:'default',
+      profiles:[{id:'default',name:'Default'}]},
+    gemini:{name:'Gemini',state:'signed-out',account:'',plan:'',active:'default',
+      profiles:[{id:'default',name:'Default'}]},
+    copilot:{name:'Copilot',state:'connected',account:'',plan:'',active:'default',
+      profiles:[{id:'default',name:'Default'},{id:'side-1',name:'Personal'}]},
+    github:{name:'GitHub',state:'connected',account:'alexdev',plan:'',active:'default',
+      profiles:[{id:'default',name:'Default'}],accounts:['alexdev','alex-work']}
+  };
+  const freeState = {installed:false,running:false,keySaved:false,models:[]};
+  const worktreeState = new Map([
+    ['wt-task',{branch:'claude/add-keyboard-shortcuts',uncommitted:2,unmerged:1,merged:false,removed:false}]
+  ]);
   function repo(project) {
     if (repositories.has(project)) return repositories.get(project);
     const content = project === well ? {
@@ -225,6 +296,12 @@
     selected: empty || preview || variant.includes('-home') ? null : lead.id,
     preview,
     async showPreview() {
+      if (preview === 'worktree') return openTask('wt-task');
+      if (preview === 'limit') return openTask('limit-hit');
+      if (preview?.startsWith('settings')) {
+        const section = preview.split('-')[1] || 'accounts';
+        return settingsView.open(section);
+      }
       if (preview === 'terminal') return terminalPanel.toggle();
       if (preview === 'attach') {
         promptBox.value = 'Update the Explore page to match this design and the notes.';
@@ -246,11 +323,19 @@
       }
     },
     left: ago(60),
-    async state() { return structuredClone({projects, jobs:jobs.map(summary), agents, settings, usage:{today,limits}}); },
+    async state() {
+      const agentList = agents.map(a => ({...a, enabled: settings.enabledAgents.includes(a.id)}));
+      return structuredClone({projects, jobs:jobs.map(summary), agents:agentList, settings, shells, editors,
+        packaged:false, usage:{today,limits}});
+    },
     async job(id) { return structuredClone(find(id) || null); },
-    async start({project,agent,model,effort = '',prompt,files = []}) {
+    async start({project,agent,model,effort = '',prompt,files = [],confirmed = false}) {
+      if (!settings.enabledAgents.includes(agent)) return fail('That agent is disabled.');
       const item = agents.find(a => a.available && a.id === agent)?.models.find(m => m.id === model);
       if (!projects.some(p => p.path === project) || !item || (effort && !item.efforts.includes(effort)) || !prompt.trim()) return {ok:false,error:'Check the project, model, effort and task.'};
+      if ((settings.projects[project]?.branchPerTask ?? settings.branchPerTask) && !confirmed && repo(project).changes.length) {
+        return {ok:false,needsConfirm:true,error:'Uncommitted changes in the main folder will not be carried over.'};
+      }
       const j = job(String(++serial),project,agent,prompt.split('\n')[0].slice(0,80),0,null,'',{prompt:attached(prompt,files),model,effort,steps:[]});
       jobs.unshift(j);
       return schedule(j);
@@ -357,18 +442,20 @@
       const f = repo(path).changes.find(f => f.path === file);
       return {text:f ? '--- a/' + file + '\n+++ b/' + file + '\n@@ -1,1 +1,2 @@\n' + f.patch : ''};
     },
-    async terminals() { return structuredClone([...shells.values()]); },
-    async termOpen({project,cols,rows}) {
-      if (shells.size >= 8) return fail('Close a terminal before starting another.');
-      const id = String(++serial), title = project.split('\\').pop() + ' · PowerShell';
-      const shell = {id,title,project,cols,rows,buffer:'',line:''};
-      shells.set(id,shell);
+    async terminals() { return structuredClone([...shellsMap.values()]); },
+    async termOpen({project,cols,rows,shell:shellId,run:runSaved}) {
+      if (shellsMap.size >= 8) return fail('Close a terminal before starting another.');
+      const chosen = shells.find(s => s.id === (shellId || settings.shell)) || shells[0];
+      const id = String(++serial), title = project.split('\\').pop() + ' · ' + chosen.name;
+      const entry = {id,title,project,cols,rows,buffer:'',line:''};
+      shellsMap.set(id,entry);
       const prompt = 'PS ' + project + '> ';
-      echo(shell,'Windows PowerShell\r\n\r\n' + prompt + 'npm test\r\n\r\n  \x1b[32m✓\x1b[0m Saves searches across devices\r\n  \x1b[32m✓\x1b[0m Shows an empty list for a new account\r\n\r\n14 tests passed in 3.1 seconds\r\n' + prompt);
+      const cmd = runSaved && settings.projects[project]?.runCommand ? settings.projects[project].runCommand : 'npm test';
+      echo(entry,chosen.name + '\r\n\r\n' + prompt + cmd + '\r\n\r\n  \x1b[32m✓\x1b[0m Saves searches across devices\r\n  \x1b[32m✓\x1b[0m Shows an empty list for a new account\r\n\r\n14 tests passed in 3.1 seconds\r\n' + prompt);
       return {ok:true,id,title};
     },
     async termInput({id,data}) {
-      const shell = shells.get(id);
+      const shell = shellsMap.get(id);
       if (!shell) return fail('This terminal has closed.');
       for (const char of data) {
         if (char === '\r' || char === '\n' || char === '\x03') {
@@ -384,12 +471,12 @@
       return success;
     },
     async termResize({id,cols,rows}) {
-      if (!shells.has(id)) return fail('This terminal has closed.');
-      Object.assign(shells.get(id),{cols,rows});
+      if (!shellsMap.has(id)) return fail('This terminal has closed.');
+      Object.assign(shellsMap.get(id),{cols,rows});
       return success;
     },
     async termClose(id) {
-      shells.delete(id);
+      shellsMap.delete(id);
       terminalEvent({type:'term-exit',id,code:0});
       return success;
     },
@@ -418,14 +505,181 @@
       emit();
       return {ok:true};
     },
-    async openIn() { return {ok:false,error:'Opening a folder is unavailable in the sample.'}; },
-    async saveSettings({modelByProject,...partial}) {
+    async openIn(project,target) {
+      const name = editors.find(e => e.id === target)?.name || target;
+      return {ok:false,error:'Opening in ' + name + ' is unavailable in the sample.'};
+    },
+    async saveSettings({modelByProject,projects:projOverrides,notifications,quietHours,handoffs,shortcuts,...partial}) {
       const limit = settings.maxRunning;
-      Object.assign(settings.modelByProject,modelByProject);
+      if (modelByProject) Object.assign(settings.modelByProject,modelByProject);
+      if (projOverrides) {
+        for (const [p,v] of Object.entries(projOverrides)) {
+          settings.projects[p] = {...settings.projects[p], ...v};
+          for (const k of Object.keys(settings.projects[p])) if (settings.projects[p][k] === null) delete settings.projects[p][k];
+        }
+      }
+      if (notifications) Object.assign(settings.notifications,notifications);
+      if (quietHours) Object.assign(settings.quietHours,quietHours);
+      if (handoffs) Object.assign(settings.handoffs,handoffs);
+      if (shortcuts === null) settings.shortcuts = {...defaultShortcuts};
+      else if (shortcuts) {
+        for (const [k,v] of Object.entries(shortcuts)) settings.shortcuts[k] = v === null ? defaultShortcuts[k] : v;
+      }
       Object.assign(settings,partial);
       if (settings.maxRunning > limit) drain();
       emit();
       return structuredClone(settings);
+    },
+    async projectSettings({project,values}) {
+      if (!projects.some(p => p.path === project)) return fail('Choose a known project.');
+      const next = await sample.saveSettings({projects:{[project]:values}});
+      return {ok:true,settings:next};
+    },
+    async accounts() {
+      const order = ['claude','codex','gemini','copilot'];
+      const rows = order.map(id => ({agent:id, ...structuredClone(accountState[id])}));
+      rows.push({agent:'free', name:'Free models', ...structuredClone(freeState)});
+      rows.push({agent:'github', ...structuredClone(accountState.github)});
+      return rows;
+    },
+    async accountAction({agent,action,profile,name}) {
+      const openSampleTerm = (title, message) => {
+        const id = String(++serial);
+        const entry = {id,title,project:settings.projectsFolder,cols:100,rows:28,buffer:'',line:''};
+        shellsMap.set(id,entry);
+        echo(entry,title + '\r\n' + message + '\r\n(Type "exit" to finish)\r\n');
+        return {ok:true,id,title};
+      };
+      if (action === 'update') return openSampleTerm('Update ' + agent, 'Sample update command started for ' + agent + '.');
+      const row = accountState[agent];
+      if (!row) return fail('Choose a known service.');
+      if (action === 'add') {
+        if (!name?.trim()) return fail('Enter a profile name.');
+        const p = {id:'prof-' + (++serial), name:name.trim()};
+        row.profiles.push(p);
+        return {ok:true,profile:p};
+      }
+      if (action === 'rename') {
+        const p = row.profiles.find(x => x.id === profile);
+        if (!p || p.id === 'default') return fail('Cannot rename this profile.');
+        if (!name?.trim()) return fail('Enter a profile name.');
+        p.name = name.trim();
+        return {ok:true,profile:p};
+      }
+      if (action === 'choose' || action === 'switch') {
+        if (agent === 'github') return openSampleTerm('Switch GitHub account', 'Switched to ' + (name || profile) + '.');
+        row.active = profile || 'default';
+        emit();
+        return {ok:true,active:row.active};
+      }
+      if (agent === 'copilot' && action === 'remove') {
+        return {ok:false,needsSignOut:true,error:'Sign out in Copilot first, then confirm removal.'};
+      }
+      if (agent === 'copilot' && action === 'removeSignedOut') {
+        row.profiles = row.profiles.filter(x => x.id !== profile);
+        if (row.active === profile) row.active = 'default';
+        return {ok:true,active:row.active};
+      }
+      if (['signin','signout','remove'].includes(action)) {
+        if (action === 'remove') {
+          row.profiles = row.profiles.filter(x => x.id !== profile);
+          if (row.active === profile) row.active = 'default';
+        }
+        return openSampleTerm(row.name + ' account', 'Sample ' + action + ' session.');
+      }
+      return fail('Unsupported action.');
+    },
+    async freeModels({action,key}) {
+      if (action === 'install') {
+        const id = String(++serial);
+        const entry = {id,title:'Install OmniRoute',project:settings.projectsFolder,cols:100,rows:28,buffer:'',line:''};
+        shellsMap.set(id,entry);
+        echo(entry,'npm install -g --ignore-scripts --include=optional omniroute\r\n(Sample mode)\r\n');
+        return {ok:true,id,title:entry.title};
+      }
+      if (action === 'save') { freeState.keySaved = !!key?.trim(); if (!freeState.keySaved) return fail('Enter a key.'); }
+      else if (action === 'remove') { freeState.keySaved = false; freeState.models = []; }
+      else if (action === 'start' || action === 'dashboard') { freeState.installed = true; freeState.running = true; }
+      else if (action === 'test' || action === 'models') {
+        if (!freeState.keySaved) return fail('Save an OmniRoute key first.');
+        freeState.running = true;
+        freeState.models = [{id:'auto',name:'Auto',note:'',efforts:[]},{id:'nvidia/nemotron-3.5-super',name:'nvidia/nemotron-3.5-super',note:'',efforts:[]}];
+      }
+      return {ok:true,...structuredClone(freeState)};
+    },
+    async limitChoice({id,choice}) {
+      const j = find(id);
+      if (!j || j.need?.kind !== 'limit') return fail('Choose a task waiting at a limit.');
+      if (choice === 'wait') {
+        j.notBefore = ago(-96);
+        j.ended = null;
+        return schedule(j);
+      }
+      j.status = 'stopped';
+      j.need = null;
+      j.ended = ago(0);
+      emit(j);
+      if (choice === 'another') {
+        return {ok:true,project:j.project,prompt:j.prompt + '\n\nSome changes may already be in the folder. Check the folder first.'};
+      }
+      return {ok:true};
+    },
+    async worktree({id,action}) {
+      const j = find(id), wt = worktreeState.get(id);
+      if (!j || !wt || wt.removed) return fail('Choose a task with a branch copy.');
+      if (action === 'status') return {ok:true,...wt};
+      if (action === 'merge') {
+        if (wt.uncommitted > 0) return {ok:false,needsCommit:true,uncommitted:wt.uncommitted,error:'This task has ' + wt.uncommitted + ' uncommitted changes. Commit in the task\'s copy first, or that work would be left out.'};
+        wt.merged = true; wt.unmerged = 0;
+        return {ok:true,branch:j.worktree.baseBranch,merged:wt.branch};
+      }
+      if (action === 'commitAndMerge') {
+        wt.uncommitted = 0; wt.merged = true; wt.unmerged = 0;
+        return {ok:true,branch:j.worktree.baseBranch,merged:wt.branch};
+      }
+      if (action === 'remove') {
+        if (wt.uncommitted > 0 || wt.unmerged > 0) {
+          return {ok:false,needsConfirm:true,uncommitted:wt.uncommitted,unmerged:wt.unmerged,error:'This branch copy has uncommitted or unmerged work.'};
+        }
+        wt.removed = true; delete j.worktree; delete j.folder; emit(j);
+        return {ok:true,removed:true,branch:wt.branch};
+      }
+      if (action === 'confirmRemove') {
+        wt.removed = true; delete j.worktree; delete j.folder; emit(j);
+        return {ok:true,removed:true,branch:wt.branch};
+      }
+      return fail('Choose a supported branch action.');
+    },
+    async clearHistory() {
+      let count = 0;
+      for (let i = jobs.length - 1; i >= 0; i--) {
+        if (['done','failed','stopped'].includes(jobs[i].status)) { jobs.splice(i,1); count++; }
+      }
+      emit();
+      return {ok:true,count};
+    },
+    async searchJobs(text) {
+      const q = String(text || '').trim().toLowerCase();
+      const ids = jobs.filter(j => ['done','failed','stopped'].includes(j.status) &&
+        (!q || (j.title + '\n' + j.prompt + '\n' + j.result).toLowerCase().includes(q))).map(j => j.id);
+      return {ok:true,ids};
+    },
+    async exportSettings({includeProjects} = {}) {
+      return {ok:true, included:!!includeProjects};
+    },
+    async importSettings() {
+      return {ok:true, settings:structuredClone(settings)};
+    },
+    async versions() {
+      return {
+        ok:true, appVersion:'0.1.0', note:'Updates are installed by hand for now',
+        tools:[
+          {id:'claude',name:'Claude',installed:'2.1.12',latest:'2.1.15',updateAvailable:true,updateCommand:'claude update'},
+          {id:'codex',name:'Codex',installed:'0.42.0',latest:'0.42.0',updateAvailable:false,updateCommand:'npm install -g @openai/codex@latest'},
+          {id:'gemini',name:'Gemini',installed:'1.6.0',latest:'1.6.0',updateAvailable:false,updateCommand:'winget upgrade --id Google.AntigravityCLI --exact'},
+          {id:'copilot',name:'Copilot',installed:'1.0.8',latest:'1.0.10',updateAvailable:true,updateCommand:'npm install -g @github/copilot@latest'}
+        ]
+      };
     },
     onUpdate(cb) { listeners.add(cb); return () => listeners.delete(cb); }
   };

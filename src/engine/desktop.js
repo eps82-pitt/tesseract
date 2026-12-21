@@ -46,10 +46,10 @@ function detect(env, windows) {
   return { shells, editors }
 }
 
-function createDesktop({ env, windows, update, pty, spawn, openFolder, data, detected }) {
+function createDesktop({ env, userEnv = env, windows, update, pty, spawn, openFolder, data, detected }) {
   let terminal
   function terminals() {
-    terminal ||= require('./terminals').createTerminals({ env, update, pty })
+    terminal ||= require('./terminals').createTerminals({ env: userEnv, update, pty })
     return terminal
   }
 
@@ -71,7 +71,7 @@ function createDesktop({ env, windows, update, pty, spawn, openFolder, data, det
       return error ? { ok: false, error } : { ok: true }
     }
     return new Promise(resolve => {
-      const child = launch(spawn, editor.file, ['.'], project, env, windows)
+      const child = launch(spawn, editor.file, ['.'], project, userEnv, windows)
       child.once('error', () => resolve({ ok: false, error: 'Could not open this application.' }))
       child.once('spawn', () => resolve({ ok: true }))
       child.stdout.resume()

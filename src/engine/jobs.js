@@ -31,13 +31,15 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   const privateEnv = /TOKEN|PASSWORD|SECRET|API_?KEY|^(?:CODEX_HOME|CLAUDE_CONFIG_DIR|COPILOT_HOME)$/i
   const gitOverrides = /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|CONFIG_COUNT|CONFIG_PARAMETERS)$/i
   const allow = key => !privateEnv.test(key) && !gitOverrides.test(key)
+  // The user's own terminal and editor keep their variables. Agents get the filtered set.
+  const userEnv = env
   env = cleanEnv(Object.fromEntries(Object.keys(env).filter(allow).map(key => [key, env[key]])))
   const store = createStore(data)
   const { jobs, sessions } = store
   const refresh = () => update({ type: 'state' })
   const models = createModels(home, jobs, refresh)
   const detected = detect(env, windows)
-  const desktop = createDesktop({ data, env, windows, update, spawn, pty, openFolder, detected })
+  const desktop = createDesktop({ data, env, userEnv, windows, update, spawn, pty, openFolder, detected })
   const config = settings(data, home, models, detected)
   const { values } = config
   const notices = createNotifications(data, values, jobs, notify)

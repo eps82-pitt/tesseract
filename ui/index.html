@@ -12,6 +12,8 @@
   <script defer src="changes.js"></script>
   <script defer src="terminal.js"></script>
   <script defer src="attach.js"></script>
+  <script defer src="settings.js"></script>
+  <script defer src="settings-accounts.js"></script>
 </head>
 <body spellcheck="false">
   <nav aria-label="Workspace">
@@ -66,13 +68,22 @@
         <button id="files-tab" role="tab" aria-controls="browser" aria-selected="false" tabindex="-1" title="Go to file (Ctrl+P)">Files</button>
         <button id="changes-tab" role="tab" aria-controls="history" aria-selected="false" tabindex="-1">Changes <span id="change-count"></span></button>
       </div>
+      <button id="run-command" class="icon" data-icon="play" title="Run project command" aria-label="Run project command" hidden></button>
       <button id="toggle-shell" class="icon" data-icon="run" title="Toggle terminal (Ctrl+`)" aria-label="Toggle terminal" aria-expanded="false" aria-controls="terminal"></button>
     </div>
     <div id="feed" role="tabpanel" tabindex="-1" aria-labelledby="tasks-tab">
       <section id="attention"><h2>Needs you <span></span></h2></section>
       <section id="running"><h2>Running <span></span></h2></section>
       <section id="recent"><h2>Since you left <span></span></h2></section>
-      <section id="earlier"><h2>Earlier <span></span></h2><button id="more" class="muted" hidden>Show more</button></section>
+      <section id="earlier">
+        <h2>Earlier <span></span></h2>
+        <div id="earlier-tools">
+          <input id="job-search" type="search" placeholder="Search past tasks" aria-label="Search past tasks" autocomplete="off">
+          <span id="job-search-status" class="muted" role="status"></span>
+        </div>
+        <div id="earlier-list"></div>
+        <button id="more" class="muted" hidden>Show more</button>
+      </section>
       <div id="empty" hidden>
         <i data-icon="folder"></i>
         <h2></h2><p class="muted"></p>
@@ -126,6 +137,23 @@
         <div id="git-result" role="status"></div>
       </div>
     </section>
+    <section id="settings-view" aria-labelledby="settings-title" hidden>
+      <div class="settings-head">
+        <div class="settings-title-row">
+          <h1 id="settings-title">Settings</h1>
+          <span id="settings-saved" class="saved-badge" role="status" aria-live="polite" hidden>Saved</span>
+          <button type="button" id="settings-close" class="icon" data-icon="close" aria-label="Close settings" title="Close settings (Esc)"></button>
+        </div>
+        <div class="settings-search-wrap">
+          <i data-icon="search"></i>
+          <input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off">
+        </div>
+      </div>
+      <div class="settings-body">
+        <nav id="settings-nav" aria-label="Settings sections"></nav>
+        <div id="settings-panel" tabindex="-1"></div>
+      </div>
+    </section>
     <section id="terminal" aria-label="Terminal" hidden>
       <div id="term-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Terminal height"></div>
       <div class="tools">
@@ -150,8 +178,24 @@
     </header>
     <div id="review" tabindex="0" aria-label="Task details">
       <section id="loading" class="muted" role="status" hidden></section>
+      <section id="worktree-bar" aria-label="Task branch" hidden>
+        <div class="wt-head">
+          <i data-icon="branch"></i>
+          <strong id="wt-branch"></strong>
+          <span id="wt-status" class="muted"></span>
+        </div>
+        <div class="wt-actions">
+          <button type="button" id="wt-open-changes" data-icon="file">Open changes</button>
+          <button type="button" id="wt-merge" class="primary">Merge</button>
+          <button type="button" id="wt-commit-merge" class="primary" hidden>Commit and merge</button>
+          <button type="button" id="wt-remove" data-icon="trash">Remove</button>
+        </div>
+        <p id="wt-error" class="error" role="alert"></p>
+      </section>
       <section id="question" hidden>
         <h2 data-icon="bell"></h2><p></p>
+        <div id="limit-actions" hidden></div>
+        <p id="limit-error" class="error" role="alert"></p>
         <div id="answer"></div>
         <small id="read-only" hidden></small>
       </section>
@@ -194,33 +238,18 @@
   <dialog id="decision" aria-labelledby="decision-title" aria-describedby="decision-text">
     <h1 id="decision-title"></h1><p id="decision-text"></p><div class="actions"></div>
   </dialog>
-  <div id="actions-menu" popover="auto"><button></button><small>Project files won’t be touched.</small><p role="alert" class="error"></p></div>
-  <dialog id="options" aria-labelledby="settings-title">
-    <form id="preferences">
-      <div class="meta"><h1 id="settings-title">Settings</h1><button type="button" class="icon" data-icon="close" aria-label="Close settings" id="cancel"></button></div>
-      <label>New projects folder<input id="projectsFolder" required autocomplete="off"></label>
-      <label>Jobs running at once
-        <select id="maxRunning">
-          <option>1</option><option>2</option><option selected>3</option><option>4</option>
-          <option>5</option><option>6</option><option>7</option><option>8</option>
-        </select>
-        <small>Each running agent uses memory. Extra jobs wait for a free slot.</small>
-      </label>
-      <label>Claude permissions
-        <select id="claudeMode">
-          <option value="auto">Automatic</option>
-          <option value="acceptEdits">Allow file edits</option>
-          <option value="plan">Plan only</option>
-        </select>
-        <small id="mode-note"></small>
-      </label>
-      <label>Theme<select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
-      <label>Text size<select id="textSize"><option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option></select></label>
-      <label><span><input type="checkbox" id="notify"> Notifications</span><small>Let me know when a task finishes or needs me while I’m away.</small></label>
-      <p role="alert" hidden></p>
-      <button class="primary">Save settings</button>
+  <dialog id="prompt-dialog" aria-labelledby="prompt-dialog-title">
+    <form id="prompt-dialog-form">
+      <h1 id="prompt-dialog-title"></h1>
+      <label><span id="prompt-dialog-label"></span><input id="prompt-dialog-input" autocomplete="off" required></label>
+      <p id="prompt-dialog-error" role="alert" class="error" hidden></p>
+      <div class="actions">
+        <button type="button" id="prompt-dialog-cancel">Cancel</button>
+        <button class="primary" id="prompt-dialog-ok">Save</button>
+      </div>
     </form>
   </dialog>
+  <div id="actions-menu" popover="auto"><div class="menu-items"></div><small class="menu-note">Project files won’t be touched.</small><p role="alert" class="error"></p></div>
   <div id="notice" role="alert" hidden><span></span><button class="icon" data-icon="close" aria-label="Dismiss"></button></div>
 </body>
 </html>

@@ -134,3 +134,28 @@ The Changes view: branch name, a checkbox per changed file (all on), click a fil
 - `newBranch({project, name}) -> {ok, error?}`: `git check-ref-format --branch`, then `git switch -c`.
 - Warn before committing files that look like secrets (`.env*`, `*.pem`, `credentials*.json`) and leave them unticked.
 - Refuse commit and branch actions while a merge or rebase is in progress, and show git's own message in short on failure.
+
+## Subagents (asked for by the user on 2026-12-21; replaces "Claude handoffs" everywhere)
+**What the user gets.** A "Subagents" switch in the composer, beside effort. On: the main agent may start other agents and chooses which agent and model suits each part. Off: it works alone. Every subagent is its own task, shown branching under the task that asked for it, however it was started.
+
+**Switch.** `start({..., subagents:boolean})`, stored as `job.subagents`, kept for replies and automatic continuations. The composer starts from the project's last choice, then from the "Allow subagents by default" setting (stored in the existing `handoffs.enabled`). Remove `handoffs.first` from the interface; old files still load. It works for all four main agents. Free models can't be a main agent with subagents, or a subagent.
+
+**Tool.** One small file, `src/engine/subagents.js`, no dependency, run with Tesseract's own executable and `ELECTRON_RUN_AS_NODE=1` (must also work inside the packaged app). Two faces over the same three calls:
+- MCP over stdio for Claude (`--mcp-config`, allowed with `--allowedTools`), Codex (`-c mcp_servers...`, forwarding only the needed variables; Codex runs MCP servers outside its sandbox) and Copilot (`--additional-mcp-config`, `--allow-tool`).
+- A plain command for Gemini, because `agy mcp add` changes the user's global setup, which is not allowed.
+Calls: `list_subagents()` gives each enabled, installed agent with its models, one line on what it is best at and how much of its 5-hour and weekly limit is left. `start_subagent({agent, model?, effort?, title, task, readOnly?})` returns an id at once. `wait_for_subagents({ids})` returns finished results (status, last message, changed files) or, after at most 45 seconds, what is still running.
+
+**Connection.** The tool talks to the running app over a named pipe with a random name, using a random token made for each job and passed only by environment. The token dies with the job. The app, not the tool, starts the subagent through the normal job path, so profiles, limits, permissions, logs and Stop all apply. Never put the token in arguments, logs, job files or errors. Validate every field and cap message size.
+
+**Rules enforced by the app, not only by the prompt.**
+- One level: a subagent gets no subagent tool and `MISSION_CONTROL_HANDOFF=off`. App jobs always get `off`, so the older delegate script can't be used around the switch.
+- At most 3 subagents at once and 10 in total per task. They don't count towards `maxRunning`, otherwise parents waiting for children could block each other for ever.
+- A subagent works in its parent's folder (`job.folder` for a branch copy) and never has more rights than its parent: a read-only or plan parent only gets read-only subagents.
+- Disabled agents, signed-out agents and agents at 100% of a limit are refused with a sentence the main agent can act on.
+- Stopping or losing the parent stops its subagents. Quitting too.
+- The agent's own built-in subagents are off (Claude: disallow its agent tool; Codex: `agents.enabled=false`), so nothing works out of sight.
+- A subagent hitting a limit ends as failed with that reason, so the main agent can choose another. It never becomes a needs-you card or an automatic continuation.
+
+**Prompt.** With the switch on, add a short text (under 200 words): use subagents only for self-contained parts worth handing over, call list_subagents first, pick by fit and remaining limit, give full context because they know nothing of the conversation, never let two edit the same files at once, check their work, and do small things yourself.
+
+**Branching view.** Children follow their parent with a visible connecting line. A child of a child stays in the same family, indented under its own parent; protect against loops. Each row shows its agent's logo and model. The parent shows "2 subagents · 1 running". The parent's panel lists its subagents and a subagent's panel links back to its parent. A family is grouped by its most urgent member. Chats outside the app count as parents: their helpers' `parent` is `terminal-<session id>`.

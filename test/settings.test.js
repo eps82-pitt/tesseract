@@ -445,6 +445,7 @@ test('branch copy starts only after dirty warning, routes workspace operations, 
   assert.match((await api.diff(folder, 'file')).text, /\+after/)
   assert.equal(api.termOpen({ project: folder, cols: 80, rows: 24, shell: 'pwsh' }).ok, true)
   assert.equal(terminals[0].options.cwd, folder)
+  assert.equal(terminals[0].options.env.OMNIROUTE_API_KEY, 'inherited')
   await api.openIn(folder, 'explorer')
   assert.deepEqual(opened, [folder])
   children[0].end()
@@ -453,6 +454,11 @@ test('branch copy starts only after dirty warning, routes workspace operations, 
   assert.equal(api.readFile(project, 'file').text, 'local changes')
   fs.writeFileSync(path.join(project, 'file'), 'before')
   assert.equal((await action('merge')).needsCommit, true)
+  const head = git('rev-parse', 'HEAD')
+  fs.writeFileSync(path.join(folder, '.env'), 'KEY=1')
+  assert.match((await action('commitAndMerge')).error, /\.env may contain/)
+  assert.equal(git('rev-parse', 'HEAD'), head)
+  fs.unlinkSync(path.join(folder, '.env'))
   assert.equal((await action('commitAndMerge')).ok, true)
   assert.equal(api.readFile(project, 'file').text, 'after')
   assert.equal(git('log', '-1', '--format=%s'), job.title)
@@ -497,12 +503,12 @@ test('retention is applied before startup pruning, search uses full records, cle
 })
 
 
-test('secret-looking paths never reach the reader, picker or attachments', async t => {
+test('secret-looking files stay visible to the user but are never attached for an agent', async t => {
   const { api, project } = setup(t)
   await api.addProject()
   const { safeFile } = require('../src/engine/git')
   for (const name of ['.env.local', 'auth.json', 'credentials-dev.json', 'private.pem', 'tokens.json', 'omniroute-key.bin']) {
-    assert.equal(safeFile(project, name), null)
+    assert.equal(safeFile(project, name), name)
     assert.equal(api.attach({ name, data: Buffer.alloc(0) }).ok, false)
   }
   assert.equal(api.readFile(project, '../accounts.json').ok, false)

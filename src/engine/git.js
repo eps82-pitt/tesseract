@@ -8,10 +8,11 @@ const { cleanEnv } = require('./agents')
 const maxDiff = 200 * 1024
 const device = /^(con|prn|aux|nul|conin\$|conout\$|clock\$|(?:com|lpt)[0-9¹²³]) *(\.|$)/i
 
+// Never sent to an agent as an attachment. The user can still see and edit these files.
 const sensitive = name => /(^|[\\/])(?:\.env[^\\/]*|\.npmrc|\.netrc|\.git-credentials|\.credentials\.json|auth\.json|tokens?\.json|omniroute-key\.bin|hosts\.ya?ml|credentials[^\\/]*\.json|id_(?:rsa|ed25519|ecdsa)|[^\\/]*\.(?:pem|key|pfx|p12))$/i.test(name)
 
 function safeFile(root, file) {
-  if (typeof file !== 'string' || !file || sensitive(file) || /[<>:"|?*\x00-\x1f]/.test(file) || path.win32.isAbsolute(file)) return null
+  if (typeof file !== 'string' || !file || /[<>:"|?*\x00-\x1f]/.test(file) || path.win32.isAbsolute(file)) return null
   const parts = file.split(/[\\/]/)
   if (parts.some(p => !p || /[. ]$/.test(p) || /^(\.git|git~\d+)$/i.test(p) || device.test(p))) return null
   const targetFile = path.resolve(root, ...parts)
