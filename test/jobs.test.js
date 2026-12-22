@@ -95,15 +95,14 @@ test('picker remembers valid choices per project and reports the Claude version 
   const { api, project, other, children, open } = fixture(t)
   const agents = api.state().agents
   const claude = agents.find(a => a.id === 'claude')
-  assert.deepEqual(claude.models.map(m => m.id), ['fable', 'opus', 'sonnet', 'haiku'])
+  assert.deepEqual(claude.models.map(m => m.id), ['opus', 'sonnet', 'haiku'])
   assert.deepEqual(claude.models[0].efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
   assert.deepEqual(agents.find(a => a.id === 'gemini').models, [])
   const auto = agents.find(a => a.id === 'copilot').models
   assert.deepEqual(auto.map(m => m.id), ['auto'])
-  assert.match(auto[0].note, /student plan/i)
   const choice = { agent: 'claude', model: 'sonnet', effort: 'xhigh' }
   const { id } = api.start({ project, ...choice, prompt: 'go' })
-  assert.match(expanded(children[0]), /--model sonnet --effort xhigh --allowedTools Bash\(node --test:\*\),.* --disallowedTools Agent,Task"/)
+  assert.match(expanded(children[0]), /--model sonnet --effort xhigh --allowedTools Bash\(node --test:\*\),.* --disallowedTools Agent,Task,AskUserQuestion"/)
   children[0].send({ type: 'system', subtype: 'init', session_id: 'abc', model: 'claude-sonnet-6-1' })
   children[0].send({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
     five_hour: { utilization: 0.21, resetsAt: Math.floor(Date.now() / 1000) + 5000 }
@@ -116,12 +115,12 @@ test('picker remembers valid choices per project and reports the Claude version 
   api.saveSettings({ modelByProject: { [project]: { ...choice, model: 'wrong' }, [other]: choice } })
   const restart = open().api
   assert.deepEqual(restart.state().settings.modelByProject, { [project]: choice })
-  assert.equal(restart.state().agents[0].models[2].name, 'Sonnet 6.1')
+  assert.equal(restart.state().agents[0].models[1].name, 'Sonnet 6.1')
   await restart.addProject()
   const next = { agent: 'copilot', model: 'auto', effort: '' }
   restart.saveSettings({ modelByProject: { [other]: next, [project]: next } })
   assert.equal(restart.reply({ id, text: 'go again' }).ok, true)
-  assert.match(expanded(children[1]), /--model sonnet --effort xhigh --resume abc --allowedTools .* --disallowedTools Agent,Task"/)
+  assert.match(expanded(children[1]), /--model sonnet --effort xhigh --resume abc --allowedTools .* --disallowedTools Agent,Task,AskUserQuestion"/)
   assert.deepEqual(restart.state().settings.modelByProject[project], next)
   restart.removeProject(other)
   assert.deepEqual(restart.state().settings.modelByProject, { [project]: next })
@@ -171,8 +170,8 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   const child = children[0]
   assert.match(child.file, /cmd.exe$/)
   assert.match(expanded(child), /Bash\(npm test:\*\).*PowerShell\(rtk npm test:\*\)/)
-  assert.equal(expanded(child).replace(/ --allowedTools .*(?= --dis)/, ''), '""%MC_LAUNCHER%" -p --output-format stream-json --verbose --permission-mode auto --model opus --disallowedTools Agent,Task"')
-  assert.equal(child.stdin.read().toString(), prompt)
+  assert.equal(expanded(child).replace(/ --allowedTools .*(?= --dis)/, ''), '""%MC_LAUNCHER%" -p --output-format stream-json --input-format stream-json --permission-prompt-tool stdio --verbose --permission-mode auto --model opus --disallowedTools Agent,Task,AskUserQuestion"')
+  assert.equal(JSON.parse(child.stdin.read()).message.content, prompt)
   assert.equal(child.options.cwd, project)
   assert.equal(child.options.env.MISSION_CONTROL_JOB, id)
   assert.equal(child.options.env.OTHER, 'ok')
@@ -199,8 +198,8 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   assert.equal(api.reply({ id, text: prompt }).ok, true)
   assert.equal(api.state().jobs[0].steps.length, 51)
   assert.equal(api.reply({ id, text: 'again' }).ok, false)
-  assert.match(expanded(children[1]), /plan --model opus --resume abc-123 --disallowedTools Agent,Task"$/)
-  assert.equal(children[1].stdin.read().toString(), prompt)
+  assert.match(expanded(children[1]), /plan --model opus --resume abc-123 --disallowedTools Agent,Task,AskUserQuestion"$/)
+  assert.equal(JSON.parse(children[1].stdin.read()).message.content, prompt)
   children[1].send({ type: 'result', result: 'OK', usage: { input_tokens: 3, output_tokens: 2 } })
   children[1].emit('close', 0)
   assert.equal(api.state().jobs.length, 1)
@@ -259,7 +258,7 @@ test('handoffs preserve parenting, recover stale jobs and stay removed without m
 
 test('terminal reads the tail only, skips app and old sessions, ignores unknown records', async t => {
   const { api, watcher, project, files, children, write } = fixture(t)
-  api.start({ project, agent: 'claude', model: 'fable', prompt: 'hello' })
+  api.start({ project, agent: 'claude', model: 'opus', prompt: 'hello' })
   children[0].send({ type: 'system', session_id: 'app-session' })
   const row = { type: 'user', cwd: project, timestamp: now(), message: { content: 'Recent request' } }
   const billing = { id: 'same-message', usage: { input_tokens: 18, output_tokens: 5 } }
@@ -454,14 +453,14 @@ test('only app jobs take slots, and changes to maxRunning drain the queue in ord
   assert.equal(api.job(ids[2]).status, 'stopped')
   assert.equal(children.length, 1)
   api.saveSettings({ maxRunning: 2 })
-  assert.equal(children[1].stdin.read().toString(), 'two'.repeat(150))
+  assert.equal(JSON.parse(children[1].stdin.read()).message.content, 'two'.repeat(150))
   api.saveSettings({ maxRunning: 1 })
   children[0].emit('close', 0)
   assert.equal(children.length, 2)
   children[1].emit('error', Error('Failed'))
-  assert.equal(children[2].stdin.read().toString(), 'four')
+  assert.equal(JSON.parse(children[2].stdin.read()).message.content, 'four')
   api.saveSettings({ maxRunning: 8 })
-  assert.equal(children[3].stdin.read().toString(), 'five')
+  assert.equal(JSON.parse(children[3].stdin.read()).message.content, 'five')
 })
 
 test('queued replies restore history and sandbox, queued jobs restart stopped', t => {

@@ -8,7 +8,7 @@ const { findCli, toolRunner, cleanEnv } = require('./agents')
 const fail = error => ({ ok: false, error })
 
 function createServices({ data, home, agents, env, windows, spawn, execFile, desktop, safeStorage,
-  fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, switched, credits }) {
+  fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, switched, credits, loadModels }) {
   const files = Object.fromEntries(agents.map(a => [a.id, a.file]))
   for (const name of ['gh', 'npm', 'winget']) {
     files[name === 'gh' ? 'github' : name] = findCli(name, env, windows)
@@ -22,7 +22,10 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
   const removing = new Set()
   const knownStates = new Map()
   function rememberState(row) {
-    if (row?.agent && row.state) knownStates.set(row.agent + '/' + (row.active || 'default'), row.state)
+    if (!row?.agent || !row.state) return
+    const key = row.agent + '/' + (row.active || 'default')
+    // A check that timed out says nothing new.
+    if (row.state !== 'unknown' || !knownStates.has(key)) knownStates.set(key, row.state)
   }
   function accountState(agent, id = profile(agent)) {
     return knownStates.get(agent + '/' + id) || 'unknown'
@@ -149,7 +152,7 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
     for (const row of rows) rememberState(row)
     // Gemini may have been signed in after Tesseract started.
     if (rows.some(r => r.agent === 'gemini' && r.state === 'connected') && !models.list('gemini').length) {
-      models.loadGemini(files.gemini, run, env)?.then(refresh)
+      loadModels('gemini')
     }
     rows.splice(4, 0, { agent: 'free', name: 'Free models', ...status() })
     return rows
@@ -161,7 +164,7 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
       (err, text) => { if (!err) done(text) })
   }
 
-  return { files, run, profile, profileEnv, accountState, omni, askGemini, api: { accounts: rows, accountAction, freeModels, versions } }
+  return { files, run, profile, profileEnv, accountState, rememberState, omni, askGemini, api: { accounts: rows, accountAction, freeModels, versions } }
 }
 
 module.exports = { createServices }

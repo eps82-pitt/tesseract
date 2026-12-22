@@ -2,12 +2,38 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
-const { readJson } = require('./store')
+const { readJson, writeJson } = require('./store')
+const { askClaude, askCopilot } = require('./askmodels')
 const { freeModels } = require('./omniroute')
 
 // Even a locally edited cache must not introduce cmd.exe syntax or CLI switches.
 const safeValue = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
 const label = value => typeof value === 'string' ? value : ''
+
+function clean(items) {
+  if (!Array.isArray(items)) return []
+  return items.filter(item => safeValue(item?.id)).map(item => ({
+    id: item.id, name: label(item.name).slice(0, 60) || item.id, note: '',
+    efforts: Array.isArray(item.efforts) ? item.efforts.filter(safeValue) : [],
+    ...(item.older === true && { older: true }), ...(item.paid === true && { paid: true })
+  }))
+}
+
+// Strongest first, as on each maker's own model page (2026-12-21). Codex already lists its models that way.
+const families = {
+  claude: ['fable|mythos', 'opus', 'sonnet', 'haiku'],
+  gemini: ['neon', 'carbon', 'helium', 'hydrogen', 'argon']
+}
+function strongestFirst(agent, items) {
+  if (!families[agent]) return items
+  const rank = m => {
+    const at = families[agent].findIndex(names => RegExp(names, 'i').test(m.name))
+    return at < 0 ? families[agent].length : at
+  }
+  const version = m => m.name.match(/\d+(\.\d+)*/)?.[0] || ''
+  return [...items].sort((a, b) => rank(a) - rank(b) || version(b).localeCompare(version(a), 'en', { numeric: true })
+    || /mythos/i.test(a.name) - /mythos/i.test(b.name))
+}
 
 // gpt-6.3-astra becomes "6.3 Astra".
 function shortName(slug) {
@@ -39,35 +65,62 @@ function newest(models) {
   return models.filter(m => keep.has(m))
 }
 
-function createModels(home, jobs, refresh) {
+function createModels(home, jobs, refresh, data) {
   const file = path.join(home, '.codex', 'models_cache.json')
-  // Versions the names pointed to on 2026-12-21. A job that reports a newer one updates its name.
-  const claude = ['Fable 5.2', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5'].map(name => ({
-    id: name.split(' ')[0].toLowerCase(), name, note: '', efforts: ['low', 'medium', 'high', 'xhigh', 'max']
+  // Used until Claude Code has listed the account's models. Versions the names pointed to on 2026-12-21.
+  // A job that reports a newer one updates its name.
+  const claude = ['Opus 5.6', 'Sonnet 5.6', 'Fable 5.2', 'Haiku 5.5'].map(name => ({
+    id: name.split(' ')[0].toLowerCase(), name, note: '', efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    ...(name.startsWith('Fable') && { paid: true })
   }))
-  const copilot = [{ id: 'auto', name: 'Auto', note: 'The student plan does not include model selection.', efforts: [] }]
-  let codex, stamp, gemini = []
+  const copilot = [{ id: 'auto', name: 'Auto', note: '', efforts: [] }]
+  // What each account's tool listed last, by "agent/profile".
+  const saved = data && path.join(data, 'models.json')
+  const found = Object.fromEntries(Object.entries(saved && readJson(saved) || {}).map(([key, items]) => [key, clean(items)]))
+  let account = { chosen: () => ({}), profile: () => 'default', codexHome: () => null }
+  const key = agent => agent + '/' + account.profile(agent)
+  let codex, stamp
   const free = freeModels.map(m => ({ ...m, note: '', efforts: [] }))
-  function loadGemini(file, execFile, env) {
-    if (!file) return
+  function askGemini({ file, run, env }) {
     return new Promise(resolve => {
-      execFile(file, ['models'], { env, windowsHide: true, timeout: 15000, maxBuffer: 65536 }, (err, text) => {
-        if (!err) gemini = require('./gemini').parseModels(String(text))
-        resolve()
-      })
+      run(file, ['models'], { env, windowsHide: true, timeout: 15000, maxBuffer: 65536 },
+        (err, text) => resolve({ models: err ? [] : require('./gemini').parseModels(String(text)) }))
     })
   }
-  const list = agent => agent === 'codex' ? newest(all(agent)) : all(agent)
+  // Asks the signed-in account which models it has. The last answer stays if this fails.
+  async function load(agent, options, force) {
+    const ask = { claude: askClaude, gemini: askGemini, copilot: askCopilot }[agent], id = key(agent)
+    if (!ask || !options.file || agent === 'copilot' && found[id] && !force) return
+    const result = await ask({ ...options, data })
+    const items = clean(result.models)
+    if (items.length) {
+      found[id] = items
+      try { if (saved) writeJson(saved, found) } catch { /* Asked again next time. */ }
+    }
+    refresh()
+    return result
+  }
+  // Older versions and models that may cost extra are off until the user turns them on.
+  function options(agent) {
+    const items = strongestFirst(agent, all(agent)), current = agent === 'codex' && newest(items), chosen = account.chosen()
+    return items.map(item => {
+      const older = current ? !current.includes(item) : !!item.older
+      return { ...item, older, paid: !!item.paid, on: chosen[agent + '/' + item.id] ?? !(older || item.paid) }
+    })
+  }
+  const list = agent => options(agent).filter(m => m.on).map(({ id, name, note, efforts }) => ({ id, name, note, efforts }))
+  const shown = item => list(item.agent).some(m => m.id === item.model)
   // Older versions stay valid so replies to earlier jobs keep their model.
   function all(agent) {
-    if (agent === 'claude') return claude
-    if (agent === 'copilot') return copilot
-    if (agent === 'gemini') return gemini
+    if (agent === 'claude') return found[key(agent)] || claude
+    if (agent === 'copilot') return found[key(agent)] || copilot
+    if (agent === 'gemini') return found[key(agent)] || []
     if (agent === 'free') return free
     if (agent !== 'codex') return []
     let stat
+    const folder = account.codexHome(), file = path.join(folder || path.join(home, '.codex'), 'models_cache.json')
     try { stat = fs.statSync(file) } catch { /* Cache unavailable. */ }
-    const next = stat && [stat.mtimeMs, stat.ctimeMs, stat.size, stat.ino].join('/')
+    const next = file + (stat ? [stat.mtimeMs, stat.ctimeMs, stat.size, stat.ino].join('/') : '')
     if (!codex || next !== stamp) {
       codex = codexModels(file)
       stamp = next
@@ -75,8 +128,10 @@ function createModels(home, jobs, refresh) {
     return codex
   }
   function valid({ agent, model, effort }) {
-    const item = all(agent).find(m => m.id === model)
-    return !!item && (effort == null || effort === '' || item.efforts.includes(effort))
+    // Replies to tasks of another account keep their model too.
+    const others = Object.entries(found).filter(([id]) => id.startsWith(agent + '/')).flatMap(([, items]) => items)
+    return [...all(agent), ...(agent === 'claude' ? claude : agent === 'copilot' ? copilot : []), ...others]
+      .some(m => m.id === model && (effort == null || effort === '' || m.efforts.includes(effort)))
   }
   function rename(item, id) {
     const [, type, major, minor = '0'] = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/) || []
@@ -87,16 +142,17 @@ function createModels(home, jobs, refresh) {
     return true
   }
   function reported(job, id) {
-    const item = claude.find(m => m.id === job.model)
+    const item = all('claude').find(m => m.id === job.model)
     if (!item || !safeValue(id) || id === item.id) return
     job.reportedModel = id
     if (rename(item, id)) refresh()
   }
   for (const job of [...jobs.values()].sort((a, b) => a.lastActivity.localeCompare(b.lastActivity))) {
-    const item = claude.find(m => m.id === job.model)
+    const item = all('claude').find(m => m.id === job.model)
     if (item && job.agent === 'claude' && safeValue(job.reportedModel)) rename(item, job.reportedModel)
   }
-  return { list, valid, reported, loadGemini,
+  return { list, options, shown, valid, reported, load,
+    connect(links) { account = links },
     start() { fs.watchFile(file, { persistent: false }, refresh) },
     close() { fs.unwatchFile(file, refresh) }
   }

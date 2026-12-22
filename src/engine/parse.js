@@ -134,7 +134,7 @@ function describe(name, input) {
 const newInput = u => Math.max(0, u.input_tokens + (u.cache_creation_input_tokens || 0) - (u.cached_input_tokens || 0))
 
 function parser(job, changed = () => {}, session = () => {}, events = {}) {
-  const calls = new Map()
+  const calls = new Map(), refused = new Set()
   const previous = { ...job.usage }
   let failed = false, usageError = job.status === 'failed' ? usageMessage(job.agent, job.result) : ''
   function checkLimit(text) {
@@ -179,6 +179,8 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     if (Number.isFinite(cost)) job.usage.costUsd = (previous.costUsd || 0) + cost
   }
   function claude(row) {
+    events.host?.row(row)
+    if (row.subtype === 'permission_denied') refused.add(row.tool_use_id)
     if (validId(row.session_id)) session(row.session_id)
     if (row.type === 'rate_limit_event') events.limits?.(row.rate_limit_info?.unifiedWindows)
     if (row.type === 'system' && row.model) events.model?.(row.model)
@@ -203,8 +205,14 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       if (block?.type === 'tool_result') {
         const item = calls.get(block.tool_use_id)
         calls.delete(block.tool_use_id)
-        if (item) output(item, Array.isArray(block.content)
+        if (!item) continue
+        output(item, Array.isArray(block.content)
           ? block.content.map(c => string(c?.text)).join('\n') : string(block.content), !block.is_error)
+        if (block.is_error && (refused.delete(block.tool_use_id) || row.toolDenialKind
+          || (Array.isArray(row.tool_result_meta) && row.tool_result_meta.some(m => m?.id === block.tool_use_id && m.non_execution_kind === 'permission-rule')))) {
+          item.blocked = true
+          item.text = short('Blocked: ' + item.text)
+        }
       }
     }
   }
@@ -233,7 +241,11 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
         const call = calls.get(item.id) || tool(item.id, name, item)
         if (done) {
           calls.delete(item.id)
-          output(call, string(item.aggregated_output) || JSON.stringify(item.result || item.error), ok)
+          output(call, string(item.aggregated_output) || JSON.stringify(item.result || item.error), ok && item.status !== 'declined')
+          if (item.status === 'declined') {
+            call.blocked = true
+            call.text = short('Blocked: ' + call.text)
+          }
         }
         break
       }
@@ -290,7 +302,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     record(row)
   })
   return {
-    write: stream.write, flush: stream.end, record,
+    write: stream.write, flush: stream.end, record, blocked: id => refused.add(id),
     get usageError() { return usageError },
     end(code = 0, stderr = '', stopped = false, at = now()) {
       stream.end()

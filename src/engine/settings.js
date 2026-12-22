@@ -12,9 +12,10 @@ const shortcuts = {
   newTask: 'Ctrl+N', settings: 'Ctrl+,', terminal: 'Ctrl+' + String.fromCharCode(96),
   file: 'Ctrl+P', search: 'Ctrl+Shift+F', save: 'Ctrl+S'
 }
+// 'everything' is not a mode of any tool: effectiveOptions in jobs.js turns it into the launch option.
 const choices = {
-  claudeMode: modes, codexMode: ['workspace-write', 'read-only'], copilotEdits: [true, false],
-  geminiMode: ['auto', 'accept-edits', 'plan'], theme: ['dark', 'light', 'system'],
+  claudeMode: [...modes, 'everything'], codexMode: ['workspace-write', 'read-only', 'everything'],
+  copilotEdits: [true, false, 'everything'], geminiMode: ['auto', 'accept-edits', 'plan', 'everything'], theme: ['dark', 'light', 'system'],
   accent: ['blue', 'purple', 'green', 'orange', 'pink', 'teal'], density: ['comfortable', 'compact'],
   textSize: ['normal', 'small', 'large'], notify: [true, false], defaultAgent: Object.keys(names),
   maxRunning: [3, 1, 2, 4, 5, 6, 7, 8], onLimit: ['ask', 'wait', 'stop'], branchPerTask: [false, true],
@@ -50,6 +51,11 @@ function setShortcuts(values, input) {
   if (new Set(Object.values(next)).size === Object.keys(next).length) return next
 }
 
+function localFolder(value) {
+  return typeof value === 'string' && path.isAbsolute(value) && !/[\x00-\x1f"]/.test(value)
+    && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(value))
+}
+
 function branchPattern(value) {
   return text(value, 100) && !!value.trim() && !/[\x00-\x1f]/.test(value)
 }
@@ -67,7 +73,7 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
   const saved = readJson(file)
   const projects = new Set()
   const values = {
-    projectsFolder: path.join(home, 'dev'), projects: {}, modelByProject: {}, subagentsByProject: {}, defaultChoice: null,
+    projectsFolder: path.join(home, 'dev'), projects: {}, modelByProject: {}, subagentsByProject: {}, defaultChoice: null, models: {},
     enabledAgents: Object.keys(names), instructions: '', handoffs: { enabled: true, first: 'codex' },
     warnAt: 80, branchName: '{agent}/{title}', shell: shells[0]?.id || '', editor: editors[0]?.id || '',
     terminalFontSize: 14, shortcuts: { ...shortcuts },
@@ -89,7 +95,7 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
   function mergeProject(project, input, loading) {
     if (!projects.has(project) || !object(input)) return
     const entry = values.projects[project] ||= {}
-    for (const key of ['branchPerTask', 'allowFreeModels']) {
+    for (const key of ['branchPerTask', 'allowFreeModels', 'allowEverything']) {
       if (typeof input[key] === 'boolean') entry[key] = input[key]
       if (input[key] === null) delete entry[key]
     }
@@ -97,6 +103,9 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
     if (input.branchName === null) delete entry.branchName
     if (text(input.instructions, 4000)) entry.instructions = input.instructions
     if (text(input.runCommand, 4000) && !/[\r\n]/.test(input.runCommand)) entry.runCommand = input.runCommand
+    if (Array.isArray(input.folders)) {
+      entry.folders = [...new Set(input.folders.filter(localFolder).map(folder => path.resolve(folder)))].slice(0, 20)
+    }
     const next = choice(input.defaultChoice, loading)
     if (next && (next.agent !== 'free' || entry.allowFreeModels)) entry.defaultChoice = next
     if (input.defaultChoice === null || (entry.defaultChoice?.agent === 'free' && !entry.allowFreeModels)) {
@@ -111,11 +120,15 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
       if (options.includes(input[key])) values[key] = input[key]
     }
     const root = input.projectsFolder
-    if (typeof root === 'string' && path.isAbsolute(root) && !/[\x00-\x1f]/.test(root)
-      && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(root))) values.projectsFolder = path.resolve(root)
+    if (localFolder(root)) values.projectsFolder = path.resolve(root)
     if (Array.isArray(input.enabledAgents)) {
       const enabled = Object.keys(names).filter(id => input.enabledAgents.includes(id))
       if (enabled.length) values.enabledAgents = enabled
+    }
+    if (object(input.models)) {
+      const picks = Object.entries(input.models).filter(([key, on]) => typeof on === 'boolean'
+        && /^(claude|codex|gemini|copilot|free)\/[a-zA-Z0-9][\w./-]{0,127}$/.test(key))
+      values.models = Object.fromEntries([...Object.entries(values.models), ...picks].slice(-500))
     }
     if (text(input.instructions, 4000)) values.instructions = input.instructions
     if (branchPattern(input.branchName)) values.branchName = input.branchName
@@ -176,7 +189,16 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
       const { projectsFolder, projects, modelByProject, subagentsByProject, ...global } = values
       return structuredClone(includeProjects ? values : global)
     },
-    save(partial) { merge(partial); persist(); return structuredClone(values) },
+    save(partial) {
+      const before = structuredClone(values)
+      merge(partial)
+      try { persist() } catch (err) {
+        // Agents must not run with rights that the user was told were not saved.
+        Object.assign(values, before)
+        throw err
+      }
+      return structuredClone(values)
+    },
     list() {
       return [...projects].map(folder => ({
         path: folder, name: path.basename(folder) || folder, isGit: fs.existsSync(path.join(folder, '.git'))

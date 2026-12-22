@@ -218,7 +218,7 @@ test('an unanswered chat is running only while its program is open', async t => 
   fs.mkdirSync(chats, { recursive: true })
   fs.mkdirSync(open)
   const row = JSON.stringify({ type: 'user', cwd: home, timestamp: new Date().toISOString(), message: { content: 'ok' } }) + '\n'
-  for (const id of ['live', 'closed', 'crashed', 'fresh']) {
+  for (const id of ['live', 'closed', 'crashed', 'fresh', 'interrupted']) {
     const file = path.join(chats, id + '.jsonl')
     fs.writeFileSync(file, row)
     const at = Date.now() / 1000 - (id === 'fresh' ? 60 : 600)
@@ -227,11 +227,16 @@ test('an unanswered chat is running only while its program is open', async t => 
   fs.writeFileSync(path.join(open, '1.json'), JSON.stringify({ pid: process.pid, sessionId: 'live' }))
   fs.writeFileSync(path.join(open, '2.json'), JSON.stringify({ pid: 2 ** 31 - 1, sessionId: 'crashed' }))
   fs.writeFileSync(path.join(open, '3.json'), '{half')
+  const chat = status => fs.writeFileSync(path.join(open, '4.json'), JSON.stringify({ pid: process.pid, sessionId: 'interrupted', status }))
+  chat('idle')
   const store = { ignored: new Set(), sessions: new Map(), jobs: new Map() }
   const watcher = createWatcher(home, store, job => job && store.jobs.set(job.id, job))
   const status = () => Object.fromEntries([...store.jobs.values()].map(j => [j.id.slice(9), j.status]))
   await watcher.scan()
-  assert.deepEqual(status(), { live: 'running', closed: 'stopped', crashed: 'stopped', fresh: 'running' })
+  assert.deepEqual(status(), { live: 'running', closed: 'stopped', crashed: 'stopped', fresh: 'running', interrupted: 'stopped' })
+  chat('busy')
+  await watcher.scan()
+  assert.equal(status().interrupted, 'running')
   fs.rmSync(path.join(open, '1.json'))
   await watcher.scan()
   assert.equal(status().live, 'stopped')

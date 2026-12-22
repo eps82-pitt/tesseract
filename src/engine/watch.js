@@ -98,16 +98,16 @@ async function list(dir) {
   try { return await fs.readdir(dir, { withFileTypes: true }) } catch { return [] }
 }
 
-// Claude lists its open chats here, one file per process.
+// Claude lists its open chats here, one file per process. The value says whether the chat is idle.
 async function openChats(dir) {
-  const open = new Set()
+  const open = new Map()
   for (const entry of await list(dir)) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue
     try {
-      const { pid, sessionId } = JSON.parse(await fs.readFile(path.join(dir, entry.name), 'utf8'))
+      const { pid, sessionId, status } = JSON.parse(await fs.readFile(path.join(dir, entry.name), 'utf8'))
       if (!Number.isSafeInteger(pid) || pid <= 0) continue
       try { process.kill(pid, 0) } catch (err) { if (err.code !== 'EPERM') continue }
-      open.add(sessionId)
+      open.set(sessionId, status === 'idle' && open.get(sessionId) !== false)
     } catch { /* Claude may be writing it, or has just closed. */ }
   }
   return open
@@ -142,7 +142,8 @@ function createWatcher(home, store, publish) {
             const info = log && await fs.lstat(log).catch(() => null)
             // The five minutes cover a chat that isn't in Claude's list but is still working.
             const idle = time - mtimeMs
-            const stale = idle >= 2 * hour || (!external && idle >= hour / 12 && !open.has(key))
+            // An interrupted chat has no final answer, but Claude marks it idle.
+            const stale = idle >= 2 * hour || (!external && (open.get(key) || (idle >= hour / 12 && !open.has(key))))
             const stamp = [size, mtimeMs, stale, info?.size, info?.mtimeMs].join('/')
             if (seen.get(file) === stamp) {
               current.set(file, stamp)

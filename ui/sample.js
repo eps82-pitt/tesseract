@@ -9,7 +9,7 @@
   const projects = empty ? [] : paths.map(folder);
   const levels = ['low','medium','high','xhigh'];
   const models = {
-    Claude: ['Fable 5.2','Opus 5.6','Sonnet 5.6','Haiku 5.5'].map(name => ({
+    Claude: ['Opus 5.6','Sonnet 5.6','Haiku 5.5'].map(name => ({
       id:name.split(' ')[0].toLowerCase(), name, note:'', efforts:[...levels,'max']
     })),
     Codex: [
@@ -21,14 +21,14 @@
       {id:'gemini-4-helium',name:'Gemini Helium',note:'',efforts:['low','medium','high']},
       {id:'gemini-4-hydrogen',name:'Gemini Hydrogen',note:'',efforts:['low','medium','high']}
     ],
-    Copilot: [{id:'auto',name:'Auto',note:'The student plan does not include model selection.',efforts:[]}],
+    Copilot: [{id:'auto',name:'Auto',note:'',efforts:[]}],
     'Free models': [{id:'nvidia/nemotron-3.5-super',name:'nvidia/nemotron-3.5-super',note:'',efforts:[]}]
   };
   const agentIds = {'Free models':'free'};
   const agents = Object.entries(models).map(([name,models]) => {
     const id = agentIds[name] || name.toLowerCase();
     return {
-      id, name, models: id === 'gemini' ? [] : models, available: id !== 'gemini', enabled: true,
+      id, name, signedOut:false, options:models.map(m => ({id:m.id,name:m.name,on:true,older:false,paid:false})), models: id === 'gemini' ? [] : models, available: id !== 'gemini', enabled: true,
       note: id === 'gemini' ? 'Not set up yet' : id === 'free' ? 'Free limits vary by service' : ''
     };
   });
@@ -47,7 +47,7 @@
     {id:'explorer', name:'File Explorer'}
   ];
   const settings = {
-    projectsFolder:'C:\\Users\\Alex\\dev', projects:{}, modelByProject:{}, subagentsByProject:{}, defaultChoice:null,
+    projectsFolder:'C:\\Users\\Alex\\dev', projects:{}, modelByProject:{}, subagentsByProject:{}, defaultChoice:null, models:{},
     enabledAgents:['claude','codex','gemini','copilot'], instructions:'',
     handoffs:{enabled:true, first:'codex'},
     claudeMode:'auto', codexMode:'workspace-write', copilotEdits:true, geminiMode:'auto',
@@ -144,6 +144,11 @@
     job('login',bot,'claude','Fix the expired login',42,12,'The session ends after **one hour**. I can use the saved sign-in or show a prompt when it expires.',{
       status:'needs-you', need:{kind:'question',text:question},
       steps:[step(41,'read','Read client.py'),step(30,'search','Found the one-hour timeout','SESSION_TTL = 3600'),step(12,'say',question)]
+    }),
+    job('approve',well,'claude','Update the packages',6,null,'',{
+      need:{kind:'approval',id:'sample',tool:'Bash',text:'Allow Bash? npm view vite version',command:'npm view vite version',
+        reason:'This command requires approval',rule:'Bash(npm view *)'},
+      steps:[step(6,'read','Read package.json'),{...step(3,'run','Blocked: Delete the build folder','rm -rf dist\nThe user denied this.'),ok:false,blocked:true}]
     }),
     job('limit-hit',well,'codex','Refactor forecast caching layer',28,9,'5-hour usage limit reached. Try again after the reset.',{
       status:'needs-you', canReply:false,
@@ -498,6 +503,8 @@
       emit();
       return {ok:true,path};
     },
+    async refreshModels() { return {ok:true}; },
+    async pickFolder() { return {ok:true,path:'C:\\Users\\Alex\\dev\\shared-assets'}; },
     async addProject() {
       const path = paths.find(path => !projects.some(p => p.path === path)) || 'C:\\Users\\Alex\\dev\\Project ' + (++serial);
       projects.push(folder(path));
@@ -613,6 +620,13 @@
         freeState.models = [{id:'auto',name:'Auto',note:'',efforts:[]},{id:'nvidia/nemotron-3.5-super',name:'nvidia/nemotron-3.5-super',note:'',efforts:[]}];
       }
       return {ok:true,...structuredClone(freeState)};
+    },
+    async answerPermission({id,request,choice}) {
+      const j = find(id);
+      if (j?.need?.id !== request) return fail('This request was already answered.');
+      j.need = null;
+      advance(j,{...step(0,'run',(choice === 'deny' ? 'Blocked: ' : '') + 'Check the newest version'),ok:choice !== 'deny',blocked:choice === 'deny'});
+      return {ok:true};
     },
     async limitChoice({id,choice}) {
       const j = find(id);

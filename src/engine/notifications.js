@@ -13,11 +13,15 @@ function createNotifications(data, values, jobs, notify) {
   let seen = Array.isArray(saved?.seen) ? saved.seen : []
   let timer
 
+  // A task waiting for permission is still running.
+  const stateOf = job => job?.need?.kind === 'approval' ? 'needs-you' : job?.status
+
   function deliver(job) {
-    const event = { done: 'finished', failed: 'failed', 'needs-you': 'needsYou', warning: 'limitWarning' }[job.status]
+    const status = stateOf(job)
+    const event = { done: 'finished', failed: 'failed', 'needs-you': 'needsYou', warning: 'limitWarning' }[status]
     if (!values.notify || !values.notifications[event]) return
     const end = quietEndsAt(Date.now(), values.quietHours)
-    if (!end) return notify({ id: job.id, title: job.title, status: job.status, silent: !values.notifications.sound })
+    if (!end) return notify({ id: job.id, title: job.title, status, silent: !values.notifications.sound })
     if (event !== 'needsYou') return
     waiting.add(job.id)
     if (!timer) timer = setTimeout(flush, Math.max(1, Date.parse(end) - Date.now()))
@@ -29,7 +33,7 @@ function createNotifications(data, values, jobs, notify) {
     for (const id of [...waiting]) {
       waiting.delete(id)
       const job = jobs.get(id)
-      if (job?.status === 'needs-you') deliver(job)
+      if (stateOf(job) === 'needs-you') deliver(job)
     }
   }
 

@@ -137,7 +137,7 @@ const settingsView = (() => {
     wrap.style.gap = '6px';
     wrap.style.alignItems = 'center';
 
-    const list = data.agents.filter(a => (allowFree || a.id !== 'free') && a.models?.length);
+    const list = data.agents.filter(a => (allowFree || a.id !== 'free') && a.available && !a.signedOut && a.models?.length);
     const modelSel = create('select', 'settings-select');
     modelSel.setAttribute('aria-label', 'Default model');
     if (allowNone) {
@@ -198,6 +198,53 @@ const settingsView = (() => {
     return wrap;
   }
 
+  // Each account's own models, so people with other plans see other lists.
+  function fillModels(group, changed) {
+    const head = create('div', 'settings-group-head');
+    const again = makeButton('Check again', '', async () => {
+      again.disabled = true;
+      write(again, 'Checking…');
+      const result = await attempt(() => bridge.refreshModels(), false, error);
+      await refresh();
+      if (result?.ok) {
+        fillModels(group, changed);
+        changed();
+      } else {
+        again.disabled = false;
+        write(again, 'Check again');
+      }
+    });
+    head.append(create('h3', '', 'Models'), again);
+    const error = create('p', 'error');
+    error.setAttribute('role', 'alert');
+    group.replaceChildren(head);
+    for (const agent of data.agents) {
+      if (!agent.available || agent.signedOut || agent.enabled === false || !agent.options?.length) continue;
+      const boxes = create('div', 'model-list');
+      const add = (target, model) => {
+        const { label } = makeCheckbox(model.on, model.name, async (on, box) => {
+          if (await save({ models: { [agent.id + '/' + model.id]: on } }, error)) {
+            await refresh();
+            changed();
+          } else box.checked = !on;
+        });
+        target.append(label);
+        if (model.paid) target.append(create('small', 'risk-note', 'Can charge extra usage credits, depending on your plan.'));
+      };
+      for (const model of agent.options) if (!model.older) add(boxes, model);
+      const older = agent.options.filter(m => m.older);
+      if (older.length) {
+        const more = create('details'), list = create('div', 'model-list');
+        more.open = older.some(m => m.on);
+        more.append(create('summary', '', 'Older versions'), list);
+        for (const model of older) add(list, model);
+        boxes.append(more);
+      }
+      group.append(makeRow(agent.name, '', boxes, { full: true }));
+    }
+    group.append(error);
+  }
+
   function renderAgents(container) {
     const s = data.settings;
     const section = create('div', 'settings-section');
@@ -226,17 +273,22 @@ const settingsView = (() => {
         if (!ok) box.checked = !on;
       }, { ariaLabel: 'Enable ' + agent.name });
       const row = makeRow(agent.name,
-        agent.available ? agent.id === 'free' ? 'Show in the picker for projects that allow them.' : 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
+        agent.available && agent.signedOut ? 'Signed out. Sign in under Accounts.' : agent.available ? agent.id === 'free' ? 'Show in the picker for projects that allow them.' : 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
         label);
       enabledGroup.append(row);
     }
     section.append(enabledGroup, enabledErr);
+
+    const modelGroup = create('div', 'settings-group');
+    section.append(modelGroup);
 
     // Defaults & Subagents
     const defGroup = create('div', 'settings-group');
     const defRow = makeRow('Default model', 'Prefills the composer when a project has no saved choice.', null);
     defRow.ctrlWrap.append(buildChoiceControl(s.defaultChoice, 'None', next => save({ defaultChoice: next }, defRow.errorBox)));
     defGroup.append(defRow);
+    fillModels(modelGroup, () => defRow.ctrlWrap.replaceChildren(
+      buildChoiceControl(data.settings.defaultChoice, 'None', next => save({ defaultChoice: next }, defRow.errorBox))));
 
     const subRow = makeRow('Allow subagents by default', 'Initial state of the Subagents switch for projects without a saved choice.', null);
     const { label: subToggle } = makeCheckbox(s.handoffs?.enabled !== false, 'Enabled', async on => {
@@ -252,86 +304,90 @@ const settingsView = (() => {
     permHead.append(create('h3', '', 'Permissions'));
     permGroup.append(permHead);
 
+    const allowAll = { value: 'everything', label: 'Allow everything' };
+    const allowAllHelp = 'Can run, change or delete anything on this computer without asking.';
+    const savePermission = async (sel, key, name, row, help) => {
+      const value = sel.value === 'true' ? true : sel.value === 'false' ? false : sel.value;
+      help();
+      if (value === 'everything' && !await decide('Allow everything for ' + name + '?', name +
+        ' can run any command and change or delete any file on this computer without asking, in every project.', 'Allow everything') ||
+        !await save({ [key]: value }, row.errorBox)) sel.value = String(data.settings[key]);
+      help();
+    };
     const claudeSel = makeSelect([
       { value: 'auto', label: 'Automatic' },
       { value: 'acceptEdits', label: 'Allow file edits' },
-      { value: 'plan', label: 'Plan only' }
+      { value: 'plan', label: 'Plan only' },
+      allowAll
     ], s.claudeMode, 'Claude permissions', nextId('claude'));
     const claudeRow = makeRow('Claude', '', claudeSel, { forId: claudeSel.id });
     const updateClaudeHelp = () => {
       const small = claudeRow.querySelector('small') || claudeRow.firstChild.appendChild(create('small'));
-      small.className = claudeSel.value === 'acceptEdits' ? 'risk-note' : '';
+      small.className = ['acceptEdits', 'everything'].includes(claudeSel.value) ? 'risk-note' : '';
       write(small, {
         auto: 'Checks each action and pauses when it needs your help.',
         acceptEdits: 'Can edit files and run common test commands without asking. Other checks still apply.',
-        plan: 'Reads and suggests changes without editing files.'
+        plan: 'Reads and suggests changes without editing files.',
+        everything: allowAllHelp
       }[claudeSel.value]);
     };
     updateClaudeHelp();
-    claudeSel.onchange = async () => {
-      updateClaudeHelp();
-      await save({ claudeMode: claudeSel.value }, claudeRow.errorBox);
-    };
+    claudeSel.onchange = () => savePermission(claudeSel, 'claudeMode', 'Claude', claudeRow, updateClaudeHelp);
     permGroup.append(claudeRow);
 
     const codexSel = makeSelect([
       { value: 'workspace-write', label: 'Allow edits in project folder' },
-      { value: 'read-only', label: 'Read only' }
+      { value: 'read-only', label: 'Read only' },
+      allowAll
     ], s.codexMode, 'Codex permissions', nextId('codex'));
     const codexRow = makeRow('Codex', '', codexSel, { forId: codexSel.id });
     const updateCodexHelp = () => {
       const small = codexRow.querySelector('small') || codexRow.firstChild.appendChild(create('small'));
-      small.className = codexSel.value === 'workspace-write' ? 'risk-note' : '';
-      write(small, codexSel.value === 'workspace-write'
+      small.className = codexSel.value !== 'read-only' ? 'risk-note' : '';
+      write(small, codexSel.value === 'everything' ? allowAllHelp : codexSel.value === 'workspace-write'
         ? 'Can edit and create files inside the project folder without asking each time.'
         : 'Can inspect files only; cannot edit anything.');
     };
     updateCodexHelp();
-    codexSel.onchange = async () => {
-      updateCodexHelp();
-      await save({ codexMode: codexSel.value }, codexRow.errorBox);
-    };
+    codexSel.onchange = () => savePermission(codexSel, 'codexMode', 'Codex', codexRow, updateCodexHelp);
     permGroup.append(codexRow);
 
     const geminiSel = makeSelect([
       { value: 'auto', label: 'Automatic' },
       { value: 'accept-edits', label: 'Allow file edits' },
-      { value: 'plan', label: 'Plan only' }
+      { value: 'plan', label: 'Plan only' },
+      allowAll
     ], s.geminiMode, 'Gemini permissions', nextId('gemini'));
     const geminiRow = makeRow('Gemini', '', geminiSel, { forId: geminiSel.id });
     const updateGeminiHelp = () => {
       const small = geminiRow.querySelector('small') || geminiRow.firstChild.appendChild(create('small'));
-      small.className = geminiSel.value === 'accept-edits' ? 'risk-note' : '';
+      small.className = ['accept-edits', 'everything'].includes(geminiSel.value) ? 'risk-note' : '';
       write(small, {
         auto: 'Checks each action and pauses when it needs your help.',
         'accept-edits': 'Can edit files without asking for each change.',
-        plan: 'Reads and suggests changes without editing files.'
+        plan: 'Reads and suggests changes without editing files.',
+        everything: allowAllHelp
       }[geminiSel.value]);
     };
     updateGeminiHelp();
-    geminiSel.onchange = async () => {
-      updateGeminiHelp();
-      await save({ geminiMode: geminiSel.value }, geminiRow.errorBox);
-    };
+    geminiSel.onchange = () => savePermission(geminiSel, 'geminiMode', 'Gemini', geminiRow, updateGeminiHelp);
     permGroup.append(geminiRow);
 
     const copilotSel = makeSelect([
       { value: 'true', label: 'Allow file edits' },
-      { value: 'false', label: 'Read only' }
-    ], String(s.copilotEdits !== false), 'Copilot permissions', nextId('copilot'));
+      { value: 'false', label: 'Read only' },
+      allowAll
+    ], String(s.copilotEdits), 'Copilot permissions', nextId('copilot'));
     const copilotRow = makeRow('Copilot', '', copilotSel, { forId: copilotSel.id });
     const updateCopilotHelp = () => {
       const small = copilotRow.querySelector('small') || copilotRow.firstChild.appendChild(create('small'));
-      small.className = copilotSel.value === 'true' ? 'risk-note' : '';
-      write(small, copilotSel.value === 'true'
+      small.className = copilotSel.value !== 'false' ? 'risk-note' : '';
+      write(small, copilotSel.value === 'everything' ? allowAllHelp : copilotSel.value === 'true'
         ? 'Can edit files without asking for each change.'
         : 'Can inspect files only; cannot edit anything.');
     };
     updateCopilotHelp();
-    copilotSel.onchange = async () => {
-      updateCopilotHelp();
-      await save({ copilotEdits: copilotSel.value === 'true' }, copilotRow.errorBox);
-    };
+    copilotSel.onchange = () => savePermission(copilotSel, 'copilotEdits', 'Copilot', copilotRow, updateCopilotHelp);
     permGroup.append(copilotRow);
     section.append(permGroup);
 
@@ -519,6 +575,42 @@ const settingsView = (() => {
     pBranch.onblur = commitPBranch;
     pBranch.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitPBranch(); } };
     target.append(pBranchRow);
+
+    const permSel = makeSelect([
+      { value: 'agent', label: 'Use each agent’s setting' },
+      { value: 'everything', label: 'Allow everything' }
+    ], entry.allowEverything ? 'everything' : 'agent', 'Project permissions', nextId('pperm'));
+    const permRow = makeRow('Permissions', 'Allow everything lets all agents, including Free models, run, change or delete anything on this computer without asking.',
+      permSel, { forId: permSel.id });
+    const permRisk = () => permRow.querySelector('small').classList.toggle('risk-note', permSel.value === 'everything');
+    permRisk();
+    permSel.onchange = async () => {
+      const on = permSel.value === 'everything';
+      if (on && !await decide('Allow everything?', 'Agents working in ' + projectName(project) +
+        ' can run any command and change or delete any file on this computer without asking.', 'Allow everything') ||
+        !await saveProject(project, { allowEverything: on }, permRow.errorBox)) permSel.value = saved().allowEverything ? 'everything' : 'agent';
+      permRisk();
+    };
+    target.append(permRow);
+
+    const folderWrap = create('div', 'folder-list');
+    const foldersRow = makeRow('Other folders', 'Agents working in this project can also read and change files here.', folderWrap, { full: true });
+    const drawFolders = () => {
+      const folders = saved().folders || [];
+      const set = async next => { if (await saveProject(project, { folders: next }, foldersRow.errorBox)) drawFolders(); };
+      folderWrap.replaceChildren(...folders.map(folder => {
+        const line = create('div');
+        const remove = iconButton('close', 'Remove ' + folder);
+        remove.onclick = () => set(folders.filter(f => f !== folder));
+        line.append(create('span', '', folder), remove);
+        return line;
+      }), makeButton('Add folder', '', async () => {
+        const res = await attempt(() => bridge.pickFolder(), true, foldersRow.errorBox);
+        if (res?.ok) set([...folders, res.path]);
+      }));
+    };
+    drawFolders();
+    target.append(foldersRow);
 
     const freeRow = makeRow('Allow free models', 'Prompts and code go to outside companies that may keep them.', null);
     const { label: freeCheck } = makeCheckbox(!!entry.allowFreeModels, 'Allowed', async on => {

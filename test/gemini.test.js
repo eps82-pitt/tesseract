@@ -29,6 +29,11 @@ test('args builds safe agy arguments without print or skip-permission flags', ()
   assert.throws(() => gemini.args({ mode: 'auto', attachmentsDir: 'bad\0dir' }), /attachments/)
 })
 
+test('efforts go from low to high, with unknown ones last', () => {
+  const text = ['high', 'new', 'xhigh', 'medium', 'low'].map(e => 'gemini-x-' + e + '\tGemini X (' + e + ')').join('\n')
+  assert.deepEqual(gemini.parseModels(text)[0].efforts, ['low', 'medium', 'high', 'xhigh', 'new'])
+})
+
 test('parseModels groups efforts under one entry per name and modelId rebuilds real ids', () => {
   const sample = [
     'gemini-4-helium-high\tGemini Helium (High)',
@@ -42,8 +47,8 @@ test('parseModels groups efforts under one entry per name and modelId rebuilds r
     'gemini-auto\tGemini Auto'
   ].join('\n')
   assert.deepEqual(gemini.parseModels(sample), [
-    { id: 'gemini-4-helium', name: 'Gemini Helium', note: '', efforts: ['high', 'medium', 'low'] },
-    { id: 'gemini-4-hydrogen', name: 'Gemini Hydrogen', note: '', efforts: ['high', 'low'] },
+    { id: 'gemini-4-helium', name: 'Gemini Helium', note: '', efforts: ['low', 'medium', 'high'] },
+    { id: 'gemini-4-hydrogen', name: 'Gemini Hydrogen', note: '', efforts: ['low', 'high'] },
     { id: 'gemini-auto', name: 'Gemini Auto', note: '', efforts: [] }
   ])
   assert.equal(gemini.modelId('gemini-4-hydrogen', ''), 'gemini-4-hydrogen-high')

@@ -77,7 +77,7 @@ test('bridge arity, validated defaults, shortcuts, startup and filtered JSON rou
     saveExport(text) { exported = JSON.parse(text); return true }, readImport: () => imported })
   await api.addProject()
   for (const [name, argc] of Object.entries({ accounts: 0, accountAction: 1, freeModels: 1, projectSettings: 1,
-    limitChoice: 1, worktree: 1, clearHistory: 0, searchJobs: 1, exportSettings: 1, importSettings: 0, versions: 0, restartToUpdate: 0 })) {
+    limitChoice: 1, worktree: 1, clearHistory: 0, searchJobs: 1, exportSettings: 1, importSettings: 0, versions: 0, restartToUpdate: 0, answerPermission: 1, pickFolder: 0, refreshModels: 0 })) {
     assert.equal(api[name].length, argc, name)
     if (argc) assert.equal((await api[name](null)).ok, false)
   }
@@ -110,6 +110,17 @@ test('bridge arity, validated defaults, shortcuts, startup and filtered JSON rou
   assert.equal(JSON.stringify(result.settings).includes('bad'), false)
   assert.equal(result.settings.projects[project].branchPerTask, true)
   assert.equal(result.settings.projects[home], undefined)
+  const all = { claudeMode: 'everything', codexMode: 'everything', geminiMode: 'everything', copilotEdits: 'everything' }
+  const mine = { claudeMode: 'acceptEdits', codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false }
+  const kept = ({ settings: s }) => Object.fromEntries(Object.keys(all).map(key => [key, s[key]]))
+  api.saveSettings(mine)
+  imported = JSON.stringify({ ...all, projects: { [project]: { allowEverything: true, folders: [home] } } })
+  const safe = await api.importSettings()
+  assert.deepEqual(kept(safe), mine)
+  assert.equal(safe.settings.projects[project].allowEverything, undefined)
+  assert.equal(safe.settings.projects[project].folders, undefined)
+  api.saveSettings({ claudeMode: 'everything' })
+  assert.equal(kept(await api.importSettings()).claudeMode, 'everything')
   imported = '[1]'
   assert.equal((await api.importSettings()).ok, false)
 })
@@ -117,6 +128,8 @@ test('bridge arity, validated defaults, shortcuts, startup and filtered JSON rou
 test('profiles stay with replies, account removal waits for logout, commands use installed tools only', async t => {
   const { api, data, project, task, children, terminals } = setup(t, { appVersion: '2.0.0' })
   await api.addProject()
+  // Leaves out the questions about the account's models.
+  const work = n => children.filter(c => c.options.env.MISSION_CONTROL_JOB !== 'usage')[n]
   const action = (action, profile) => api.accountAction({ agent: 'claude', action, profile, name: 'Work' })
   const { id: profile } = action('add').profile
   const folder = path.join(data, 'accounts', 'claude', profile)
@@ -128,18 +141,18 @@ test('profiles stay with replies, account removal waits for logout, commands use
   const { id } = task()
   assert.equal(api.job(id).profile, profile)
   assert.equal(action('remove', profile).ok, false)
-  children[0].send({ type: 'system', session_id: 'session' })
-  children[0].send({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
+  work(0).send({ type: 'system', session_id: 'session' })
+  work(0).send({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
     five_hour: { utilization: 0.5, resetsAt: Date.now() / 1000 + 3600 }
   } } })
-  children[0].end()
+  work(0).end()
   assert.equal(api.state().usage.limits.claude.profile, profile)
   assert.equal(api.state().usage.limits.claude.windows[0].usedPercent, 50)
   action('choose', 'default')
   assert.equal(api.state().usage.limits.claude.windows.length, 0)
   api.reply({ id, text: 'more' })
-  assert.equal(children[1].options.env.CLAUDE_CONFIG_DIR, folder)
-  children[1].end()
+  assert.equal(work(1).options.env.CLAUDE_CONFIG_DIR, folder)
+  work(1).end()
   const rows = await api.accounts()
   assert.deepEqual(rows.map(row => row.agent), ['claude', 'codex', 'gemini', 'copilot', 'free', 'github'])
   assert.equal(rows[0].account, 'a@example.org')
@@ -177,13 +190,13 @@ test('defaults, instructions, permission levels, handoff controls and explicit r
   const { id } = api.start({ project, prompt: 'work' })
   assert.equal(api.job(id).prompt, 'work')
   assert.equal(api.job(id).title, 'work')
-  assert.equal(children[0].stdin.read().toString(), 'Standing instructions from the user:\nglobal\n\nlocal\n\nwork')
+  assert.equal(JSON.parse(children[0].stdin.read()).message.content, 'Standing instructions from the user:\nglobal\n\nlocal\n\nwork')
   assert.equal(children[0].options.env.MISSION_CONTROL_HANDOFF, 'off')
   children[0].send({ type: 'system', session_id: 'session' })
   children[0].end()
   api.saveSettings({ enabledAgents: ['claude', 'codex'] })
   api.reply({ id, text: 'more' })
-  assert.equal(children[1].stdin.read().toString(), 'more')
+  assert.equal(JSON.parse(children[1].stdin.read()).message.content, 'more')
   assert.equal(children[1].options.env.MISSION_CONTROL_HANDOFF, 'off')
   children[1].end()
   const helper = { agent: 'copilot', model: 'auto', project, prompt: 'check' }
@@ -217,7 +230,7 @@ test('Gemini discovery, grouping, usage, streamed steps, tokens and conversation
   await start()
   const agent = api.state().agents.find(a => a.id === 'gemini')
   assert.ok(agent.available)
-  assert.deepEqual(agent.models[0].efforts, ['high', 'low'])
+  assert.deepEqual(agent.models[0].efforts, ['low', 'high'])
   assert.equal(api.state().usage.limits.gemini.windows[0].usedPercent, 63)
   api.saveSettings({ geminiMode: 'accept-edits' })
   const { id } = api.start({ project, agent: 'gemini', model: 'gemini-test', prompt: 'Fix it' })

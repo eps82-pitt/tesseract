@@ -13,7 +13,7 @@ A Windows desktop app (Electron, plain JavaScript, no UI framework; the only run
 ## Agents
 Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot. It comes from `names` in `agents.js`; the interface keeps the order it receives.
 Each runs through its own official CLI, signed in by the user. Never read, copy or forward login tokens. Prompts always go through stdin, never the command line. Strip env vars starting with `CLAUDECODE` or `CLAUDE_CODE_` from children.
-- claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Never offer a mode that skips all permission checks. Except in `plan`, common test commands (`claudeTestTools` in `agents.js`) are allowed in advance with `--allowedTools`, because nobody can answer a prompt.
+- claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Only "Allow everything" skips the permission checks, see Project access (asked for by the user on 2026-12-21). Except in `plan`, common test commands (`claudeTestTools` in `agents.js`) are allowed in advance with `--allowedTools`. Other permission requests go to the user, see Permission requests.
 - codex: `codex exec --json -s workspace-write --skip-git-repo-check -`; follow-ups `codex exec resume <sessionId> --json --skip-git-repo-check -`.
 - copilot: `copilot -s --no-ask-user --no-color --no-auto-update --disable-builtin-mcps --allow-tool=write`. Plain text output. No follow-ups.
 - gemini: Antigravity CLI `agy`. If it is not on PATH, `available:false` with `note:"Not set up yet"`. Do not guess its flags; starting it returns a clear error for now.
@@ -28,18 +28,33 @@ Job:
 { id, parentId|null, source:'app'|'handoff'|'terminal', agent:'claude'|'codex'|'copilot'|'gemini',
   project (folder path), title (first line of the prompt, max 80 chars, cut at a word with "…"), prompt,
   status:'running'|'needs-you'|'done'|'failed'|'stopped',
-  need:null|{kind:'question'|'limit', text},
+  need:null|{kind:'question'|'limit'|'approval', text},
   started, ended|null, lastActivity (ISO strings), now (short current step),
   result (final answer, markdown text), steps:[Step], filesChanged:[path], usage:{input,output,costUsd|null}, canReply:boolean }
 ```
 Step: `{ id, at, kind:'read'|'edit'|'run'|'search'|'handoff'|'say'|'error', text, detail, ok:boolean|null }`. `text` is plain English: "Edited feed.js", "Ran the tests", "Searched for login". `detail` holds the command, diff or output, capped at 20 KB.
-A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as failed steps, and the task finishes normally. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
+A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as blocked steps (`blocked:true`), apart from ones that ran and failed, and the task finishes normally. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
+
+## Permission requests (Claude)
+Claude runs with `--input-format stream-json --permission-prompt-tool stdio`, the channel its Agent SDK uses, so the user's and project's own rules, hooks and the permission mode decide first and only what is left is asked. `approvals.js` handles it.
+- The job stays `running` with `need:{kind:'approval', id, tool, command, reason, rule, text}`; the call waits. Several requests are shown one at a time.
+- Allow once, Always allow, Deny. "Always" saves the rule Claude suggests in the project's `.claude/settings.local.json`, but only a narrow one: never a whole tool, nor a `*` rule for something that runs other code (python, node, npx, npm run). Then it falls back to that exact command, or is not offered.
+- A branch copy lacks that file, so Tesseract saves the rule in the project itself and passes the file with `--settings`.
+- No answer in 15 minutes: denied with a message, and Claude continues. Read-only tasks never get to edit or leave plan mode.
+- stdin stays open until Claude has answered and has no background work left, because later requests need it.
+
+## Project access
+Two settings per project, both off at first and never taken from an imported file. They apply to every agent and to subagents; read-only tasks and subagents stay read-only.
+- **Allow everything** (asks first, and the composer shows it): Claude `--permission-mode bypassPermissions` (its deny rules still apply), Codex and Free models `danger-full-access`, Gemini `--dangerously-skip-permissions`, Copilot `--allow-all`.
+- The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode` or `copilotEdits`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.js` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
+- **Other folders**: `--add-dir` for Claude, Gemini and Copilot, `sandbox_workspace_write.writable_roots` for Codex and Free models. Folders that no longer exist are skipped.
 
 ## Bridge: `window.mc` (contextIsolation on, nodeIntegration off, sandbox on)
 ```
 state() -> { projects:[{path,name,isGit}], jobs:[Job], agents:[{id,name,available,note}], settings, usage }
 start({project, agent, prompt}) -> {ok, id?, error?}
 reply({id, text}) -> {ok, error?}      // continues the same job
+answerPermission({id, request, choice:'once'|'always'|'deny'}) -> {ok, error?}
 stop(id) -> {ok}                       // ends the whole process tree of that job only
 remove(id) -> {ok}                     // finished jobs only; never touches project files
 changes(projectPath) -> { isGit, branch, files:[{path,status:'added'|'modified'|'deleted'|'renamed',additions,deletions}] }
@@ -71,10 +86,14 @@ Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wai
 ## Choosing a model
 The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Default" (flag omitted).
 - `state().agents[].models: [{id, name, note, efforts:[string]}]`; `start({project, agent, model, effort, prompt})`. Validate model and effort against the list. Replies keep the job's model and effort. Job gains `model`, `effort`, and rows and the panel show the model name.
-- claude: aliases `fable`, `opus`, `sonnet`, `haiku` via `--model`, efforts low, medium, high, xhigh, max via `--effort`. Aliases follow the newest version; names carry the version ("Opus 5.6"), and a run that reports a newer model id updates it.
-- codex: read `~/.codex/models_cache.json`, entries with `visibility:"list"`, in file order, offering only the newest version of each type (6.2 Sol, not 6 Sol) and naming them that way, number first: slug, display_name, description, supported_reasoning_levels[].effort. Pass `-m <slug>` and `-c model_reasoning_effort=<effort>`. Read the file again when it changes. If missing, offer only "Default".
-- copilot: "Auto" only (`--model auto`). The student plan does not include choosing a model; note says so.
-- gemini: heading shown disabled with its note.
+- Lists come from each signed-in account, never from a fixed plan table, and the last answer is kept in `models.json` (`askmodels.js`, no model runs). They are asked again at startup (Copilot only once), after an account change and with "Check again" in Settings > Agents > Models.
+- Order in Settings, the menu and the subagent list: strongest first, as on the maker's own model page (`strongestFirst` in `models.js`). A subagent without a chosen model gets the first one that cannot charge extra.
+- Every model has a checkbox there (`settings.models['agent/id']`). Older versions and models that may cost extra start off. A model that is off is not in the menu, cannot start a task and is not offered to subagents; replies to earlier tasks still work.
+- Agents that are not installed or signed out are not in the menu or the sidebar. With none ready, the menu offers "Set up agents".
+- claude: the `initialize` answer of Claude Code's stream-json channel, passed as `--model`, efforts via `--effort`. Until it has answered: `opus`, `sonnet`, `fable`, `haiku`. Fable and Mythos start off because Claude Code charges usage credits for them without asking when the plan does not include them. Names carry the version ("Opus 5.6"), and a run that reports a newer model id updates it.
+- codex: read `models_cache.json` in `~/.codex` or the chosen account's folder, entries with `visibility:"list"`, in file order, with only the newest version of each type on at first (6.2 Sol, not 6 Sol) and naming them that way, number first: slug, display_name, description, supported_reasoning_levels[].effort. Pass `-m <slug>` and `-c model_reasoning_effort=<effort>`. Read the file again when it changes. If missing, offer only "Default".
+- copilot: "Auto", plus the models its ACP server (`copilot --acp --stdio`, `session/new`) lists on plans that let the user choose. Asking leaves an empty chat in Copilot's history.
+- gemini: `agy models`, efforts from low to high.
 Handoffs that Claude makes on its own use the helper's default model.
 
 ## New project
@@ -150,12 +169,12 @@ Calls: `list_subagents()` gives each enabled, installed agent with its models, o
 **Rules enforced by the app, not only by the prompt.**
 - One level: a subagent gets no subagent tool and `MISSION_CONTROL_HANDOFF=off`. App jobs always get `off`, so the older delegate script can't be used around the switch.
 - At most 3 subagents at once and 10 in total per task. They don't count towards `maxRunning`, otherwise parents waiting for children could block each other for ever.
-- A subagent works in its parent's folder (`job.folder` for a branch copy) and never has more rights than its parent: a read-only or plan parent only gets read-only subagents.
+- A subagent works in its parent's folder (`job.folder` for a branch copy) and uses its own agent's permission setting, not its parent's. A read-only or plan parent only gets read-only subagents.
 - Disabled agents, signed-out agents and agents at 100% of a limit are refused with a sentence the main agent can act on.
 - Stopping or losing the parent stops its subagents. Quitting too.
 - The agent's own built-in subagents are off (Claude: disallow its agent tool; Codex: `agents.enabled=false`; Copilot: `--excluded-tools`), so nothing works out of sight. Gemini has no switch for one run, so it is told not to use them, and any use shows as a step.
 - A subagent hitting a limit ends as failed with that reason, so the main agent can choose another. It never becomes a needs-you card or an automatic continuation.
 
-**Prompt.** With the switch on, add a short text (under 200 words): use subagents only for self-contained parts worth handing over, call list_subagents first, pick by fit and remaining limit, give full context because they know nothing of the conversation, never let two edit the same files at once, check their work, and do small things yourself.
+**Prompt.** With the switch on, add a short text (under 200 words): hand out work without being asked, call list_subagents first unless the task is small, give each self-contained part to the agent and model best at it, prefer more remaining limit between good fits, run independent parts at the same time, never let two edit the same files at once, give full context because they know nothing of the conversation, and check their work. Follow-ups get a one-line reminder to decide again with fresh limits.
 
 **Branching view.** Children follow their parent with a visible connecting line. A child of a child stays in the same family, indented under its own parent; protect against loops. Each row shows its agent's logo and model. The parent shows "2 subagents · 1 running". The parent's panel lists its subagents and a subagent's panel links back to its parent. A family is grouped by its most urgent member. Chats outside the app count as parents: their helpers' `parent` is `terminal-<session id>`.

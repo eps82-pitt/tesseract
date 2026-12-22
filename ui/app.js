@@ -37,6 +37,8 @@ const paths = {
   queued:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
   failed:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6m0 3v.3',
   question:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 4 3q-1 .4-1 1.5m0 3v.1',
+  approval:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3',
+  blocked:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3',
   file:'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4',
   read:'M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1zM12 6v14',
   edit:'m4 16 12-12 4 4L8 20l-5 1ZM14 6l4 4',
@@ -108,6 +110,8 @@ function duration(ms) {
   if (mins < 1440) return Math.floor(mins/60) + ' hr';
   return Math.floor(mins/1440) + ' d';
 }
+// A task waiting for permission is still running.
+const needsYou = j => j.status === 'needs-you' || j.need?.kind === 'approval';
 const timestamp = j => j.status === 'running' ? j.started : j.ended || j.lastActivity;
 function age(j) {
   const time = duration(Date.now() - date(timestamp(j)));
@@ -115,7 +119,7 @@ function age(j) {
 }
 function idle(j) {
   const ms = Date.now() - date(j.lastActivity || j.started);
-  return j.status === 'running' && ms >= 300000 ? 'No activity for ' + duration(ms) : '';
+  return j.status === 'running' && !j.need && ms >= 300000 ? 'No activity for ' + duration(ms) : '';
 }
 function preview(j) {
   if (j.status === 'queued') return j.now || 'Waiting for a free slot';
@@ -125,7 +129,7 @@ function preview(j) {
 }
 function stateLabel(el, j) {
   const name = j.need?.kind || j.status;
-  const label = {done:'Done',running:'Running',queued:'Queued',question:'Needs a choice',
+  const label = {done:'Done',running:'Running',queued:'Queued',question:'Needs a choice',approval:'Needs approval',
     limit:'Limit reached','needs-you':'Needs you',failed:'Failed',stopped:'Stopped'}[name];
   if (el.dataset.state === name) return;
   el.dataset.state = name;
@@ -199,10 +203,10 @@ function resolvedTheme() {
 osLight.onchange = () => {
   if (data?.settings?.theme === 'system') render();
 };
-// Free models only count for a project that allows them. The sidebar counts them everywhere.
+// Agents that are not installed or signed out only show in Settings. Free models only count for a project that allows them. The sidebar counts them everywhere.
 function visibleAgents(project) {
-  return data.agents.filter(a => a.enabled !== false &&
-    (a.id !== 'free' || a.available && data.settings.projects?.[project]?.allowFreeModels));
+  return data.agents.filter(a => a.enabled !== false && a.available && !a.signedOut &&
+    (a.id !== 'free' || data.settings.projects?.[project]?.allowFreeModels));
 }
 function editorInfo() {
   const id = data?.settings?.editor || 'vscode';
@@ -311,7 +315,7 @@ $('#needs').onclick = () => {
 };
 function sidebar() {
   const tasks = [...jobs.values()];
-  const count = tasks.filter(j => j.status === 'needs-you').length;
+  const count = tasks.filter(needsYou).length;
   write($('#waiting'),String(count));
   $('#needs').disabled = !count;
   $('#needs').title = 'Needs you (' + count + ')';
@@ -541,8 +545,10 @@ function showPicks() {
     : 'Subagents off — click to allow subagents';
   $('#agent-note').textContent = !path ? 'Open a folder or create a project to get started.' :
     !picked ? 'Choose a model to start this task.' :
+    data.settings.projects?.[path]?.allowEverything ||
+    data.settings[{claude:'claudeMode',codex:'codexMode',gemini:'geminiMode',copilot:'copilotEdits'}[picked.agent.id]] === 'everything' ? 'Allow everything is on: this agent can do anything without asking' :
     isFree ? 'Free models work alone' :
-    subOn ? picked.agent.name + ' may start subagents for self-contained parts' :
+    subOn ? picked.agent.name + ' picks subagents by strength and remaining usage' :
     picked.agent.name + ' works on this task alone';
   $('#start').disabled = !path || !picked || busy;
   const runCmd = data.settings.projects?.[filter || path]?.runCommand;
@@ -594,17 +600,16 @@ function buildModels(last = false) {
   const picked = choice(), active = models.querySelector('.highlight')?.key;
   models.replaceChildren();
   let match, count = 0;
-  for (const agent of visibleAgents(projectSelect.value)) {
+  const ready = visibleAgents(projectSelect.value).filter(a => a.models.length);
+  if (!ready.length) models.append(create('p','','No agent is ready yet. Install one or sign in.'));
+  for (const agent of ready) {
     const group = create('div');
     group.setAttribute('role','group');
     group.setAttribute('aria-label',agent.name);
     const heading = create('h2');
     heading.append(mark(agent.id),agent.name);
     group.append(heading);
-    if (!agent.available || !agent.models.length) {
-      group.setAttribute('aria-disabled','true');
-      heading.append(create('small','',agent.note || 'Unavailable'));
-    } else for (const model of agent.models) {
+    for (const model of agent.models) {
       const option = create('div','model');
       option.id = 'model-' + count++;
       option.key = agent.id + '/' + model.id;
@@ -621,6 +626,18 @@ function buildModels(last = false) {
     }
     models.append(group);
   }
+  const manage = create('div','model manage');
+  manage.id = 'model-' + count++;
+  manage.key = 'manage';
+  manage.name = 'manage models';
+  manage.setAttribute('role','option');
+  manage.setAttribute('aria-selected',false);
+  manage.append(create('span','',ready.length ? 'Manage models' : 'Set up agents'));
+  manage.onclick = () => {
+    closeModels();
+    settingsView.open(ready.length ? 'agents' : 'accounts');
+  };
+  models.append(manage);
   positionMenu(models,modelButton);
   highlight(match || models.querySelector('[aria-selected=true]') || models.querySelectorAll('.model')[last ? count-1 : 0]);
 }
@@ -813,7 +830,7 @@ function updateRow(row,j,meta) {
   write(row.children[4], [modelName(j), projectName(j.project), summary].filter(Boolean).join(' · '));
   stateLabel(row.children[5],j);
   row.setAttribute('aria-pressed', selected === j.id);
-  row.classList.toggle('request',j.status === 'needs-you');
+  row.classList.toggle('request',needsYou(j));
   row.dataset.depth = String(info.depth);
   row.style.setProperty('--depth', String(info.depth));
   row.classList.toggle('parent', info.hasChildren);
@@ -963,9 +980,10 @@ function feed() {
   const buckets = groups.map(() => []);
   for (const [, {members, order}] of trees) {
     const has = status => members.some(j => j.status === status);
-    if (!has('needs-you') && filter && !members.some(j => j.project === filter)) continue;
+    const waits = members.some(needsYou);
+    if (!waits && filter && !members.some(j => j.project === filter)) continue;
     const latest = Math.max(...members.map(j => date(timestamp(j))));
-    const index = has('needs-you') ? 0 : (has('running') || has('queued')) ? 1 : latest >= left ? 2 : 3;
+    const index = waits ? 0 : (has('running') || has('queued')) ? 1 : latest >= left ? 2 : 3;
     if (index === 3 && searchMatches && !members.some(j => searchMatches.has(j.id))) continue;
     buckets[index].push({family:order, latest});
   }
@@ -979,7 +997,7 @@ function feed() {
     }
     section.hidden = name === 'earlier' && !!searchMatches ? false : !list.length;
     const tasks = list.flatMap(f => f.family.map(e => e.job));
-    const count = name === 'attention' ? tasks.filter(j => j.status === 'needs-you').length :
+    const count = name === 'attention' ? tasks.filter(needsYou).length :
       name === 'running' ? tasks.filter(j => ['running','queued'].includes(j.status)).length : tasks.length;
     write(section.querySelector('h2 span'),String(count));
     if (name === 'earlier') $('#more').hidden = count <= earlierLimit;
@@ -1094,7 +1112,7 @@ function showSteps(steps) {
   const runs = [];
   const verbs = {read:'Read', edit:'Edited', run:'Ran', search:'Searched'};
   for (const s of steps) {
-    const kind = s.ok === false ? 'error' : s.kind;
+    const kind = s.blocked ? 'blocked' : s.ok === false ? 'error' : s.kind;
     const last = runs.at(-1);
     if (Object.hasOwn(verbs,kind) && last?.kind === kind) last.items.push(s);
     else runs.push({id:s.id,kind,items:[s]});
@@ -1335,6 +1353,28 @@ function heading(j) {
   const prompt = j.prompt.trim();
   return prompt.startsWith(j.title.replace(/…$/,'')) ? prompt : j.title;
 }
+function showApproval(j,need) {
+  const actions = $('#limit-actions');
+  write($('#asked'),need.tool + '\n' + need.command);
+  write($('#asked-rule'),'“Always allow” saves ' + need.rule + ' for this project.');
+  $('#asked').hidden = false;
+  $('#asked-rule').hidden = !need.rule;
+  actions.hidden = false;
+  // Updates arrive several times a second. New buttons each time would lose a click.
+  if (actions.dataset.request === need.id) return;
+  actions.dataset.request = need.id;
+  actions.replaceChildren(...[['Allow once','once'],...(need.rule ? [['Always allow','always']] : []),['Deny','deny']].map(([label,choice]) => {
+    const button = create('button',choice === 'once' ? 'primary' : '',label);
+    button.type = 'button';
+    button.onclick = async () => {
+      for (const b of actions.children) b.disabled = true;
+      if (!await attempt(() => bridge.answerPermission({id:j.id,request:need.id,choice}))) {
+        for (const b of actions.children) b.disabled = false;
+      }
+    };
+    return button;
+  }));
+}
 function review(j, loading = false) {
   write($('#by'),modelName(j));
   write($('#where'),projectName(j.project));
@@ -1343,7 +1383,9 @@ function review(j, loading = false) {
   stateLabel($('#status'),j);
   write($('#elapsed'),idle(j) || age(j));
   updateFamilyLinks(j);
-  const need = j.status === 'needs-you' && j.need;
+  const need = needsYou(j) && j.need;
+  const approval = need?.kind === 'approval';
+  $('#asked').hidden = $('#asked-rule').hidden = true;
   $('#question').hidden = !need;
   const limitActions = $('#limit-actions');
   limitActions.hidden = true;
@@ -1354,9 +1396,11 @@ function review(j, loading = false) {
     if (h.dataset.kind !== need.kind) {
       h.dataset.kind = need.kind;
       h.replaceChildren(icon(isLimit ? 'limit' : need.kind),
-        isLimit ? 'Usage limit reached' : 'Needs a choice');
+        isLimit ? 'Usage limit reached' : approval ? 'Needs approval' : 'Needs a choice');
     }
-    write($('#question p'),loading ? '' : need.text);
+    write($('#question p'),approval ? need.reason || 'Claude wants to use ' + need.tool + '.' : loading ? '' : need.text);
+    if (approval) showApproval(j,need);
+    else delete limitActions.dataset.request;
     if (isLimit && !loading) {
       limitActions.replaceChildren();
       const waitLabel = need.resetsAt && date(need.resetsAt) > Date.now()
@@ -1392,7 +1436,7 @@ function review(j, loading = false) {
       limitActions.append(waitBtn, anotherBtn, stopBtn);
       limitActions.hidden = false;
     }
-    $('#read-only').hidden = isLimit || j.canReply;
+    $('#read-only').hidden = isLimit || approval || j.canReply;
     write($('#read-only'),j.source === 'terminal' ? 'Reply in the window where you started this task.' : 'This task can’t accept replies. Start a new task to continue.');
   }
   $('#reply').hidden = !j.canReply || need?.kind === 'limit';
@@ -1614,6 +1658,14 @@ function updateShortcutLabels() {
   $('#search-text').title = 'Search in files (' + sc.search + ')';
   $('#save').title = 'Save (' + sc.save + ')';
 }
+// On the forms, so nothing else that is open can block it. The file picker inside handles Enter first.
+for (const box of [promptBox,message]) box.form.addEventListener('keydown',e => {
+  if (e.target !== box || e.key !== 'Enter' || e.defaultPrevented || e.isComposing || e.shiftKey || e.altKey || e.metaKey) return;
+  e.preventDefault();
+  // insertText keeps the new line in the box's undo history.
+  if (e.ctrlKey) document.execCommand('insertText',false,'\n');
+  else box.form.requestSubmit();
+});
 addEventListener('keydown',async e => {
   if (e.defaultPrevented || e.isComposing || $('dialog[open],:popover-open') || !data) return;
   if (typeof settingsView !== 'undefined' && settingsView.isRecording()) return;
@@ -1664,11 +1716,6 @@ addEventListener('keydown',async e => {
     if (!$('#notice').hidden) $('#notice').hidden = true;
     else if (selected != null) closeTask();
     else promptBox.blur();
-  } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && (e.target === promptBox || e.target === message)) {
-    e.preventDefault();
-    // insertText keeps the new line in the box's undo history.
-    if (e.ctrlKey) document.execCommand('insertText',false,'\n');
-    else e.target.form.requestSubmit();
   } else if (view === 'tasks' && ['ArrowUp','ArrowDown'].includes(e.key) && !e.target.matches('textarea,select,input') && !$('main').inert) {
     if (e.target.closest('aside') && !e.target.matches('#close')) return;
     const list = [...document.querySelectorAll('.task')];

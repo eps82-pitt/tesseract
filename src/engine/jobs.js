@@ -22,6 +22,7 @@ const { detect, createDesktop } = require('./desktop')
 const { createUpdater } = require('./update')
 const { createServices } = require('./services')
 const { createCopies } = require('./copies')
+const { createApprovals, localSettings } = require('./approvals')
 const { continueAfterReset, isContinuationDue } = require('./rules')
 
 const fail = error => ({ ok: false, error })
@@ -40,11 +41,12 @@ const BEST_FOR = {
 
 function subagentPrompt(agent, exec, tool) {
   const rules = [
-    '- Use subagents only for self-contained parts worth handing over. Do small things yourself.',
-    '- Call list_subagents first to see available agents, models, strengths, and remaining limits.',
-    '- Pick by fit and remaining limit. Do not assign an agent that is at its limit.',
+    '- The user turned this on so you hand out work without being asked. Decide yourself; never ask whether to use subagents.',
+    '- Unless the task is a quick question or small change, call list_subagents before you start and split the work into self-contained parts.',
+    '- Give each part to the agent and model best at it. Between good fits, choose the one with more of its limits left, and spare any that run low, yourself included. Never use one at its limit.',
+    '- Keep only planning, small or tangled parts, and the final check for yourself.',
+    '- Run independent parts at the same time, up to 3, but never two that edit the same files.',
     '- Give full context because subagents know nothing of this conversation.',
-    '- Never let two subagents edit the same files at once.',
     '- Call wait_for_subagents to collect results, then review and check their work before finishing.'
   ]
   if (agent === 'gemini') {
@@ -78,7 +80,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   const store = createStore(data)
   const { jobs, sessions } = store
   const refresh = () => update({ type: 'state' })
-  const models = createModels(home, jobs, refresh)
+  const models = createModels(home, jobs, refresh, data)
   const detected = detect(env, windows)
   const desktop = createDesktop({ data, env, userEnv, windows, update, spawn, pty, openFolder, detected })
   const config = settings(data, home, models, detected)
@@ -86,9 +88,27 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   const notices = createNotifications(data, values, jobs, notify)
   const enabled = id => values.enabledAgents.includes(id)
   const services = createServices({ data, home, agents, env, windows, spawn, execFile, desktop, safeStorage,
-    fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, switched: agent => limits.switched(agent),
+    fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, loadModels,
+    switched(agent) {
+      limits.switched(agent)
+      loadModels(agent, true)
+    },
     credits: id => limits.state(() => id).copilot.windows.length > 0 })
   const { profile, profileEnv, omni, askGemini } = services
+  models.connect({ chosen: () => values.models, profile, codexHome: () => profileEnv('codex').CODEX_HOME })
+  async function loadModels(agent, force) {
+    if (diagnostic) return
+    try {
+      const id = profile(agent)
+      const result = await models.load(agent, { file: services.files[agent], run: services.run, spawn, windows,
+        env: { ...env, ...profileEnv(agent), MISSION_CONTROL_JOB: 'usage', MISSION_CONTROL_HANDOFF: 'off' } }, force)
+      if (agent !== 'copilot' || !result) return
+      // Copilot has no command that says whether it is signed in.
+      if (result.signedOut) services.rememberState({ agent, active: id, state: 'signed-out' })
+      else if (result.models.length) services.rememberState({ agent, active: id, state: 'connected' })
+      refresh()
+    } catch { /* The last known models stay. */ }
+  }
   // Only the installed app can replace itself.
   const updater = installed ? createUpdater({ data, fetch, version: appVersion, changed: refresh }) : null
   const limits = createLimits({ data, home, env, execFile: services.run, windowOpen, askClaude, askGemini,
@@ -107,20 +127,28 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     return count
   }
   const accountState = id => (accountStateOverride ? accountStateOverride(id) : services.accountState(id))
+  const modeKeys = { claude: 'claudeMode', codex: 'codexMode', gemini: 'geminiMode', copilot: 'copilotEdits' }
+  const allowsEverything = job => !job.readOnly
+    && (values.projects[job.project]?.allowEverything === true || values[modeKeys[job.agent]] === 'everything')
   const isReadOnlyJob = job => {
     // Settings may change while a task runs, but its own rights don't.
     const started = active.get(job.id)?.readOnly
     if (started !== undefined) return started
     if (job.readOnly) return true
+    if (allowsEverything(job)) return false
     if (job.agent === 'claude') return values.claudeMode === 'plan'
     if (job.agent === 'codex') return values.codexMode === 'read-only'
     if (job.agent === 'gemini') return values.geminiMode === 'plan'
     if (job.agent === 'copilot') return values.copilotEdits === false
     return false
   }
-  const effectiveOptions = job => job.readOnly
-    ? { ...values, claudeMode: 'plan', codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false }
-    : values
+  const effectiveOptions = job => {
+    const { folders = [] } = values.projects[job.project] || {}
+    const shared = { ...values, folders: folders.filter(folder => fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) }
+    if (job.readOnly) return { ...shared, claudeMode: 'plan', codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false }
+    // Copies the modes too, so nothing below treats the task as read-only.
+    return allowsEverything(job) ? { ...shared, everything: true, claudeMode: 'auto', codexMode: 'workspace-write', geminiMode: 'auto', copilotEdits: true } : shared
+  }
   for (const job of jobs.values()) {
     if (job.subagent && job.parentId) {
       subagentTotals.set(job.parentId, (subagentTotals.get(job.parentId) || 0) + 1)
@@ -310,9 +338,10 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       }
       const readOnly = parentRO || args.readOnly === true
       const catalog = models.list(agentId)
-      const model = args.model ? args.model : (agentId === 'copilot' ? 'auto' : catalog[0]?.id)
+      // Never one that may charge extra, unless nothing else is on.
+      const model = args.model || (models.options(agentId).find(m => m.on && !m.paid) || catalog[0])?.id
       const effort = args.effort || ''
-      if (!model || !models.valid({ agent: agentId, model, effort })) {
+      if (!models.shown({ agent: agentId, model }) || !models.valid({ agent: agentId, model, effort })) {
         return fail('Choose a valid model and effort for ' + names[agentId] + '.')
       }
       const child = createJob(randomUUID(), 'app', agentId, parent.project, args.task)
@@ -619,6 +648,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       }
       if (!reply || job.agent === 'gemini') {
         prompt = subagentPrompt(job.agent, execPath, toolPath) + '\n\n' + prompt
+      } else {
+        prompt = 'Subagents are still on: hand out suitable parts of this message too, after checking the remaining limits again.\n\n' + prompt
       }
     }
     // Gemini has no setting for one run that turns these off.
@@ -636,7 +667,9 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     if (job.agent === 'free') environment = omni.childEnv(environment)
     if (job.worktree) Object.assign(environment, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.longpaths', GIT_CONFIG_VALUE_0: 'true' })
     const files = attachments.move(selected, reply ? randomUUID() : job.id)
-    const args = command(job.agent, { ...effectiveOptions(job), ownCodexHome: !!environment.CODEX_HOME }, sessions.get(job.id), legacy ? null : job, models, files, subagentOpts)
+    // A branch copy does not contain the project's own Claude rules, because git leaves that file out.
+    const claudeSettings = job.agent === 'claude' && job.worktree && fs.existsSync(localSettings(job.project)) && localSettings(job.project)
+    const args = command(job.agent, { ...effectiveOptions(job), ownCodexHome: !!environment.CODEX_HOME, claudeSettings }, sessions.get(job.id), legacy ? null : job, models, files, subagentOpts)
     if (files.length) prompt += '\n\nAttached files:\n' + files.map(file => file.name + ': ' + file.path).join('\n')
     const child = launch(spawn, agent.file, args, job.worktree ? job.folder : job.project, environment, windows)
     attachments.sent(files)
@@ -658,6 +691,16 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       if (tokenValue) next = next.replaceAll(tokenValue, '[redacted]')
       return next
     } : undefined
+    proc.host = job.agent === 'claude' ? createApprovals({
+      stdin: child.stdin, readOnly, copyOf: job.worktree ? job.project : '', blocked: id => stream.blocked(id),
+      show(need) {
+        const asked = need && job.need?.id !== need.id
+        job.need = need
+        job.lastActivity = now()
+        changed(job)
+        if (asked) notices.deliver(job)
+      }
+    }) : null
     const stream = parser(job, () => changed(job), id => {
       if (sessions.get(job.id) === id) return
       sessions.set(job.id, id)
@@ -667,12 +710,13 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
         refresh()
       }
       persist(job)
-    }, { sanitize, limits: info => limits.claude(info, job.profile), model: id => models.reported(job, id) })
+    }, { sanitize, host: proc.host, limits: info => limits.claude(info, job.profile), model: id => models.reported(job, id) })
     const decoder = new StringDecoder('utf8')
     let stderr = ''
     function finish(code, error) {
       if (active.get(job.id) !== proc) return
       active.delete(job.id)
+      proc.host?.close()
       revokeSubagentToken(job.id)
       if (job.agent === 'free') omni.release()
       const reason = error || stderr + decoder.end()
@@ -711,7 +755,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     child.once('error', err => finish(1, err.message))
     child.once('close', code => finish(code))
     child.stdin.on('error', err => { stderr = err.message })
-    child.stdin.end(prompt, 'utf8')
+    if (proc.host) child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } }) + '\n')
+    else child.stdin.end(prompt, 'utf8')
     return { ok: true, id: job.id }
   }
 
@@ -787,6 +832,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     const choice = input.agent === undefined && input.model === undefined
       ? project?.defaultChoice || values.modelByProject[input.project] || values.defaultChoice : input
     if (!choice?.model || !models.valid(choice)) return fail('Choose a valid model and effort.')
+    if (!models.shown(choice)) return fail('Turn this model on in Settings > Agents first.')
     if (input.subagents === true && choice.agent === 'free') return fail('Free models cannot use subagents.')
     const job = createJob(randomUUID(), 'app', choice.agent, input.project, input.prompt)
     Object.assign(job, { model: choice.model, effort: choice.effort ?? '', profile: profile(choice.agent),
@@ -854,6 +900,14 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       if (!json) return fail('Import cancelled.')
       const input = JSON.parse(json.replace(/^\uFEFF/, ''))
       if (!input || typeof input !== 'object' || Array.isArray(input)) return fail('Choose a settings JSON file.')
+      // Which models exist depends on the accounts on this computer.
+      delete input.models
+      // A file from someone else must not widen what agents may do.
+      for (const key of Object.values(modeKeys)) if (input[key] === 'everything') delete input[key]
+      for (const entry of Object.values(input.projects || {})) {
+        delete entry?.allowEverything
+        delete entry?.folders
+      }
       return { ok: true, settings: saveSettings(input) }
     } catch { return fail('Could not import settings. Choose a valid settings JSON file.') }
   }
@@ -880,7 +934,9 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
         shells: detected.shells.map(describe), editors: detected.editors.map(describe), packaged,
         agents: agents.map(({ id, name, available, note }) => ({
           id, name, ...(id === 'free' && available && !omni.hasKey()
-            ? { available: false, note: 'Not set up yet' } : { available, note }), enabled: enabled(id), models: structuredClone(models.list(id))
+            ? { available: false, note: 'Not set up yet' } : { available, note }), enabled: enabled(id), models: models.list(id),
+          signedOut: accountState(id) === 'signed-out',
+          options: models.options(id).map(({ id, name, on, older, paid }) => ({ id, name, on, older, paid }))
         }))
       }
     },
@@ -897,6 +953,9 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       return full ? run(full, input.text, input.files) : fail('Could not load job')
     },
     stop,
+    answerPermission(input) {
+      return active.get(input?.id)?.host?.answer(input.request, input.choice) || fail('This request was already answered.')
+    },
     remove(id) {
       if (!jobs.has(id) || jobs.get(id).status === 'running' || queued.has(id) || active.has(id)) return { ok: false }
       store.remove(id, true)
@@ -944,6 +1003,15 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       refresh()
       return { ok: true, path: project }
     },
+    async refreshModels() {
+      await services.api.accounts()
+      await Promise.all(['claude', 'gemini', 'copilot'].map(agent => loadModels(agent, true)))
+      return { ok: true }
+    },
+    async pickFolder() {
+      const folder = await pickFolder()
+      return folder ? { ok: true, path: folder } : { ok: false }
+    },
     async addProject() {
       const folder = await pickFolder()
       if (!folder || !path.isAbsolute(folder) || !fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
@@ -986,7 +1054,12 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       attachments.clean()
       models.start()
       updater?.start()
-      const gemini = diagnostic ? null : models.loadGemini(services.files.gemini, services.run, env)
+      const gemini = loadModels('gemini')
+      if (!diagnostic) {
+        loadModels('claude')
+        loadModels('copilot')
+        services.api.accounts().then(refresh, () => {})
+      }
       notices.check(limits.state())
       await Promise.all([watcher.start(), limits.start(), gemini])
       store.prune(values.historySize)

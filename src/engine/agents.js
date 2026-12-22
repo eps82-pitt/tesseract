@@ -54,7 +54,7 @@ function tomlPath(value) {
 }
 
 const claudeSubagentTools = 'mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents'
-// Nobody can answer a permission prompt in these runs, so test commands are allowed in advance.
+// Tests run often and only use the project's own code, so they do not ask each time.
 // Some setups rewrite commands to start with rtk, which condenses their output.
 const claudeTestTools = ['node --test', 'npm test', 'npm run test', 'pnpm test', 'yarn test', 'pytest', 'python -m pytest',
   'cargo test', 'go test', 'dotnet test']
@@ -65,18 +65,23 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
   if (choice && (choice.agent !== agent || !models.valid(choice))) throw Error('Invalid model or effort')
   if (subagent?.enabled && agent === 'free') throw Error('Free models cannot use subagents')
   const options = typeof mode === 'object' && mode ? mode : { claudeMode: mode }
-  const sandbox = options.codexMode === 'read-only' ? 'read-only' : 'workspace-write'
+  const { everything = false, folders = [] } = options
+  const sandbox = everything ? 'danger-full-access' : options.codexMode === 'read-only' ? 'read-only' : 'workspace-write'
   const { model, effort } = choice || {}
-  const directory = files.length ? ['--add-dir', path.dirname(files[0].path)] : []
+  const attached = files.length ? [path.dirname(files[0].path)] : []
+  const directory = [...attached, ...folders].flatMap(folder => ['--add-dir', folder])
   const images = files.filter(file => file.image)
   switch (agent) {
     case 'claude': {
       if (!modes.includes(options.claudeMode)) throw Error('Invalid Claude permission mode')
-      const allowed = [subagent?.enabled && claudeSubagentTools, options.claudeMode !== 'plan' && claudeTestTools].filter(Boolean)
+      const allowed = [subagent?.enabled && claudeSubagentTools, options.claudeMode !== 'plan' && !everything && claudeTestTools].filter(Boolean)
       const extra = [...(subagent?.enabled ? ['--mcp-config', subagent.mcpConfig] : []),
         ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
-        ...(subagent?.enabled || subagent?.disableBuiltin ? ['--disallowedTools', 'Agent,Task'] : [])]
-      return ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', options.claudeMode,
+        ...(subagent?.enabled || subagent?.disableBuiltin ? ['--disallowedTools', 'Agent,Task,AskUserQuestion'] : [])]
+      // Permission requests arrive as rows on stdout and are answered on stdin, see approvals.js.
+      return ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio',
+        '--verbose', '--permission-mode', everything ? 'bypassPermissions' : options.claudeMode,
+        ...(options.claudeSettings ? ['--settings', options.claudeSettings] : []),
         ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
         ...(session ? ['--resume', session] : []), ...directory, ...extra]
     }
@@ -95,6 +100,9 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
         ...images.flatMap(file => ['-i', file.path]),
         ...(session ? ['--json', '-c', "sandbox_mode='" + sandbox + "'"]
           : ['--json', '-s', sandbox]),
+        // Resuming has no --add-dir.
+        ...(folders.length && sandbox === 'workspace-write'
+          ? ['-c', 'sandbox_workspace_write.writable_roots=[' + folders.map(tomlPath).join(',') + ']'] : []),
         ...(model && (agent === 'free' || model !== 'default') ? ['-m', model] : []),
         ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), ...extra,
         // Every separate Codex folder would ask for administrator rights and reset the others' sandbox password.
@@ -109,12 +117,13 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
           '--allow-tool=tesseract(wait_for_subagents)']
         : []
       return ['-s', '--no-ask-user', '--no-color', '--no-auto-update', '--disable-builtin-mcps',
-        options.copilotEdits === false ? '--deny-tool=write' : '--allow-tool=write',
+        everything ? '--allow-all' : options.copilotEdits === false ? '--deny-tool=write' : '--allow-tool=write',
         ...(subagent ? ['task', 'search_code_subagent', 'run_dynamic_workflow'].map(name => '--excluded-tools=' + name) : []),
-        '--model', 'auto', ...directory, ...images.flatMap(file => ['--attachment', file.path]), ...extra]
+        '--model', model || 'auto', ...directory, ...images.flatMap(file => ['--attachment', file.path]), ...extra]
     }
     case 'gemini':
-      return require('./gemini').args({ mode: options.geminiMode, model, effort, session, attachmentsDir: directory[1] })
+      return require('./gemini').args({ mode: options.geminiMode, model, effort, session,
+        attachmentsDir: attached[0], folders, everything })
     default: throw Error('Unknown agent')
   }
 }

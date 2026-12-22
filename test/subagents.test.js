@@ -104,7 +104,7 @@ function loadFamilyHelpers() {
   return ctx
 }
 
-test('command lines for all four agents with switch on vs off, and no token in args or config files', t => {
+test('command lines for all four agents with switch on vs off, and no token in args or config files', async t => {
   const { api, data, project, children } = fixture(t)
   // Switch off: none of the four agents receive any subagent tool or MCP config.
   const specs = [
@@ -138,15 +138,21 @@ test('command lines for all four agents with switch on vs off, and no token in a
   assert.ok(cToken && cToken.length === 64)
   assert.match(expanded(cChild), /--mcp-config "%MC_ARG_\d+%"/)
   assert.ok(Object.values(cChild.options.env).some(v => v.startsWith('mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents,Bash(')))
-  assert.ok(Object.values(cChild.options.env).includes('Agent,Task'))
+  assert.ok(Object.values(cChild.options.env).includes('Agent,Task,AskUserQuestion'))
   assert.ok(!expanded(cChild).includes(cToken))
   const claudeCfg = fs.readFileSync(path.join(data, 'subagents-claude.json'), 'utf8')
   assert.ok(!claudeCfg.includes(cToken))
   assert.equal(JSON.parse(claudeCfg).mcpServers.tesseract.env.ELECTRON_RUN_AS_NODE, '1')
-  const cPrompt = cChild.stdin.read().toString()
+  const cPrompt = JSON.parse(cChild.stdin.read()).message.content
   assert.ok(!cPrompt.includes(cToken))
   assert.ok(cPrompt.split(/\s+/).length < 220)
+  assert.match(cPrompt, /hand out work without being asked/)
+  cChild.send({ type: 'system', subtype: 'init', session_id: 'abc' })
+  await new Promise(done => setTimeout(done, 20))
   cChild.finish(0)
+  assert.equal(api.reply({ id: claude.id, text: 'and more' }).ok, true)
+  assert.match(JSON.parse(children.at(-1).stdin.read()).message.content, /^Subagents are still on: .*\n\nand more$/)
+  children.at(-1).finish(0)
 
   const codex = api.start({ project, agent: 'codex', model: 'default', prompt: 'lead', subagents: true })
   assert.equal(codex.ok, true)
@@ -571,6 +577,83 @@ test('a running task keeps the rights it started with when settings change', asy
     args: { agent: 'codex', title: 'One', task: '中'.repeat(100 * 1024), readOnly: false } })
   assert.equal(sub.ok, false)
   assert.match(sub.error, /read-only/i)
+})
+
+test('Allow everything for one agent reaches only that agent, and never a read-only task', async t => {
+  const { api, start, project, children } = fixture(t)
+  start()
+  const list = children.find(c => c.args.includes('models'))
+  list.stdout.end('gemini-test\tGemini Test\n')
+  await new Promise(done => setTimeout(done, 20))
+  list.finish(0)
+  await new Promise(done => setTimeout(done, 20))
+  const childOf = id => children.findLast(c => c.options.env.MISSION_CONTROL_JOB === id)
+  const line = id => /agy/.test(childOf(id).file) ? childOf(id).args.join(' ') : expanded(childOf(id))
+  const flag = { claude: /bypassPermissions/, codex: /danger-full-access/, gemini: /--dangerously-skip-permissions/, copilot: /--allow-all(?![-\w])/ }
+  const model = { claude: 'opus', codex: 'default', gemini: 'gemini-test', copilot: 'auto' }
+  const key = { claude: 'claudeMode', codex: 'codexMode', gemini: 'geminiMode', copilot: 'copilotEdits' }
+  const off = { claudeMode: 'acceptEdits', codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false }
+  const run = async agent => {
+    const { id, error } = api.start({ project, agent, model: model[agent], prompt: 'work' })
+    assert.ok(id, error)
+    const args = line(id)
+    childOf(id).finish(0)
+    await new Promise(done => setTimeout(done, 5))
+    return args
+  }
+  for (const on of Object.keys(key)) {
+    api.saveSettings({ ...off, [key[on]]: 'everything' })
+    for (const agent of Object.keys(key)) {
+      const args = await run(agent)
+      assert.equal(flag[agent].test(args), agent === on, on + ' on, started ' + agent)
+      assert.doesNotMatch(args, /everything/)
+    }
+  }
+  api.saveSettings(off)
+  for (const agent of Object.keys(key)) assert.doesNotMatch(await run(agent), flag[agent])
+  api.projectSettings({ project, values: { allowEverything: true } })
+  for (const agent of Object.keys(key)) assert.match(await run(agent), flag[agent])
+  api.projectSettings({ project, values: { allowEverything: false } })
+
+  // Subagents follow their own agent's setting, and a read-only one stays read-only.
+  const parent = async settings => {
+    api.saveSettings({ ...off, codexMode: 'workspace-write', ...settings })
+    const { id } = api.start({ project, agent: 'claude', model: 'opus', prompt: 'lead', subagents: true })
+    const { MC_SUBAGENT_PIPE: pipe, MC_SUBAGENT_TOKEN: token } = childOf(id).options.env
+    const sub = async readOnly => {
+      const res = await sendPipe(pipe, { token, call: 'start_subagent', args: { agent: 'codex', title: 'One', task: 'Work', readOnly } })
+      assert.equal(res.ok, true, res.error)
+      return line(res.result.id)
+    }
+    const result = [await sub(false).catch(err => err.message), await sub(true)]
+    childOf(id).finish(0)
+    return result
+  }
+  let [normal, readOnly] = await parent({ claudeMode: 'everything' })
+  assert.match(normal, /-s workspace-write/)
+  assert.match(readOnly, /-s read-only/)
+  ;[normal, readOnly] = await parent({ codexMode: 'everything' })
+  assert.match(normal, /-s danger-full-access/)
+  assert.match(readOnly, /-s read-only/)
+  ;[normal, readOnly] = await parent({ claudeMode: 'plan', codexMode: 'everything' })
+  assert.match(normal, /read-only/)
+  assert.match(readOnly, /-s read-only/)
+})
+
+test('subagents never use a model that is off, such as one that charges credits', async t => {
+  const { api, project, children } = fixture(t)
+  api.start({ project, agent: 'claude', model: 'opus', prompt: 'lead', subagents: true })
+  const { MC_SUBAGENT_PIPE: pipe, MC_SUBAGENT_TOKEN: token } = children[0].options.env
+  const call = (call, args) => sendPipe(pipe, { token, call, args })
+  const listed = async () => (await call('list_subagents', {})).result.agents.find(a => a.id === 'claude').models.map(m => m.id)
+  const start = model => call('start_subagent', { agent: 'claude', title: 'One', task: 'Work', ...(model && { model }) })
+  assert.deepEqual(await listed(), ['opus', 'sonnet', 'haiku'])
+  assert.equal((await start('fable')).ok, false)
+  assert.equal((await start()).result.model, 'opus')
+  api.saveSettings({ models: { 'claude/fable': true } })
+  assert.equal((await listed())[0], 'fable')
+  assert.equal((await start()).result.model, 'opus')
+  assert.equal((await start('fable')).ok, true)
 })
 
 test('an apostrophe in the app folder does not stop Codex, and extra accounts avoid administrator prompts', t => {

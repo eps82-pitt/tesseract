@@ -256,6 +256,7 @@ option:not(:checked)::checkmark {display:none}
 .running .glyph svg {stroke-width:2.6}
 @keyframes spin {to {transform:rotate(1turn)}}
 .failed,.minus,[data-kind=error] summary {color:var(--red)}
+[data-kind=blocked] summary {color:var(--attention)}
 .task[data-depth]:not([data-depth="0"]) {padding-left:calc(min(var(--depth, 0), 4) * var(--indent) + var(--inset))}
 .task.parent::before,.task.child::before,.task.child::after {display:none}
 .branch-guides {position:absolute; inset:0 auto 0 0; pointer-events:none}
@@ -632,6 +633,9 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 #wt-error:empty { display:none }
 
 /* Limit needs-you card buttons */
+#asked { margin-top:10px; max-height:40vh }
+#asked-rule { display:block; margin-top:8px; overflow-wrap:anywhere }
+#asked-rule[hidden] { display:none }
 #limit-actions { display:flex; flex-wrap:wrap; gap:7px; margin-top:12px }
 #limit-actions button {
   padding:6px 12px; font-size:var(--sm); border-radius:8px;
@@ -825,3 +829,17 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 @media (max-width:690px) {
   .settings-row-ctrl input[type=text], .settings-row-ctrl input[type=password] { min-width:0; width:100% }
 }
+
+/* Other folders in the project settings */
+.folder-list { display:grid; gap:6px; justify-items:start }
+.folder-list>div { display:flex; align-items:center; gap:8px; max-width:100% }
+.folder-list span { overflow-wrap:anywhere }
+
+/* Models of each account */
+.model-list { display:grid; gap:8px; justify-items:start }
+.model-list summary { padding:4px 8px 4px 0; color:var(--muted) }
+.model-list summary::before { content:'▸' }
+.model-list details[open]>summary::before { content:'▾' }
+.model-list details .model-list { margin-top:8px }
+#models .manage { border-top:1px solid var(--line); margin-top:6px }
+#models>p { margin:0; padding:10px 12px; color:var(--muted) }

@@ -22,7 +22,7 @@ The app never reads, copies, stores or shows login tokens or credential files. I
 ## Gemini
 Replace the "not set up" stub. CLI `agy` 1.6 (installed by winget as `Google.AntigravityCLI`; also look in `%LOCALAPPDATA%\Microsoft\WinGet\Links` and its package folder, since PATH may be stale).
 Verified with a real signed-in run (samples: `docs/samples/gemini-run.jsonl`, `docs/samples/gemini-usage.json`; copy what tests need into `test/`):
-- Run: `agy --output-format stream-json --mode <plan|accept-edits|auto> --model <id> [--conversation <id>] [--add-dir <attachments>]` with the plain prompt on stdin. Do NOT pass `--print` or `-p`: they demand the prompt as an argument. Never `--dangerously-skip-permissions`.
+- Run: `agy --output-format stream-json --mode <plan|accept-edits|auto> --model <id> [--conversation <id>] [--add-dir <attachments>]` with the plain prompt on stdin. Do NOT pass `--print` or `-p`: they demand the prompt as an argument. `--dangerously-skip-permissions` replaces `--mode` only for Allow everything.
 - Lines: `init` (has `conversation_id`), `step_update` (`step_type` user_input, tool, agent_response; `state` ACTIVE or DONE; join `text_delta` by `step_index`, one Step per `step_index`), `result` (`status` SUCCESS or ERROR, `response`, `error`, `usage`). Input tokens in the samples do not include `cache_read_tokens`; count new input, output and thinking.
 - Follow-ups: the same command with `--conversation <conversation_id>`.
 - Signed in: `agy login --status` exits 0. Sign in: `agy login`.
@@ -40,7 +40,7 @@ An extra agent, id `free`, name "Free models", using OmniRoute (npm `omniroute`,
 ## Agents
 - `enabledAgents`: turned-off agents disappear from the picker, sidebar usage and handoffs. At least one stays on.
 - `defaultChoice {agent, model, effort}` for all projects, and per project. This prefills the picker; the user can always change it.
-- Permissions: claude as now; codex `read-only` or `workspace-write`; copilot edits allowed or read-only; gemini plan, accept-edits, auto. Never offer a mode that skips every check.
+- Permissions: claude as now; codex `read-only` or `workspace-write`; copilot edits allowed or read-only; gemini plan, accept-edits, auto. Each also has "Allow everything" as its last option, which skips every check for that agent in every project: off by default, confirmed first, never imported. See SPEC.md, Project access.
 - Handoffs: `handoffs {enabled, first:'codex'|'copilot'}`. Pass `MISSION_CONTROL_HANDOFF=off|codex|copilot` to Claude jobs. The delegate script lives outside this repo and will read it.
 - `instructions`: up to 4,000 characters for all agents plus per-project text. Added to the start of a new job's prompt under "Standing instructions from the user:"; the job's own title and stored prompt stay as typed. Not repeated on replies.
 

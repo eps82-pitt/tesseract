@@ -6,6 +6,7 @@ const { short, limit } = require('./parse')
 
 const modes = ['plan', 'accept-edits', 'auto']
 const safeValue = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
+const effortOrder = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 const knownEfforts = /(?:^|-)(?:low|medium|high|xhigh|max)$/i
 const string = value => typeof value === 'string' ? value : ''
 const count = value => Number.isFinite(value) && value > 0 ? value : 0
@@ -21,7 +22,7 @@ function modelId(id, effort) {
   return knownEfforts.test(id) ? id : id + '-high'
 }
 
-function args({ mode = 'auto', model, effort, session, attachmentsDir } = {}) {
+function args({ mode = 'auto', model, effort, session, attachmentsDir, folders = [], everything = false } = {}) {
   if (!modes.includes(mode)) throw Error('Invalid Gemini permission mode')
   if (session != null && session !== '' && !validId(session)) throw Error('Invalid session ID')
   if (effort != null && effort !== '' && !model) throw Error('Gemini effort requires a model')
@@ -31,10 +32,10 @@ function args({ mode = 'auto', model, effort, session, attachmentsDir } = {}) {
   }
   return [
     '--output-format', 'stream-json',
-    '--mode', mode,
+    ...(everything ? ['--dangerously-skip-permissions'] : ['--mode', mode]),
     ...(model ? ['--model', modelId(model, effort)] : []),
     ...(session ? ['--conversation', session] : []),
-    ...(attachmentsDir ? ['--add-dir', attachmentsDir] : [])
+    ...[...(attachmentsDir ? [attachmentsDir] : []), ...folders].flatMap(folder => ['--add-dir', folder])
   ]
 }
 
@@ -65,6 +66,9 @@ function parseModels(text) {
     }
     if (!entry.efforts.includes(effort)) entry.efforts.push(effort)
   }
+  // Gemini lists them in no useful order. Unknown levels go last.
+  const rank = effort => (effortOrder.indexOf(effort) + 1) || Infinity
+  for (const entry of byName.values()) entry.efforts.sort((a, b) => rank(a) === rank(b) ? 0 : rank(a) - rank(b))
   return [...byName.values()]
 }
 
