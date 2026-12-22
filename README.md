@@ -19,7 +19,9 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 
 | Review changes | Check your limits |
 | --- | --- |
-| ![Changes view with file differences and a commit box](docs/images/changes.png) | ![Usage card in the light theme](docs/images/usage.png) |
+| ![Changes view with file differences and a commit box](docs/images/changes.png) | ![Usage card with the 5-hour and weekly limits](docs/images/usage.png) |
+| **Decide what agents may do** | **Choose your models** |
+| ![A task asking for permission, with Allow once, Always allow and Deny](docs/images/approval.png) | ![Agents and models with a checkbox for each](docs/images/models.png) |
 
 ## Set it up
 

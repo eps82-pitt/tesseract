@@ -13,9 +13,9 @@
       id:name.split(' ')[0].toLowerCase(), name, note:'', efforts:[...levels,'max']
     })),
     Codex: [
-      {id:'gpt-5.4',name:'5.4',note:'Coding and complex reasoning',efforts:levels},
-      {id:'gpt-5.3-codex',name:'5.3 Codex',note:'Long coding tasks',efforts:levels},
-      {id:'gpt-5.4-mini',name:'5.4 Mini',note:'Quick edits and smaller tasks',efforts:levels.slice(0,3)}
+      {id:'gpt-6.2-sol',name:'6.2 Sol',note:'Coding and complex reasoning',efforts:levels},
+      {id:'gpt-6.1-terra',name:'6.1 Terra',note:'Long coding tasks',efforts:levels},
+      {id:'gpt-6-luna',name:'6 Luna',note:'Quick edits and smaller tasks',efforts:levels.slice(0,3)}
     ],
     Gemini: [
       {id:'gemini-4-helium',name:'Gemini Helium',note:'',efforts:['low','medium','high']},
@@ -28,8 +28,8 @@
   const agents = Object.entries(models).map(([name,models]) => {
     const id = agentIds[name] || name.toLowerCase();
     return {
-      id, name, signedOut:false, connected:id !== 'gemini', options:models.map(m => ({id:m.id,name:m.name,on:true,older:false,paid:false})), models: id === 'gemini' ? [] : models, available: id !== 'gemini', enabled: true,
-      note: id === 'gemini' ? 'Not set up yet' : id === 'free' ? 'Free limits vary by service' : ''
+      id, name, signedOut:false, connected:true, options:models.map(m => ({id:m.id,name:m.name,on:true,older:false,paid:false})), models, available: true, enabled: true,
+      note: id === 'free' ? 'Free limits vary by service' : ''
     };
   });
   const defaultShortcuts = {
@@ -65,7 +65,7 @@
     settings.projects[well] = { runCommand:'npm test' };
   }
   const today = { claude: { tokens: 128420, jobs: 4 }, codex: { tokens: 42810, jobs: 3 },
-    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 2 }, free: { tokens: 126992, jobs: 1, week: { tokens: 251384, jobs: 2 } } };
+    gemini: { tokens: 31560, jobs: 2 }, copilot: { jobs: 2 }, free: { tokens: 126992, jobs: 1, week: { tokens: 251384, jobs: 2 } } };
   if (empty) for (const count of [...Object.values(today), today.free.week]) count.jobs = count.tokens = 0;
 
   const listeners = new Set();
@@ -90,7 +90,7 @@
     copilot:{readAt:ago(8),note:'1 of 200 credits used',profile:'default',windows:[
       {id:'monthly',name:'Monthly credits',usedPercent:0.5,resetsAt:ago(-14400),forecast:null}
     ]},
-    gemini:{readAt:null,note:'Not set up yet',profile:'default',windows:[]},
+    gemini:limitsFor('gemini',12,8,{lasts:true}),
     free:{readAt:null,note:'Free limits vary by service',profile:'default',windows:[]}
   };
   let serial = 0;
@@ -98,7 +98,7 @@
     return { id: String(++serial), at: ago(min), kind, text, detail, ok: kind !== 'error' };
   }
   function job(id, project, agent, title, start, end, result, extra = {}) {
-    const model = {claude:'sonnet',codex:'gpt-5.4',copilot:'auto'}[agent];
+    const model = {claude:'sonnet',codex:'gpt-6.2-sol',copilot:'auto'}[agent];
     return { id, project, agent, model, effort:'', title, prompt: title, result, parentId: null, source: 'app',
       started: ago(start), ended: end == null ? null : ago(end), lastActivity: ago(end ?? 0),
       status: end == null ? 'running' : 'done', need: null, now: '', filesChanged: [],
@@ -244,7 +244,7 @@
       profiles:[{id:'default',name:'Default'},{id:'work-1',name:'Work'}]},
     codex:{name:'Codex',state:'connected',account:'alex@example.com',plan:'',active:'default',
       profiles:[{id:'default',name:'Default'}]},
-    gemini:{name:'Gemini',state:'signed-out',account:'',plan:'',active:'default',
+    gemini:{name:'Gemini',state:'connected',account:'alex@example.com',plan:'',active:'default',
       profiles:[{id:'default',name:'Default'}]},
     copilot:{name:'Copilot',state:'connected',account:'',plan:'',active:'default',
       profiles:[{id:'default',name:'Default'},{id:'side-1',name:'Personal'}]},
