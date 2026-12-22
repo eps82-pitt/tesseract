@@ -102,7 +102,7 @@ function createGit(execFile, env) {
       { cwd, env: gitEnv(env, cwd), windowsHide: true, encoding: 'buffer', timeout,
         maxBuffer: patch ? maxDiff + 4 : 16 * 1024 * 1024 }, (err, stdout, stderr) => {
         if (err && !(patch && (err.code === 1 || err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'))) {
-          reject(Error(err.killed ? 'Git timed out.' : stderr?.toString() || stdout?.toString() || 'Git could not complete the request.'))
+          reject(Error(err.killed ? 'Git timed out.' : err.code === 'ENOENT' && fs.existsSync(cwd) ? 'Git is not installed. Install it from git-scm.com, then restart Tesseract.' : stderr?.toString() || stdout?.toString() || 'Git could not complete the request.'))
         } else resolve(stdout.toString('utf8'))
       })
     child?.stdin?.on('error', () => {}).end(input)
@@ -173,6 +173,9 @@ function createGit(execFile, env) {
       const name = safeFile(project, file)
       const entry = entries.get(name)
       if (!entry || (entry.from && !safeFile(project, entry.from))) throw Error('Choose a changed file inside the project.')
+      if (entry.from && entries.has(entry.from) && !files.includes(entry.from)) {
+        throw Error(name + ' was renamed and a new file has its old name, ' + entry.from + '. Choose both.')
+      }
       if (entry.from) selected.add(entry.from)
       selected.add(name)
     }

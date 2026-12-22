@@ -156,7 +156,7 @@ function createWorktrees({ execFile, env = process.env, worktreesRoot, now = () 
       }
       if (!fs.existsSync(project)) return { ok: false, error: 'Project folder does not exist.' }
       const info = await repoInfo(project)
-      if (!info) return { ok: false, error: 'This folder is not a Git repository.' }
+      if (!info) return { ok: false, error: fs.existsSync(path.join(project, '.git')) ? 'Git could not open this repository. Check that Git is installed.' : 'This folder is not a Git repository.' }
       if (!info.hasCommits) {
         return { ok: false, error: 'This repository has no commits yet. Make a first commit before creating a branch copy.' }
       }

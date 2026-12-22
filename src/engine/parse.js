@@ -125,6 +125,7 @@ function describe(name, input) {
       if (read) return ['read', 'Read ' + path.win32.basename(read[1]), cmd]
       return ['run', string(input.description) || 'Ran a command', cmd]
     }
+    case 'ToolSearch': return ['search', 'Looked up its tools', JSON.stringify(input)]
     default: return ['run', 'Used ' + name.replace(/_/g, ' '), JSON.stringify(input)]
   }
 }
@@ -224,7 +225,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     const item = row.item
     if (!item || !['item.started', 'item.completed'].includes(row.type)) return
     const done = row.type === 'item.completed'
-    const ok = item.status !== 'failed' && (item.exit_code == null || item.exit_code === 0)
+    const ok = !['failed', 'declined'].includes(item.status) && (item.exit_code == null || item.exit_code === 0)
     switch (item.type) {
       case 'agent_message': if (done) say(item.text); break
       // Codex reports warnings as error items; only turn.failed or a top-level error ends the job.
@@ -232,9 +233,12 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       case 'file_change':
         if (done && Array.isArray(item.changes)) for (const change of item.changes) {
           if (!string(change?.path)) continue
+          const known = job.filesChanged.includes(change.path)
           const edit = tool(null, change.kind === 'add' ? 'Write' : 'Edit', change)
           if (change.kind === 'delete') edit.text = job.now = 'Deleted ' + path.win32.basename(change.path)
           edit.ok = ok
+          if (!ok && !known) job.filesChanged = job.filesChanged.filter(file => file !== change.path)
+          if (item.status === 'declined') Object.assign(edit, { blocked: true, text: short('Blocked: ' + edit.text) })
         }
         break
       case 'command_execution': case 'mcp_tool_call': case 'web_search': case 'collab_tool_call': {
@@ -242,7 +246,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
         const call = calls.get(item.id) || tool(item.id, name, item)
         if (done) {
           calls.delete(item.id)
-          output(call, string(item.aggregated_output) || JSON.stringify(item.result || item.error), ok && item.status !== 'declined')
+          output(call, string(item.aggregated_output) || JSON.stringify(item.result || item.error), ok)
           if (item.status === 'declined') {
             call.blocked = true
             call.text = short('Blocked: ' + call.text)
@@ -289,7 +293,8 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       if (!row || typeof row !== 'object') return
       job.lastActivity = now()
       const add = ['codex', 'free'].includes(job.agent) ? codex : talk
-      for (const next of events.host.row(row)) add(next)
+      // Text put together from pieces can hold a secret that no single piece showed.
+      for (const next of events.host.row(row)) add(events.sanitize ? JSON.parse(JSON.stringify(next, events.sanitize)) : next)
       return changed()
     }
     if (!row || (!gemini && typeof row.type !== 'string')) return

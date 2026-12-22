@@ -270,7 +270,7 @@ composer.onsubmit = async event => {
   if (!picked) return modelButton.focus();
   busy = true;
   if (!await switchView('tasks')) { busy = false; return; }
-  const files = attachments.composer.ids();
+  const files = attachments.composer.ids(), shown = filter;
   const subagents = picked.agent.id !== 'free' && subagentsEnabled(project);
   showPicks();
   const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files,subagents};
@@ -297,7 +297,8 @@ composer.onsubmit = async event => {
     promptBox.style.height = '';
     composer.classList.remove('expanded');
   }
-  if (filter && filter !== project) filter = project;
+  // Starting can take a while. Stay where the user went meanwhile.
+  if (filter && filter === shown) filter = project;
   if (!jobs.has(result.id)) await refresh();
   render();
   openTask(result.id);

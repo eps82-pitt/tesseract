@@ -73,6 +73,10 @@ test('commit selects literal paths, includes both rename paths and preserves unr
   for (const files of [[], ['.'], ['../outside'], ['other', '.git/config'], ['missing'], ['other:stream']]) {
     assert.equal((await commit(files)).ok, false)
   }
+  // A new file under the old name must not slip in unseen.
+  write('old name', 'private\n')
+  assert.match((await commit(['new name'])).error, /Choose both/)
+  fs.unlinkSync(path.join(project, 'old name'))
   assert.deepEqual(await commit(['new name', '-file & test', 'gone']), { ok: true })
   assert.equal(git('log', '-1', '--format=%B'), message)
   assert.equal(git('ls-tree', '-r', '--name-only', 'HEAD'), '-file & test\nnew name\nother')

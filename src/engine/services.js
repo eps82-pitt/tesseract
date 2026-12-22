@@ -16,8 +16,9 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
   const run = toolRunner({ data, spawn, execFile, windows })
   const omni = createOmniRoute({ data, home, env, windows, spawn, safeStorage, fetch, isLocalOnly })
   const accounts = createAccounts({ data, env, files, execFile: run,
-    copilotConnected: id => credits(id) || [...jobs.values()].some(j => j.agent === 'copilot'
-      && (j.profile || 'default') === id && j.status === 'done') })
+    // Copilot saying it is signed out counts more than what worked before.
+    copilotConnected: id => knownStates.get('copilot/' + id) !== 'signed-out' && (credits(id) || [...jobs.values()].some(j => j.agent === 'copilot'
+      && (j.profile || 'default') === id && j.status === 'done')) })
   const profile = agent => accounts.list().find(a => a.agent === agent)?.active || 'default'
   const removing = new Set()
   const knownStates = new Map()

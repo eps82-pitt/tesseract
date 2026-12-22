@@ -68,7 +68,11 @@ function removeEmptyChat(id, env) {
   if (!validId(id)) return
   const folder = path.join(env.COPILOT_HOME || path.join(env.USERPROFILE || os.homedir(), '.copilot'), 'session-state', id)
   try {
-    if (fs.lstatSync(folder).isDirectory() && !fs.existsSync(path.join(folder, 'events.jsonl'))) fs.rmSync(folder, { recursive: true, maxRetries: 3 })
+    // Anything beyond what Copilot makes for a new chat, or a folder in use, stays.
+    const items = fs.lstatSync(folder).isDirectory() ? fs.readdirSync(folder, { withFileTypes: true }) : [{}]
+    const empty = item => item.isDirectory?.() ? ['checkpoints', 'files', 'research'].includes(item.name) && !fs.readdirSync(path.join(folder, item.name)).length
+      : /^(workspace\.yaml|\.workspace-fork\.lock|inuse\.\d+\.(lock|hold))$/.test(item.name)
+    if (items.every(empty)) fs.rmSync(folder, { recursive: true, maxRetries: 3 })
   } catch { /* An empty chat stays in Copilot's list. */ }
 }
 

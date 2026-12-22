@@ -121,11 +121,13 @@ function idle(j) {
   const ms = Date.now() - date(j.lastActivity || j.started);
   return j.status === 'running' && !j.need && ms >= 300000 ? 'No activity for ' + duration(ms) : '';
 }
+// One line without Markdown. A shortened line can end inside a link.
+const plain = text => text.replace(/\[([^\]]+)\]\([^)]*\)?/g,'$1').replace(/\*\*|\x60/g,'');
 function preview(j) {
   if (j.status === 'queued') return j.now || 'Waiting for a free slot';
   if (j.need) return j.need.text;
   if (j.status === 'running') return idle(j) || j.now || 'Starting…';
-  return (j.result || j.now || j.steps.at(-1)?.text || 'No result').trim().split('\n')[0].replace(/\*\*|\x60/g, '');
+  return plain((j.result || j.now || j.steps.at(-1)?.text || 'No result').trim().split('\n')[0]);
 }
 function stateLabel(el, j) {
   const name = j.need?.kind || j.status;
@@ -144,7 +146,7 @@ const agentName = id => data.agents.find(a => a.id === id)?.name || id;
 function modelName(job) {
   const agent = data.agents.find(a => a.id === job.agent);
   const name = agent?.models.find(m => m.id === job.model)?.name || job.model;
-  return [agentName(job.agent),name].filter(Boolean).join(' ');
+  return name?.startsWith(agentName(job.agent)) ? name : [agentName(job.agent),name].filter(Boolean).join(' ');
 }
 const narrow = matchMedia('(max-width: 1049px)');
 function alertUser(message) {
@@ -571,7 +573,6 @@ jobSearch.oninput = () => {
     if (seq !== searchSeq) return;
     if (!res?.ok) return;
     searchMatches = new Set(res.ids || []);
-    write(jobSearchStatus, searchMatches.size ? searchMatches.size + (searchMatches.size === 1 ? ' match' : ' matches') : 'No matches');
     earlierLimit = pageSize;
     feed();
   }, 200);
@@ -679,7 +680,8 @@ function feed() {
     const waits = members.some(needsYou);
     if (!waits && filter && !members.some(j => j.project === filter)) continue;
     const latest = Math.max(...members.map(j => date(timestamp(j))));
-    const index = waits ? 0 : (has('running') || has('queued')) ? 1 : latest >= left ? 2 : 3;
+    // A search lists every finished match in one place, next to the search box.
+    const index = waits ? 0 : (has('running') || has('queued')) ? 1 : latest >= left && !searchMatches ? 2 : 3;
     if (index === 3 && searchMatches && !members.some(j => searchMatches.has(j.id))) continue;
     buckets[index].push({family:order, latest});
   }
@@ -697,6 +699,10 @@ function feed() {
       name === 'running' ? tasks.filter(j => ['running','queued'].includes(j.status)).length : tasks.length;
     write(section.querySelector('h2 span'),String(count));
     if (name === 'earlier') $('#more').hidden = count <= earlierLimit;
+    if (name === 'earlier' && searchMatches) {
+      const found = tasks.filter(j => searchMatches.has(j.id)).length;
+      write(jobSearchStatus,found ? found + (found === 1 ? ' match' : ' matches') : 'No matches');
+    }
     const host = name === 'earlier' ? $('#earlier-list') : section;
     let next = name === 'earlier' ? host.firstElementChild : section.querySelector('h2').nextElementSibling;
     let remaining = name === 'earlier' ? earlierLimit : tasks.length;
@@ -800,7 +806,8 @@ function onUpdate(event) {
   const old = jobs.get(j.id);
   jobs.set(j.id,j);
   if (j.project === (filter || currentProject)) gitView.schedule();
-  if (old && old.status === j.status && old.parentId === j.parentId && old.project === j.project) {
+  if (old && old.status === j.status && old.parentId === j.parentId && old.project === j.project &&
+      needsYou(old) === needsYou(j)) {
     const row = rows.get(j.id);
     if (row) updateRow(row,j);
   } else {

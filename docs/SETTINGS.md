@@ -69,7 +69,7 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 
 ## History and updates
 - Keep tasks: 100, 300 (default) or 1,000, and "Clear finished tasks" (asks; app records only, never project files or the agents' own histories). A search box over past tasks (title, prompt, result) above Earlier.
-- Export and import settings as JSON, without keys, accounts or project paths unless ticked.
+- Export and import settings as JSON, without keys, accounts or project paths unless ticked. An import never lowers how many finished tasks are kept. A damaged `settings.json` is kept as `settings.json.damaged`.
 - About: app version and each agent tool's version with "Check for updates": show the installed and newest version of each tool and offer its own update command in the terminal (winget's for a tool winget installed). The app itself has no update server yet, so say "Updates are installed by hand for now".
 
 ## Bridge additions

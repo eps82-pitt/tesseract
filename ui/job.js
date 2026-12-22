@@ -10,10 +10,16 @@ function external(url,label) {
   return link;
 }
 function inline(el,text) {
-  const tokens = /(\x60[^\x60\n]+\x60|\*\*.+?\*\*|\[[^\]\n]+\]\(https:\/\/[^\s)]+\)|https:\/\/[^\s<>]+[^\s<>.,;:!?)])/gi;
+  const tokens = /(\x60[^\x60\n]+\x60|\*\*.+?\*\*|\[[^\]\n]+\]\(https:\/\/[^\s)]+\)|\[[^\]\n]+\]\([^)\n]+\)|https:\/\/[^\s<>]+[^\s<>.,;:!?)])/gi;
   for (const part of text.split(tokens)) {
     const link = /^\[(.+)\]\((https:\/\/.+)\)$/i.exec(part);
+    const file = !link && /^\[(.+)\]\((.+)\)$/.exec(part);
     if (link) el.append(external(link[2],link[1]));
+    else if (file) {
+      // Agents link to files by their full path, which a page cannot open.
+      el.append(create('code','',file[1].replaceAll('\x60','')));
+      el.lastChild.title = file[2];
+    }
     else if (/^https:\/\//i.test(part)) el.append(external(part,part));
     else if (part.startsWith('\x60') && part.endsWith('\x60') && part.length > 2) el.append(create('code','',part.slice(1,-1)));
     else if (part.startsWith('**') && part.endsWith('**') && part.length > 4) el.append(create('strong','',part.slice(2,-2)));
@@ -90,7 +96,7 @@ function showSteps(steps) {
     return el;
   },(el,{kind,items}) => {
     const s = items[0], count = items.length;
-    const title = count === 1 ? s.text : kind === 'search' ? count + ' searches' :
+    const title = count === 1 ? (kind === 'say' ? plain(s.text) : s.text) : kind === 'search' ? count + ' searches' :
       verbs[kind] + ' ' + count + (kind === 'run' ? ' commands' : ' files');
     const head = el.firstChild;
     write(head.querySelector('time'),clock.format(new Date(s.at)));
@@ -130,11 +136,13 @@ async function showDiff(el,project,path) {
   const area = el.lastChild;
   if (!el.open || area.dataset.loaded) return;
   area.dataset.loaded = 'yes';
-  area.textContent = 'Loading…';
+  if (!area.firstChild) area.textContent = 'Loading…';
   try {
     const {text,error} = await bridge.diff(project,path);
     if (!el.isConnected) return;
     if (error) throw new Error(error);
+    if (area.source === text && area.querySelector('pre')) return;
+    area.source = text;
     if (!text) { area.textContent = 'No text changes to show.'; return; }
     const pre = create('pre','diff');
     for (const line of text.split(/\r?\n/)) {
@@ -170,17 +178,19 @@ async function updateWorktree(j) {
   }
   bar.hidden = false;
   write($('#wt-branch'), j.worktree.branch || 'task branch');
-  write($('#wt-error'), '');
+  // The list refreshes right after a failed merge, which must not hide the reason.
+  if (bar.dataset.job !== j.id) write($('#wt-error'), '');
+  bar.dataset.job = j.id;
   write($('#wt-status'), 'Checking…');
   $('#wt-commit-merge').hidden = true;
   $('#wt-merge').hidden = false;
   const active = ['running','queued'].includes(j.status);
   $('#wt-merge').disabled = $('#wt-remove').disabled = active;
   const req = ++wtRequest;
-  const res = await attempt(() => bridge.worktree({id:j.id, action:'status'}), false, $('#wt-error'));
+  const res = await bridge.worktree({id:j.id, action:'status'}).catch(() => null);
   if (req !== wtRequest || selected !== j.id) return;
   if (!res?.ok) {
-    write($('#wt-status'), '');
+    write($('#wt-status'), res?.error || 'Could not check the copy.');
     return;
   }
   if (res.missing) {
@@ -271,7 +281,8 @@ function renderDiffs(parent,project,list,checkbox) {
     write(head.querySelector('.plus'),f.additions == null ? '' : '+' + f.additions);
     write(head.querySelector('.minus'),f.deletions == null ? '' : '−' + f.deletions);
     const revision = [f.status,f.additions,f.deletions].join('/');
-    if (el.revision !== revision) {
+    // The same counts can hide a different edit, so a diff is read again each time.
+    if (el.revision !== revision || el.lastChild.dataset.loaded) {
       el.revision = revision;
       delete el.lastChild.dataset.loaded;
       if (el.open) showDiff(el,project,f.path);
@@ -327,8 +338,10 @@ function showApproval(j,need) {
   $('#asked-rule').hidden = !need.rule;
   actions.hidden = false;
   // Updates arrive several times a second. New buttons each time would lose a click.
-  if (actions.dataset.request === need.id) return;
-  actions.dataset.request = need.id;
+  // Agents number their requests from the start again in each task.
+  const key = j.id + '/' + need.id;
+  if (actions.dataset.request === key) return;
+  actions.dataset.request = key;
   actions.replaceChildren(...[['Allow once','once'],...(need.rule ? [['Always allow','always']] : []),['Deny','deny']].map(([label,choice]) => {
     const button = create('button',choice === 'once' ? 'primary' : '',label);
     button.type = 'button';
@@ -346,6 +359,7 @@ function review(j, loading = false) {
   write($('#where'),projectName(j.project));
   // Summaries hold only the start of the message, so keep the full one while reloading.
   if (!loading || !$('#title').textContent.startsWith(heading(j))) write($('#title'),heading(j));
+  $('#title').classList.toggle('long',$('#title').textContent.length > 140);
   stateLabel($('#status'),j);
   write($('#elapsed'),idle(j) || age(j));
   updateFamilyLinks(j);
@@ -419,6 +433,7 @@ function review(j, loading = false) {
   $('#activity').hidden = loading;
   $('#outcome').hidden = loading || (!!need && (!j.result || j.result === need.text));
   if (loading) return;
+  write($('#outcome h2'),j.status === 'running' || queued ? 'Now' : 'Result');
   markdown($('#result'),queued ? preview(j) : j.result || preview(j));
   showSteps(j.steps);
 }
@@ -525,6 +540,9 @@ $('#retry').onclick = async () => {
   if ((promptBox.value || attachments.composer.active()) &&
       !await decide('Replace your draft?', 'The original task will replace the text and attachments in the composer.', 'Replace')) return;
   if (!await chooseProject(job.project,'tasks')) return;
+  // The same agent tries again, not whichever was picked last.
+  const agent = visibleAgents(job.project).find(a => a.id === job.agent && a.available);
+  if (agent?.models.some(m => m.id === job.model)) remember(job.agent,job.model,job.effort || '');
   attachments.composer.sent(attachments.composer.ids());
   promptBox.value = job.prompt;
   promptBox.focus();

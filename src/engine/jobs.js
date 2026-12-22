@@ -135,7 +135,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     catch { return false }
   }
   const chooseProject = () => fail('Choose a known project.')
-  let ready = false, open = null, wake, closed = false
+  let ready = false, open = null, wake, closed = false, stopping = false
   const continuation = 'Continue the previous task from where you stopped.'
   for (const job of jobs.values()) {
     if (job.source === 'app' && job.status === 'queued' && job.notBefore) {
@@ -235,7 +235,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   }
 
   function drain() {
-    if (closed) return
+    if (closed || stopping) return
     for (const [id, { reply, files }] of queued) {
       if (slotCount() >= values.maxRunning) break
       const at = jobs.get(id)?.notBefore
@@ -323,8 +323,9 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       profileEnv(job.agent, job.profile)
       if (reply && !sessions.has(job.id)) return fail('There is no session to resume.')
       const legacy = reply && job.model === undefined && job.effort === undefined
-      if (!legacy && !models.valid(job)) return fail('Invalid model or effort')
+      if (!legacy && !models.valid(job, !!reply)) return fail('Invalid model or effort')
       const files = attachments.resolve(ids)
+      if (job.subagent && reply && broker.full(job.parentId)) return fail('Three subagents of this task are already running. Wait for one to finish.')
       if (!job.subagent && slotCount() >= values.maxRunning) return enqueue(job, reply, files.map(file => file.id))
       if (job.agent === 'free') return runFree(job, reply, ids)
       return startChild(job, reply, files, legacy)
@@ -425,6 +426,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       return next
     } : undefined
     function show(need) {
+      if (need && sanitize) need = JSON.parse(JSON.stringify(need, sanitize))
       const asked = need && job.need?.id !== need.id
       job.need = need
       job.lastActivity = now()
@@ -437,7 +439,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     }) : createTalk({
       agent: job.agent, name: names[job.agent], stdin: child.stdin, cwd, session: sessions.get(job.id), server, readOnly, show,
       settings: talkSettings(job.agent, options, legacy ? null : job), everything: !!options.everything,
-      rules: savedCommands(job.project).filter(rule => rule.agent === job.agent).map(rule => rule.command),
+      rules: () => savedCommands(job.project).filter(rule => rule.agent === job.agent).map(rule => rule.command),
       saveRule: command => saveCommand(job.project, job.agent, command),
       stop: () => killTree(spawn, child, env, windows)
     })
@@ -671,6 +673,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       if (!input || typeof input !== 'object' || Array.isArray(input)) return fail('Choose a settings JSON file.')
       // Which models exist depends on the accounts on this computer.
       delete input.models
+      // Keeping fewer tasks deletes the others at once, which an import must not do.
+      if (input.historySize < values.historySize) delete input.historySize
       // A file from someone else must not widen what agents may do.
       for (const key of Object.values(modeKeys)) if (input[key] === 'everything') delete input[key]
       for (const entry of Object.values(input.projects || {})) {
@@ -717,7 +721,12 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     reply(input) {
       const job = jobs.get(input?.id)
       const proc = active.get(input?.id)
-      if (proc?.host && !proc.stopping) return message(input.text) ? sayTo(proc, input.text, input.files) : fail('Enter a reply')
+      if (proc?.host && !proc.stopping) {
+        if (!message(input.text)) return fail('Enter a reply')
+        if (proc.job.need) return fail('Answer the permission request first.')
+        // The user may have changed what is allowed since the task started.
+        return permission(proc.job) || sayTo(proc, input.text, input.files)
+      }
       if (!job?.canReply || job.source !== 'app' || !sessions.has(job.id) || active.has(job.id)
         || !known(job.project)) return fail('This job cannot accept replies')
       if (!message(input.text)) return fail('Enter a reply')
@@ -857,8 +866,13 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     },
     running: () => active.size + desktop.working(),
     async stopAll() {
+      // A freed slot must not start the next task.
+      stopping = true
       for (const id of queued.keys()) if (!jobs.get(id).notBefore) endWaiting(id)
-      return (await Promise.all([...active.keys()].map(stop))).every(r => r.ok)
+      const ok = (await Promise.all([...active.keys()].map(stop))).every(r => r.ok)
+      stopping = false
+      if (!ok) drain()
+      return ok
     },
     updateFile: () => updater?.installer(),
     close() {

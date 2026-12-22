@@ -69,7 +69,7 @@ const claudeTestTools = ['node --test', 'npm test', 'npm run test', 'pnpm test',
 
 function command(agent, mode, session, choice, models, files = [], subagent = null) {
   if (session != null && !validId(session)) throw Error('Invalid session ID')
-  if (choice && (choice.agent !== agent || !models.valid(choice))) throw Error('Invalid model or effort')
+  if (choice && (choice.agent !== agent || !models.valid(choice, !!session))) throw Error('Invalid model or effort')
   if (subagent?.enabled && agent === 'free') throw Error('Free models cannot use subagents')
   // Except for Claude, the session, model and message follow over stdin, see talk.js.
   const options = typeof mode === 'object' && mode ? mode : { claudeMode: mode }

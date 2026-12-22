@@ -102,7 +102,9 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
         catch { return reply({ ok: false, error: 'Malformed subagent request.' }) }
         const parentId = verifySubagentToken(req?.token)
         if (!parentId) return reply({ ok: false, error: 'Unauthorized or expired subagent token.' })
-        Promise.resolve(handleSubagentCall(parentId, req.call, req.args))
+        // The token must not travel on inside a title or task.
+        const args = req.args && JSON.parse(JSON.stringify(req.args).replaceAll(req.token, '[redacted]'))
+        Promise.resolve(handleSubagentCall(parentId, req.call, args))
           .then(reply)
           .catch(() => reply({ ok: false, error: 'Could not complete the subagent request.' }))
       })
@@ -154,6 +156,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
       now: full.now || ''
     }
   }
+  const full = parentId => [...active.values()].filter(proc => proc.parentId === parentId && proc.subagent).length >= MAX_SUBAGENTS_ACTIVE
   function handleSubagentCall(parentId, call, args) {
     const parent = jobs.get(parentId)
     if (!parent || !active.has(parentId)) return fail('Parent task is no longer running.')
@@ -212,9 +215,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
       if (maxed) {
         return fail(names[agentId] + ' has reached 100% of its ' + maxed.name + '. Choose another agent.')
       }
-      let runningChildren = 0
-      for (const proc of active.values()) if (proc.parentId === parentId && proc.subagent) runningChildren++
-      if (runningChildren >= MAX_SUBAGENTS_ACTIVE) {
+      if (full(parentId)) {
         return fail('At most 3 subagents can run at once for this task. Wait for one to finish first.')
       }
       const total = subagentTotals.get(parentId) || 0

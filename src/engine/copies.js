@@ -59,10 +59,11 @@ function createCopies({ data, execFile, env, store, config, git, refresh }) {
     if (!valid(job)) return fail('Choose a task with a branch copy.')
     const { folder, project } = job
     const args = { project, worktree: folder, branch: job.worktree.branch, baseBranch: job.worktree.baseBranch }
+    // Only reads, so it never holds up a task that is about to start.
+    if (action === 'status') return manager.status(args).catch(() => fail('Could not check the branch copy.'))
     if (busy.has(project)) return fail('Wait for the current branch operation to finish.')
     busy.add(project)
     try {
-      if (action === 'status') return await manager.status(args)
       const linked = [...store.jobs.values()].filter(j => j.folder === folder && valid(j))
       if (linked.some(j => ['queued', 'running'].includes(j.status))) return fail('Finish or stop the task first.')
       if (action === 'merge' || action === 'commitAndMerge') {
@@ -85,6 +86,8 @@ function createCopies({ data, execFile, env, store, config, git, refresh }) {
           delete full.worktree
           delete full.folder
           full.canReply = false
+          // Waiting for the limit would go on in the main folder.
+          if (full.need?.kind === 'limit') Object.assign(full, { need: null, status: 'stopped' })
           store.save(full)
           store.remember(full)
         }

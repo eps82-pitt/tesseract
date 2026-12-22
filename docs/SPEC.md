@@ -37,7 +37,7 @@ Job:
   result (final answer, markdown text), steps:[Step], filesChanged:[path], usage:{input,output,costUsd|null}, canReply:boolean }
 ```
 Step: `{ id, at, kind:'read'|'edit'|'run'|'search'|'handoff'|'say'|'error', text, detail, ok:boolean|null }`. `text` is plain English: "Edited feed.js", "Ran the tests", "Searched for login". `detail` holds the command, diff or output, capped at 20 KB.
-A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as blocked steps (`blocked:true`), apart from ones that ran and failed, and the task finishes normally. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
+A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as blocked steps (`blocked:true`), apart from ones that ran and failed, and the task finishes normally. An answer that was cut off or interrupted counts as failed. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
 
 ## Permission requests
 For Claude, `approvals.js`:
@@ -52,7 +52,8 @@ For the others, `talk.js`, with the same card and choices:
 - Codex asks when a command needs to leave its sandbox (`approvalPolicy: on-request`), Gemini and Copilot when their own rules do not already allow it. Read-only tasks are refused without asking, Allow everything never asks.
 - These agents cannot remember a choice for one project, so Tesseract does: "Always" saves that exact command for that agent in `projects[path].allowedCommands`, never taken from an imported file. It is not offered for another folder, a website or typed input.
 - Gemini and Copilot end their turn after a refusal, so Tesseract tells them to go on without it.
-- Settings > Projects lists everything always allowed in a project, Claude's own rules included, each with a remove button (`rules(project)`, `removeRule({project, agent, rule})`).
+- Settings > Projects lists everything always allowed in a project, Claude's own rules included, each with a remove button (`rules(project)`, `removeRule({project, agent, rule})`). Removing one also counts for tasks already running.
+- While a request is open, no message can be sent to that task. A live message checks the same permissions as a new task.
 
 ## Project access
 Two settings per project, both off at first and never taken from an imported file. They apply to every agent and to subagents; read-only tasks and subagents stay read-only.

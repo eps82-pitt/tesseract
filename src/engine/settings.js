@@ -186,6 +186,11 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
     }
   }
   merge(saved?.settings, true)
+  if (!saved && fs.existsSync(file)) {
+    // Damaged, for example by a power cut. Keep it, and all finished tasks, before starting over.
+    fs.copyFileSync(file, file + '.damaged')
+    values.historySize = Math.max(...choices.historySize)
+  }
   if (!Array.isArray(saved?.projects)) persist()
   return {
     projects, values, persist,
@@ -195,8 +200,10 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
     },
     save(partial) {
       const before = structuredClone(values)
-      merge(partial)
-      try { persist() } catch (err) {
+      try {
+        merge(partial)
+        persist()
+      } catch (err) {
         // Agents must not run with rights that the user was told were not saved.
         Object.assign(values, before)
         throw err

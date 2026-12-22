@@ -127,7 +127,7 @@ const terminalPanel = (() => {
     const session = {project,screen,tab,button,term,fit};
     function title(value) {
       // Windows names a new shell after its program's path, which says nothing useful.
-      write(label,!value || /^[a-z]:\\.*\.exe$/i.test(value) || value === 'PowerShell' ? projectName(project) : value);
+      write(label,!value || /^[a-z]:\\.*\.exe$/i.test(value) || value === 'PowerShell' ? session.name || projectName(project) : value);
       button.title = label.textContent + ' · ' + project;
       close.setAttribute('aria-label','Close terminal · ' + label.textContent);
     }
@@ -250,6 +250,7 @@ const terminalPanel = (() => {
       const item = Array.isArray(list) ? list.find(s => s.id === id) : null;
       const project = item?.project || filter || currentProject || data.settings.projectsFolder;
       const session = make(project);
+      session.name = title;
       connect(session, item || {id, title:title || 'Command', buffer:''});
       select(session, true);
       if (!opening) early = null;

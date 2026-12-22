@@ -189,3 +189,66 @@ test('Copilot out of credits waits at its limit', t => {
   child.emit('close', 0)
   assert.equal(job().need.kind, 'limit')
 })
+
+test('a rule removed in Settings asks again, also in a task that is already running', t => {
+  const { api, project, start } = setup(t)
+  const { id, child } = start('codex')
+  api.answerPermission({ id, request: request('codex', child, 'npm run build'), choice: 'always' })
+  assert.ok(child.answers.has(request('codex', child, 'npm run build')))
+  api.removeRule({ project, agent: 'codex', rule: 'npm run build' })
+  assert.equal(child.answers.has(request('codex', child, 'npm run build')), false)
+})
+
+test('a saved command does not count for another folder', t => {
+  const { api, project, start } = setup(t)
+  api.projectSettings({ project, values: { allowedCommands: [{ agent: 'copilot', command: 'npm test' }] } })
+  const { child, job } = start('copilot')
+  assert.ok(child.answers.has(request('copilot', child, 'npm test')))
+  assert.equal(child.answers.has(request('copilot', child, 'npm test', { rawInput: { command: 'npm test', cwd: 'D:\\other' } })), false)
+  assert.equal(job().need.rule, '')
+})
+
+test('no message goes in while a request is open, or to free models that are no longer allowed', async t => {
+  const { api, start } = setup(t)
+  const { id, child } = start('codex')
+  request('codex', child, 'npm run build')
+  assert.match((await api.reply({ id, text: 'hi' })).error, /permission request/)
+  assert.deepEqual(child.prompts.length, 1)
+})
+
+test('a cut-off or interrupted answer is not a finished task', t => {
+  const { start } = setup(t)
+  for (const stopReason of ['max_tokens', 'cancelled']) {
+    const { child, job } = start('gemini')
+    child.say('Half')
+    child.complete({ stopReason })
+    child.emit('close', 0)
+    assert.equal(job().status, 'failed', stopReason)
+  }
+})
+
+test('an image that disappears ends the message, not the app', async t => {
+  const { api, project, children } = setup(t)
+  const { file } = await api.attach({ name: 'a.png', data: new Uint8Array(Buffer.from('ok')) })
+  const { id } = api.start({ project, agent: 'gemini', model: 'gemini-x', prompt: 'look', files: [file.id] })
+  assert.ok(id)
+  assert.equal(children.at(-1).params('session/prompt').prompt[1].type, 'image')
+  const { file: second } = await api.attach({ name: 'b.png', data: new Uint8Array(Buffer.from('ok')) })
+  const read = fs.readFileSync
+  t.mock.method(fs, 'readFileSync', (name, ...rest) => {
+    if (/\.png$/i.test(String(name)) && rest[0] === 'base64') throw Object.assign(Error('busy'), { code: 'EBUSY' })
+    return read(name, ...rest)
+  })
+  assert.match((await api.reply({ id, text: 'and this', files: [second.id] })).error, /Could not read/)
+  assert.equal(api.job(id).status, 'running')
+})
+
+test('a refused file change is not listed as changed', t => {
+  const { start } = setup(t)
+  const { child, job } = start('codex')
+  const item = { type: 'fileChange', id: 'f', changes: [{ path: 'C:\\out\\a.txt', kind: { type: 'add' }, diff: 'x' }] }
+  child.notify('item/completed', { item: { ...item, status: 'declined' } })
+  assert.deepEqual([job().filesChanged, job().steps[0].blocked, job().steps[0].ok], [[], true, false])
+  child.notify('item/completed', { item: { ...item, status: 'completed' } })
+  assert.deepEqual(job().filesChanged, ['C:\\out\\a.txt'])
+})

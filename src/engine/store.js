@@ -6,14 +6,16 @@ const { validId, names } = require('./agents')
 const { finish, now, capSteps } = require('./parse')
 
 function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) }
+  try { return JSON.parse(retry(() => fs.readFileSync(file, 'utf8')).replace(/^\uFEFF/, '')) }
   catch { return null }
 }
 
-// Windows refuses to replace a file for a moment while antivirus or indexing reads it.
-function replaceFile(from, to) {
+const replaceFile = (from, to) => retry(() => fs.renameSync(from, to))
+
+// Windows refuses to read or replace a file for a moment while antivirus or indexing uses it.
+function retry(action) {
   for (let tries = 0; ; tries++) {
-    try { return fs.renameSync(from, to) }
+    try { return action() }
     catch (err) {
       if (tries === 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)

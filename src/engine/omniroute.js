@@ -236,7 +236,7 @@ function createOmniRoute({
         redirect: 'error',
         ...(controller ? { signal: controller.signal } : {})
       })
-      return Boolean(res && Number.isFinite(res.status) && res.status >= 200 && res.status < 500)
+      return Boolean(res && Number.isFinite(res.status) && (res.status >= 200 && res.status < 300 || res.status === 401 || res.status === 403))
     } catch {
       return false
     } finally {
@@ -276,6 +276,14 @@ function createOmniRoute({
         }
       }
       return { ok: true, owned: false, external: true, baseUrl }
+    }
+    // A slow server is still ours. A second one would leave it running for good.
+    if (owned) {
+      for (const until = now() + readyTimeoutMs; owned && now() < until;) {
+        if (await probe()) return { ok: true, owned: true, external: false, baseUrl }
+        await sleep(pollIntervalMs)
+      }
+      stopOwned()
     }
     const file = findCommand()
     if (!file) return { ok: false, error: 'OmniRoute is not installed.' }

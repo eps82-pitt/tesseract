@@ -183,7 +183,8 @@ function createAccounts({ data, env = {}, execFile, files = {}, copilotConnected
         accounts.push(entry.login)
       }
     }
-    const active = entries.find(e => e?.active && e?.state === 'success') || entries.find(e => e?.state === 'success')
+    const current = entries.find(e => e?.active) || entries[0]
+    const active = current?.state === 'success' ? current : null
     return { state: active ? 'connected' : 'signed-out', account: active?.login && ghUserRe.test(active.login) ? active.login : '', accounts }
   }
 
@@ -298,6 +299,7 @@ function createAccounts({ data, env = {}, execFile, files = {}, copilotConnected
   }
 
   function choose(agent, profileId) {
+    const before = store[agent]?.active
     if (agent === 'github') {
       if (typeof profileId !== 'string' || !ghUserRe.test(profileId)) return { ok: false, error: 'Invalid GitHub username.' }
       return { ok: true, command: command('github', 'switch', profileId) }
@@ -310,6 +312,7 @@ function createAccounts({ data, env = {}, execFile, files = {}, copilotConnected
       persist()
       return { ok: true, active: id, env }
     } catch {
+      store[agent].active = before
       return { ok: false, error: 'Account profile not found.' }
     }
   }

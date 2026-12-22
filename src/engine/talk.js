@@ -11,6 +11,7 @@ const fail = error => ({ ok: false, error })
 const string = value => typeof value === 'string' ? value : ''
 const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
 const ownTools = ['list_subagents', 'start_subagent', 'wait_for_subagents']
+const unreadable = 'Could not read an attached image. Attach it again.'
 const notReady = 'The agent is still starting. Send this again in a moment.'
 
 // Codex app server. Its rows are passed on in the shape of codex exec, which parse.js also reads from handoff logs.
@@ -182,9 +183,9 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
   const content = (text, files) => [{ type: 'text', text },
     ...files.filter(file => file.image).map(file => ({ type: 'image', mimeType: 'image/' + imageType(file.path), data: fs.readFileSync(file.path, 'base64') }))]
 
-  function prompt(text, files) {
+  function prompt(body) {
     prompts++
-    call('session/prompt', { sessionId: session, prompt: content(text, files) }, (error, answer) => {
+    call('session/prompt', { sessionId: session, prompt: body }, (error, answer) => {
       prompts--
       if (error) failed = error.message || 'The agent reported an error'
       const u = answer?.usage
@@ -198,9 +199,11 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
       if (!failed && unanswered) {
         const next = unanswered
         unanswered = ''
-        return prompt(next, [])
+        return prompt(content(next, []))
       }
       if (!failed && answer?.stopReason === 'refusal') failed = result || name + ' declined to continue.'
+      if (!failed && ['max_tokens', 'max_turn_requests'].includes(answer?.stopReason)) failed = name + ' ran out of room for one answer before finishing. Reply to let it go on.'
+      if (!failed && answer?.stopReason === 'cancelled' && !refused.size) failed = name + ' stopped before finishing.'
       emit({ type: 'result', ok: !failed, text: result, error: failed })
       finish()
     })
@@ -221,8 +224,10 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
       const next = () => {
         const step = setup.shift()
         if (step) return call(step[0], { sessionId: session, ...step[1] }, error => error ? stop(error) : next())
+        let body
+        try { body = content(text, files) } catch { return stop({ message: unreadable }) }
         live = true
-        prompt(text, files)
+        prompt(body)
       }
       call('initialize', { protocolVersion: 1, clientInfo: { name: 'tesseract', version: '1' },
         clientCapabilities: { _meta: { 'github.com/copilot': { approveReadOnlyShellCommands: true } } } }, (error, info) => {
@@ -242,7 +247,8 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
     ask(id, method, params) {
       if (method !== 'session/request_permission') return send({ id, error: { code: -32601, message: 'Not supported' } })
       const { toolCall: tool = {}, options } = params
-      const input = tool.rawInput || {}
+      const input = { ...tools.get(tool.toolCallId)?.rawInput, ...tool.rawInput }
+      const place = string(input.Cwd) || string(input.cwd)
       const answer = (yes, why) => {
         const option = list(options).find(o => o.kind === (yes ? 'allow_once' : 'reject_once'))
         if (!yes) {
@@ -257,26 +263,28 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
       const label = labels[command ? 'execute' : tool.kind] || 'Tool'
       request(id, { tool: label, file: command ? '' : file, reading: ['read', 'search', 'fetch'].includes(tool.kind),
         command: command || [string(tool.title), JSON.stringify(input, null, 2)].filter(Boolean).join('\n'),
-        rule: !input.Cwd && command }, answer)
+        rule: !place || path.relative(place, cwd) === '' ? command : '' }, answer)
     },
-    say(text, files, done, open) {
+    say(text, files, done) {
       if (!live) return done(fail(notReady))
+      let body
+      try { body = content(text, files) } catch { return done(fail(unreadable)) }
       if (agent === 'gemini') {
-        if (open) return done(fail('Answer the permission request first.'))
-        prompt(text, files)
+        prompt(body)
         return done({ ok: true })
       }
-      call('_session/steering', { sessionId: session, prompt: content(text, files) },
+      call('_session/steering', { sessionId: session, prompt: body },
         (error, answer) => done(error || answer?.outcome !== 'injected' ? fail(tooLate) : { ok: true }))
     }
   }
 }
 
 // Holds the conversation with one agent over JSON-RPC: starts the turn, passes on its permission requests and adds messages while it works.
-function createTalk({ agent, name, stdin, cwd, session, settings, server, readOnly, everything, rules = [], saveRule, show, stop, wait }) {
+function createTalk({ agent, name, stdin, cwd, session, settings, server, readOnly, everything, rules, saveRule, show, stop, wait }) {
   const requests = createRequests({ show, wait })
   const calls = new Map()
-  const allowed = new Set(rules), waiting = new Set()
+  // Commands the user always allowed that could not be saved.
+  const unsaved = new Set(), waiting = new Set()
   let last = 0, rows = [], over = false, timer
 
   const send = row => { if (stdin.writable) stdin.write(JSON.stringify({ jsonrpc: '2.0', ...row }) + '\n') }
@@ -296,13 +304,13 @@ function createTalk({ agent, name, stdin, cwd, session, settings, server, readOn
     if (readOnly && !reading) return reply(false, 'This task is read-only. Do not change anything or run commands. Describe the change instead and give your full answer.')
     // Only this exact command, in this project.
     const exact = rule && rule.length <= 2000 ? rule : ''
-    if (exact && allowed.has(exact)) return reply(true)
+    if (exact && (unsaved.has(exact) || rules().includes(exact))) return reply(true)
     requests.add({ id, tool, command, file, reason, rule: exact }, choice => {
       if (denials[choice]) return void reply(false, denials[choice])
       let result
       if (choice === 'always') {
-        allowed.add(exact)
         result = saveRule(exact)
+        if (!result.ok) unsaved.add(exact)
       }
       reply(true)
       return result
@@ -338,7 +346,7 @@ function createTalk({ agent, name, stdin, cwd, session, settings, server, readOn
       // The run can end before the agent confirms the message.
       const once = result => { if (waiting.delete(once)) done(result) }
       waiting.add(once)
-      talk.say(text, files, once, requests.open())
+      talk.say(text, files, once)
     },
     answer: requests.answer,
     close() {

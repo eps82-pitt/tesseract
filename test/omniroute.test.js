@@ -267,6 +267,17 @@ test('stops only owned process on early exit or timeout and honors hostArgs/host
   assert.equal(early.manager.status().running, false)
 })
 
+test('a slow server of its own is waited for, and an unknown server gets no key', async t => {
+  // An unknown server first, then ours. Later it misses two checks.
+  const answers = [404, 401, 0, 0, 401]
+  const slow = setup(t, { fetch: async () => { const status = answers.shift(); if (!status) throw Error('slow'); return { ok: true, status } } })
+  slow.installCli()
+  assert.equal((await slow.manager.start()).owned, true)
+  assert.equal((await slow.manager.start()).owned, true)
+  assert.equal(slow.spawned.length, 1)
+  slow.manager.stop()
+})
+
 test('stops a server it started when the network can reach it, ending the whole tree', async t => {
   let up = false
   const calls = []

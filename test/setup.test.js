@@ -125,3 +125,40 @@ test('asking Copilot for its models leaves no empty chat, and never removes a us
   assert.equal(await run('../keep.txt').catch(() => true), true)
   assert.ok(fs.existsSync(path.join(home, '.copilot', 'keep.txt')))
 })
+
+test('quitting does not start the next waiting task', async t => {
+  const { home, api, agent, signedIn, engine } = setup(t)
+  signedIn.codex = true
+  await api.accounts()
+  api.saveSettings({ maxRunning: 1 })
+  const input = { project: path.join(home, 'dev', 'demo'), agent: 'codex', model: agent('codex').models[0].id, prompt: 'x' }
+  const first = api.start(input), second = api.start(input)
+  assert.equal(api.job(second.id).status, 'queued')
+  await engine.stopAll()
+  assert.equal(api.job(first.id).status !== 'running', true)
+  assert.notEqual(api.job(second.id).status, 'running')
+})
+
+test('an import never deletes stored tasks, and a failed one changes nothing', async t => {
+  const home = temp(t)
+  let imported
+  const engine = createEngine({ data: path.join(home, 'data'), home, env: { Path: home }, windows: true, readImport: () => imported })
+  t.after(() => engine.close())
+  engine.api.saveSettings({ codexMode: 'read-only' })
+  imported = JSON.stringify({ historySize: 100, theme: 'light' })
+  const { settings } = await engine.api.importSettings()
+  assert.deepEqual([settings.historySize, settings.theme], [300, 'light'])
+  imported = '{"codexMode":"workspace-write","defaultChoice":{"agent":{"toString":null},"model":"x"}}'
+  await engine.api.importSettings()
+  if (!(await engine.api.importSettings()).ok) assert.equal(engine.settings.codexMode, 'read-only')
+})
+
+test('a damaged settings file is kept', t => {
+  const home = temp(t), data = path.join(home, 'data')
+  fs.mkdirSync(data)
+  fs.writeFileSync(path.join(data, 'settings.json'), '{"projects":["C:')
+  const engine = createEngine({ data, home, env: { Path: home }, windows: true })
+  t.after(() => engine.close())
+  assert.equal(fs.readFileSync(path.join(data, 'settings.json.damaged'), 'utf8'), '{"projects":["C:')
+  assert.equal(engine.settings.historySize, 1000)
+})

@@ -127,9 +127,11 @@ function createModels(home, jobs, refresh, data) {
     }
     return codex
   }
-  function valid({ agent, model, effort }) {
+  function valid({ agent, model, effort }, used = false) {
     // Replies to tasks of another account keep their model too.
     const others = Object.entries(found).filter(([id]) => id.startsWith(agent + '/')).flatMap(([, items]) => items)
+    // What a stored task already ran with stays usable for its replies.
+    if (used) return typeof model === 'string' && /^[a-zA-Z0-9][\w./-]{0,127}$/.test(model) && (!effort || safeValue(effort))
     return [...all(agent), ...(agent === 'claude' ? claude : agent === 'copilot' ? copilot : []), ...others]
       .some(m => m.id === model && (effort == null || effort === '' || m.efforts.includes(effort)))
   }

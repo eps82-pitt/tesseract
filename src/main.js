@@ -224,6 +224,15 @@ async function start() {
     closeNow() {
       if (!win || !blocked) return { ok: false, error: 'There is no pending close request.' }
       blocked = false
+      // A waiting task can start while the page asks about unsaved text.
+      if (engine.running() && !action) {
+        const choice = engine.settings?.closeAction
+        if (choice !== 'tray' && choice !== 'quit') {
+          chooseAction().catch(console.error)
+          return { ok: true }
+        }
+        action = choice === 'tray' ? 'tray' : 'stop'
+      }
       win.destroy()
       return { ok: true }
     },

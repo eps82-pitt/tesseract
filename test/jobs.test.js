@@ -156,9 +156,8 @@ test('Codex cache order, safe choices, reload, queued revalidation and resume fl
   save([{ slug: 'different', visibility: 'list' }])
   children[0].emit('close', 0)
   assert.equal(api.job(queued.id).status, 'failed')
-  assert.equal(api.reply({ id, text: 'again' }).ok, false)
+  // A reply keeps the model its task ran with, also when another account does not list it.
   assert.equal(children.length, 1)
-  save([item])
   assert.equal(api.reply({ id, text: 'again' }).ok, true)
   assert.equal(children[1].params('thread/resume').threadId, 'thread')
   assert.equal(children[1].params('thread/resume').model, 'gpt-5.4')

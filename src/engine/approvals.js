@@ -49,7 +49,13 @@ function saveRules(folder, rules) {
   const allow = Array.isArray(saved.permissions?.allow) ? saved.permissions.allow : []
   saved.permissions = { ...saved.permissions, allow: [...new Set([...allow, ...rules.map(ruleText)])] }
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file + '.tmp', JSON.stringify(saved, null, 2) + '\n')
+  write(file, saved)
+}
+
+// A new file each time, so an old or linked one is never written into.
+function write(file, saved) {
+  fs.rmSync(file + '.tmp', { force: true })
+  fs.writeFileSync(file + '.tmp', JSON.stringify(saved, null, 2) + '\n', { flag: 'wx' })
   replaceFile(file + '.tmp', file)
 }
 
@@ -91,7 +97,6 @@ function createRequests({ show, wait = 15 * 60000 }) {
       if (choice === 'always' && !item.need.rule) return fail('This can only be allowed once.')
       return settle(id, choice)
     },
-    open: () => pending.size > 0,
     close() {
       for (const item of pending.values()) clearTimeout(item.timer)
       pending.clear()
@@ -186,8 +191,7 @@ function removeRule(folder, rule) {
   const saved = readJson(file)
   if (!Array.isArray(saved?.permissions?.allow) || !saved.permissions.allow.includes(rule)) return false
   saved.permissions.allow = saved.permissions.allow.filter(item => item !== rule)
-  fs.writeFileSync(file + '.tmp', JSON.stringify(saved, null, 2) + '\n')
-  replaceFile(file + '.tmp', file)
+  write(file, saved)
   return true
 }
 

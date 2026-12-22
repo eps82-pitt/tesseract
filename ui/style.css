@@ -331,6 +331,7 @@ header {border-bottom:1px solid var(--line); padding-top:18px; max-height:34%; o
 .meta>.glyph,.meta>i:not(#author) .glyph {width:14px; height:14px}
 #author .mark {width:21px; height:21px}
 #title {margin:12px 0 9px; white-space:pre-line; overflow-wrap:anywhere}
+#title.long {font-size:1rem; font-weight:500; line-height:1.45}
 #elapsed {font-size:var(--sm); display:flex; align-items:center; gap:9px}
 #elapsed::before {content:""; width:3px; height:3px; border-radius:50%; background:var(--subtle)}
 #review {overflow:auto; flex:1; padding:0 var(--gutter) 26px; overflow-wrap:anywhere}
