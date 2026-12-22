@@ -10,6 +10,7 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 
 - **All your agents in one window.** Tesseract runs each company's own command-line tool, so it uses the plans you already have.
 - **Subagents you can see.** Let an agent hand parts of a task to other agents, and follow the branches below it.
+- **You stay in charge.** An agent that needs permission asks you: allow once, always allow, or deny. You can also send it a message while it works.
 - **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how much work the free models did.
 - **Review and commit.** Read the changes, choose files, commit and push.
 - **Editor basics.** File tree, search, quick edits and a terminal.
@@ -32,7 +33,9 @@ The installer is not signed, so Windows may say "Windows protected your PC". Cho
 
 ### 2. Install the agents you want
 
-Claude, Codex and Copilot need [Node.js](https://nodejs.org) 22 or newer. Run the lines you want in PowerShell:
+Choose **Install** next to an agent on the start page, or in **Settings > Accounts**.
+
+To do it yourself instead, run the lines you want in PowerShell. These commands for Claude, Codex and Copilot need [Node.js](https://nodejs.org) 22 or newer:
 
 | Agent | Command | You need |
 | --- | --- | --- |
@@ -41,7 +44,7 @@ Claude, Codex and Copilot need [Node.js](https://nodejs.org) 22 or newer. Run th
 | Gemini | `winget install --id Google.AntigravityCLI --exact` | A Google account |
 | Copilot | `npm install -g @github/copilot` | GitHub Copilot |
 
-Restart Tesseract afterwards so it finds them.
+If you installed one yourself, restart Tesseract so it finds it.
 
 ### 3. Sign in
 
@@ -55,7 +58,7 @@ Choose **Open folder**, type what you want done, choose a model and press **Star
 
 ## Good to know
 
-- **Agents can change files and run commands** in the project you choose. Use Git, and review the changes before you commit. **Settings > Agents** sets what each one may do, including read-only.
+- **Agents can change files and run commands** in the project you choose. Use Git, and review the changes before you commit. **Settings > Agents** sets what each one may do, from read-only to **Allow everything**. Each project can also allow other folders.
 - **Branch per task** (Settings > Projects and Git) gives each task its own copy, so tasks running side by side cannot overwrite each other.
 - **Your data stays on your computer**, in `%APPDATA%\Tesseract`. Your prompts and code go only to the agents you use. Tesseract itself only looks for updates, on GitHub, npm and winget.
 - **Free models** are optional and use [OmniRoute](https://github.com/cheaper-inference/OmniRoute) with your own free NVIDIA key. Setup is under **Settings > Accounts**. They are off for every project until you allow them, because prompts and code go to outside companies that may keep them.
