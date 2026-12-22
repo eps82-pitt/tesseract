@@ -14,7 +14,7 @@ function createNotifications(data, values, jobs, notify) {
   let timer
 
   // A task waiting for permission is still running.
-  const stateOf = job => job?.need?.kind === 'approval' ? 'needs-you' : job?.status
+  const stateOf = job => job?.need?.kind === 'approval' || (job?.stuck && job.status === 'running') ? 'needs-you' : job?.status
 
   function deliver(job) {
     const status = stateOf(job)

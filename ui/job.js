@@ -305,9 +305,12 @@ function updateFamilyLinks(j) {
   const subSec = $('#subagents-section');
   const children = [...jobs.values()].filter(c => c.parentId === j.id && c.id !== j.id)
     .sort((a, b) => date(a.started) - date(b.started) || a.id.localeCompare(b.id));
-  subSec.hidden = !children.length;
+  const capacity = j.capacity;
+  subSec.hidden = !children.length && !capacity;
+  const total = $('#subagent-total');
+  write(total,capacity ? capacity.active + '/' + capacity.maxActive + ' running · ' + capacity.remaining + ' of ' + capacity.maxTotal + ' starts left' : String(children.length));
+  total.classList.toggle('waiting',capacity?.remaining === 0);
   if (children.length) {
-    write($('#subagent-total'), String(children.length));
     sync($('#subagents-list'), children, c => c.id, c => {
       const btn = create('button', 'subagent-row');
       btn.type = 'button';
@@ -325,23 +328,31 @@ function updateFamilyLinks(j) {
     $('#subagents-list').replaceChildren();
   }
 }
-// The whole message, unless the task was given its own title.
-function heading(j) {
-  const prompt = j.prompt.trim();
-  return prompt.startsWith(j.title.replace(/…$/,'')) ? prompt : j.title;
+function updateHeading(j, loading) {
+  const title = $('#title');
+  // Keep the full text during reloads. Task summaries can truncate the prompt.
+  if (loading && title.textContent) return;
+  const appTask = j.source === 'app' && !j.subagent;
+  const prompt = loading ? '' : j.prompt.trim();
+  const expand = !appTask && prompt.startsWith(j.title.replace(/…$/,''));
+  write(title,expand ? prompt : j.title || prompt);
+  title.classList.toggle('long',title.textContent.length > 140);
+  const original = $('#original-prompt');
+  original.hidden = !appTask || !prompt || prompt === title.textContent.trim();
+  write($('#original-prompt p'),original.hidden ? '' : j.prompt);
 }
 function showApproval(j,need) {
-  const actions = $('#limit-actions');
+  const actions = $('#approval-actions');
+  write($('#approval p'),need.reason || agentName(j.agent) + ' wants to use ' + need.tool + '.');
   write($('#asked'),need.tool + '\n' + need.command);
   write($('#asked-rule'),'“Always allow” saves ' + need.rule + ' for this project.');
-  $('#asked').hidden = false;
   $('#asked-rule').hidden = !need.rule;
-  actions.hidden = false;
   // Updates arrive several times a second. New buttons each time would lose a click.
   // Agents number their requests from the start again in each task.
   const key = j.id + '/' + need.id;
   if (actions.dataset.request === key) return;
   actions.dataset.request = key;
+  $('.approval-details').scrollTop = 0;
   actions.replaceChildren(...[['Allow once','once'],...(need.rule ? [['Always allow','always']] : []),['Deny','deny']].map(([label,choice]) => {
     const button = create('button',choice === 'once' ? 'primary' : '',label);
     button.type = 'button';
@@ -357,30 +368,31 @@ function showApproval(j,need) {
 function review(j, loading = false) {
   write($('#by'),modelName(j));
   write($('#where'),projectName(j.project));
-  // Summaries hold only the start of the message, so keep the full one while reloading.
-  if (!loading || !$('#title').textContent.startsWith(heading(j))) write($('#title'),heading(j));
-  $('#title').classList.toggle('long',$('#title').textContent.length > 140);
+  updateHeading(j,loading);
   stateLabel($('#status'),j);
   write($('#elapsed'),idle(j) || age(j));
   updateFamilyLinks(j);
+  $('#stall-warning').hidden = !j.stuck || !!j.need || loading;
+  if (j.stuck) write($('#stall-warning span'),j.stuck.message);
   const need = needsYou(j) && j.need;
   const approval = need?.kind === 'approval';
-  $('#asked').hidden = $('#asked-rule').hidden = true;
-  $('#question').hidden = !need;
+  const approvalCard = $('#approval');
+  if (!approval && !approvalCard.hidden) delete $('#approval-actions').dataset.request;
+  approvalCard.hidden = !approval;
+  $('#question').hidden = !need || approval;
   const limitActions = $('#limit-actions');
   limitActions.hidden = true;
   write($('#limit-error'), '');
-  if (need) {
+  if (approval) showApproval(j,need);
+  else if (need) {
     const h = $('#question h2');
     const isLimit = need.kind === 'limit';
     if (h.dataset.kind !== need.kind) {
       h.dataset.kind = need.kind;
       h.replaceChildren(icon(isLimit ? 'limit' : need.kind),
-        isLimit ? 'Usage limit reached' : approval ? 'Needs approval' : 'Needs a choice');
+        isLimit ? 'Usage limit reached' : 'Needs a choice');
     }
-    write($('#question p'),approval ? need.reason || agentName(j.agent) + ' wants to use ' + need.tool + '.' : loading ? '' : need.text);
-    if (approval) showApproval(j,need);
-    else delete limitActions.dataset.request;
+    write($('#question p'),loading ? '' : need.text);
     if (isLimit && !loading) {
       limitActions.replaceChildren();
       const waitLabel = need.resetsAt && date(need.resetsAt) > Date.now()
@@ -416,10 +428,13 @@ function review(j, loading = false) {
       limitActions.append(waitBtn, anotherBtn, stopBtn);
       limitActions.hidden = false;
     }
-    $('#read-only').hidden = isLimit || approval || canSend(j);
+    $('#read-only').hidden = isLimit || canSend(j);
     write($('#read-only'),j.source === 'terminal' ? 'Reply in the window where you started this task.' : 'This task can’t accept replies. Start a new task to continue.');
   }
-  $('#reply').hidden = !canSend(j);
+  const reply = $('#reply');
+  const wasHidden = reply.hidden;
+  reply.hidden = !canSend(j);
+  if (wasHidden && !reply.hidden && message.value) grow(message);
   $('#message').placeholder = need ? 'Write your reply' : j.status === 'running' ? 'Send a message while it works' : 'Send a message';
   $('#message').setAttribute('aria-label',$('#message').placeholder);
   const queued = j.status === 'queued';
@@ -431,12 +446,21 @@ function review(j, loading = false) {
   $('#stop').title = $('#stop').disabled ? 'Only tasks started here can be stopped here.' : queued ? 'Cancel this task' : 'Stop this task';
   $('#loading').hidden = !loading;
   $('#activity').hidden = loading;
+  if (loading) $('#conversation').hidden = true;
   $('#outcome').hidden = loading || (!!need && (!j.result || j.result === need.text));
   if (loading) return;
   write($('#outcome h2'),j.status === 'running' || queued ? 'Now' : 'Result');
   markdown($('#result'),queued ? preview(j) : j.result || preview(j));
+  showConversation(j,jobSearch.value);
   showSteps(j.steps);
 }
+$('#stall-warning button').onclick = () => {
+  const item = [...document.querySelectorAll('#steps [data-kind=error]')].at(-1);
+  if (!item) return;
+  item.open = true;
+  item.firstChild.focus({preventScroll:true});
+  item.scrollIntoView({block:'start'});
+};
 function clearDetails() {
   markdown($('#result'),'');
   $('#question p').textContent = '';
@@ -476,6 +500,12 @@ function clearPanel() {
   clearTimeout(timer);
   timer = null;
   clearDetails();
+  write($('#title'),'');
+  conversationView = null;
+  $('#conversation').replaceChildren();
+  $('#original-prompt').open = false;
+  $('#original-prompt').hidden = true;
+  write($('#original-prompt p'),'');
   $('#files').replaceChildren();
   $('#message').value = '';
   $('#worktree-bar').hidden = true;
@@ -511,7 +541,7 @@ function openTask(id) {
     layout();
   }
   rows.get(id)?.scrollIntoView({block:'nearest'});
-  if (narrow.matches || j.need) (j.need && j.canReply ? $('#message') : $('#close')).focus();
+  if (narrow.matches || j.need) (j.need && canSend(j) ? message : $('#close')).focus();
 }
 function closeTask(restore = true) {
   if (selected == null) return;
@@ -556,7 +586,8 @@ message.oninput = () => {
 const sending = new Set();
 // Finished tasks continue, running ones get the message while they work.
 function canSend(j) {
-  return j?.source === 'app' && j.status === 'running' ? !j.need : !!j?.canReply && j.need?.kind !== 'limit';
+  if (j?.need?.kind === 'approval' || j?.need?.kind === 'limit') return false;
+  return j?.source === 'app' && j.status === 'running' ? !j.need : !!j?.canReply;
 }
 $('#reply').onsubmit = async event => {
   event.preventDefault();

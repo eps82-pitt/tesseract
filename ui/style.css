@@ -101,7 +101,7 @@ nav button[aria-pressed=true] .glyph {color:var(--text)}
 .project-actions {gap:2px; margin-top:4px; flex-wrap:wrap}
 .project-actions button:is(#add,#new-project) {flex:1 0 auto; width:auto; padding:6px 3px; justify-content:center; gap:4px; font-size:var(--sm); color:var(--muted)}
 .project-actions .glyph {width:15px; height:15px}
-.usage {margin:18px 0 9px; border-block:1px solid var(--line); padding:17px 0 12px; font-size:var(--sm)}
+.usage {margin:18px 0 9px; border-block:1px solid var(--line); padding:12px 0; font-size:var(--sm)}
 #usage button {min-height:33px; margin:0; padding:4px 10px; gap:9px}
 #usage button[aria-expanded=true] {background:var(--active)}
 #usage .percent {width:3.2em; text-align:right}
@@ -235,7 +235,7 @@ option:not(:checked)::checkmark {display:none}
 #feed {--pad:22px; --inset:12px; --indent:38px; overflow:auto; flex:1; padding:0 var(--pad) 42px; margin-top:6px}
 #feed section h2 {margin:22px 4px 10px}
 #feed section h2::after {content:""; flex:1; height:1px; background:var(--line); margin-left:5px}
-#attention h2,#attention h2 span,.waiting,#question h2 {color:var(--attention)}
+#attention h2,#attention h2 span,.waiting,#question h2,#approval h2 {color:var(--attention)}
 .task {
   position:relative; width:100%; padding:11px var(--inset);
   display:grid; grid-template-columns:24px minmax(0,1fr) auto; gap:3px 11px;
@@ -291,6 +291,9 @@ option:not(:checked)::checkmark {display:none}
 .subagent-row-text strong {font-size:var(--mid); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .subagent-row-text small {color:var(--subtle)}
 #subagents-list {display:grid; gap:6px}
+#subagents-section h2 {flex-wrap:wrap}
+#stall-warning {display:flex; align-items:center; gap:8px; background:var(--tint); padding:8px var(--gutter); color:var(--attention); font-size:var(--sm)}
+#stall-warning button {flex:none; margin-left:auto; text-decoration:underline}
 #empty {display:grid; justify-items:center; text-align:center; gap:10px; padding:14vh 10px 20px; overflow-wrap:anywhere}
 #empty>.glyph,#empty>i .glyph {color:var(--muted); width:38px; height:38px}
 #empty h2 {font-size:1.35rem}
@@ -336,14 +339,18 @@ header {border-bottom:1px solid var(--line); padding-top:18px; max-height:34%; o
 #elapsed::before {content:""; width:3px; height:3px; border-radius:50%; background:var(--subtle)}
 #review {overflow:auto; flex:1; padding:0 var(--gutter) 26px; overflow-wrap:anywhere}
 #review section {margin-top:22px}
-#review h2 {margin-bottom:10px; font-size:1.12rem}
-#result,#question p {line-height:1.57}
+#review h2,#approval h2 {margin-bottom:10px; font-size:1.12rem}
+#original-prompt {margin-top:10px}
+#original-prompt summary {padding:5px 0; gap:5px}
+#original-prompt[open] .glyph {transform:rotate(90deg)}
+#original-prompt p {white-space:pre-wrap; margin-top:5px}
+#result,#question p,#approval p {line-height:1.57}
 #result>*+* {margin-top:10px}
 ul,ol {padding-left:22px}
 pre,code {font:max(13px,.9rem)/1.6 "Cascadia Mono",Consolas,monospace; background:var(--code); border-radius:6px}
 pre {padding:12px; overflow:auto; tab-size:2; white-space:pre-wrap}
 code {padding:2px 5px}
-#question {padding:16px; background:var(--tint); border-radius:11px}
+#question,#approval {padding:16px; background:var(--tint); border-radius:11px}
 #scope {margin:-5px 0 8px}
 summary {position:relative; gap:10px; font-size:var(--mid); padding:8px 5px; list-style:none}
 summary .label {flex:1}
@@ -371,7 +378,7 @@ footer {border-top:1px solid var(--line); padding-block:14px}
 #message {flex:1; min-height:1.5em; max-height:15vh}
 #reply>button {height:31px; width:31px; padding:0; justify-content:center}
 .actions {margin:0 -8px}
-#follow:has(form:not([hidden]))+.actions {margin-top:9px}
+#follow:has(> :not([hidden]))+.actions {margin-top:9px}
 .actions button:not(.primary) {font-size:var(--mid); color:var(--muted); gap:7px}
 .actions button:not(.primary):hover {color:var(--text)}
 #stop .glyph svg {fill:currentColor; stroke-width:0}
@@ -610,12 +617,13 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 #actions-menu .menu-sep { height:1px; background:var(--line); margin:4px 6px }
 #actions-menu .menu-note:empty { display:none }
 
-/* Earlier search bar */
+/* Chat search */
 #earlier-tools {
-  display:flex; align-items:center; gap:10px; margin:0 4px 8px;
+  display:flex; align-items:center; gap:10px; margin:10px 4px 0;
 }
+#job-search-status {flex:none}
 #job-search {
-  width:min(320px,100%); background:var(--field); border:1px solid var(--edge);
+  flex:1; background:var(--field); border:1px solid var(--edge);
   border-radius:8px; padding:5px 10px; font-size:var(--sm);
 }
 #job-search-status:empty { display:none }
@@ -637,18 +645,27 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 #worktree-bar .wt-actions button .glyph { width:14px; height:14px }
 #wt-error:empty { display:none }
 
-/* Limit needs-you card buttons */
-#asked { margin-top:10px; max-height:40vh }
+/* Approval and limit controls */
+#approval { display:flex; flex-direction:column; max-height:42vh; overflow-wrap:anywhere }
+#approval .approval-details { overflow:auto; scrollbar-width:thin }
+#approval-actions { flex:none }
+#asked { margin-top:10px }
 #asked-rule { display:block; margin-top:8px; overflow-wrap:anywhere }
 #asked-rule[hidden] { display:none }
-#limit-actions { display:flex; flex-wrap:wrap; gap:7px; margin-top:12px }
-#limit-actions button {
+@media (max-height:650px) {
+  #approval { padding:10px; max-height:46vh }
+  #approval h2 { margin-bottom:4px }
+  #asked { margin-top:5px; padding:6px 10px }
+  #asked-rule { margin-top:4px }
+}
+:is(#limit-actions,#approval-actions) { display:flex; flex-wrap:wrap; gap:7px; margin-top:12px }
+:is(#limit-actions,#approval-actions) button {
   padding:6px 12px; font-size:var(--sm); border-radius:8px;
   background:var(--pane); color:var(--text); border:1px solid var(--edge); font-weight:600;
 }
-#limit-actions button.primary { background:var(--text); color:var(--ground); border-color:transparent }
-#limit-actions button:hover:not(:disabled) { background:var(--hover) }
-#limit-actions button.primary:hover:not(:disabled) { background:color-mix(in srgb,var(--text) 86%,var(--ground)) }
+:is(#limit-actions,#approval-actions) button.primary { background:var(--text); color:var(--ground); border-color:transparent }
+:is(#limit-actions,#approval-actions) button:hover:not(:disabled) { background:var(--hover) }
+:is(#limit-actions,#approval-actions) button.primary:hover:not(:disabled) { background:color-mix(in srgb,var(--text) 86%,var(--ground)) }
 #limit-error:empty { display:none }
 
 /* Full Settings view */
@@ -836,6 +853,7 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 }
 
 /* Other folders in the project settings */
+.report-text { flex:1 1 100%; margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
 .folder-list { display:grid; gap:6px; justify-items:start }
 .folder-list>div { display:flex; align-items:center; gap:8px; max-width:100% }
 .folder-list span, .folder-list code { overflow-wrap:anywhere }

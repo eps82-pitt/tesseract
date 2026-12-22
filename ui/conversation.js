@@ -1,0 +1,134 @@
+'use strict';
+
+function conversationMessages(j) {
+  const messages = [];
+  function add(role,text,at) {
+    if (typeof text === 'string' && text.trim()) messages.push({role,text,at});
+  }
+  if (Array.isArray(j.messages)) {
+    for (const {role,text,at} of j.messages) {
+      if (role === 'user' || role === 'assistant') add(role,text,at);
+    }
+  } else {
+    for (const step of j.steps || []) {
+      if (step.kind !== 'say') continue;
+      const user = step.text === 'You replied';
+      add(user ? 'user' : 'assistant',step.detail || (!user && step.text),step.at);
+    }
+  }
+  messages.sort((a,b) => date(a.at) - date(b.at));
+  if (j.prompt?.trim()) messages.unshift({role:'user',text:j.prompt,at:j.started});
+  const result = j.result?.trim();
+  if (result && !messages.some(m => m.role === 'assistant' && m.text.trim() === result)) {
+    add('assistant',j.result,j.ended || j.lastActivity);
+  }
+  return messages;
+}
+
+let conversationView;
+function showConversation(j,query = '') {
+  const root = $('#conversation');
+  if (!conversationView || conversationView.id !== j.id) {
+    conversationView = buildConversation(root,j.id);
+  }
+  const messages = conversationMessages(j);
+  root.hidden = !messages.length;
+  conversationView.update(messages,query.trim());
+}
+
+function buildConversation(root,id) {
+  const panel = create('details');
+  const summary = create('summary');
+  const count = create('span');
+  summary.append(create('span','label','Conversation'),icon('right'),count);
+  const bar = create('div','conversation-search');
+  const input = create('input');
+  input.type = 'search';
+  input.maxLength = 4000;
+  input.placeholder = 'Find in conversation';
+  input.setAttribute('aria-label',input.placeholder);
+  const status = create('output');
+  const prev = create('button','','↑'), next = create('button','','↓');
+  for (const button of [prev,next]) {
+    button.type = 'button';
+    button.title = button === prev ? 'Previous match' : 'Next match';
+    button.setAttribute('aria-label',button.title);
+  }
+  bar.append(input,status,prev,next);
+  const list = create('ol');
+  list.tabIndex = 0;
+  list.setAttribute('aria-label','Conversation messages');
+  panel.append(summary,bar,list);
+  root.replaceChildren(panel);
+
+  let messages = [], globalQuery = '', term = '', hits = [], current = 0;
+  function select(index,scroll) {
+    hits[current]?.classList.remove('current');
+    current = hits.length ? (index + hits.length) % hits.length : 0;
+    const hit = hits[current];
+    write(status,!term ? '' : hit ? (current+1) + ' of ' + hits.length : 'No matches');
+    prev.disabled = next.disabled = hits.length < 2;
+    hit?.classList.add('current');
+    if (scroll && hit && panel.open) {
+      hit.scrollIntoView({block:'nearest',container:'nearest'});
+    }
+  }
+
+  function render(rows,searchChanged) {
+    const value = input.value.trim();
+    const changed = value !== term;
+    if (!changed && !searchChanged && rows.length === messages.length &&
+        rows.every((m,i) => m.role === messages[i].role && m.text === messages[i].text && m.at === messages[i].at)) return;
+    term = value;
+    const pattern = term && new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu');
+    const firstMatch = !hits.length;
+    hits[current]?.classList.remove('current');
+    hits = [];
+    rows.forEach(({role,text,at},i) => {
+      const old = messages[i];
+      const item = list.children[i] || list.appendChild(create('li'));
+      if (changed || !old || old.role !== role || old.text !== text || old.at !== at) {
+        const author = create('strong','',role === 'user' ? 'You' : 'Agent');
+        const body = create('div');
+        item.replaceChildren(author);
+        if (at != null && Number.isFinite(date(at))) {
+          const stamp = new Date(at);
+          const time = create('time','',clock.format(stamp));
+          time.dateTime = stamp.toISOString();
+          time.title = stamp.toLocaleString();
+          item.append(time);
+        }
+        item.append(body);
+        let start = 0;
+        item.matchesFound = [];
+        if (pattern) for (const match of text.matchAll(pattern)) {
+          const mark = create('mark','',match[0]);
+          body.append(text.slice(start,match.index),mark);
+          item.matchesFound.push(mark);
+          start = match.index + match[0].length;
+        }
+        body.append(text.slice(start));
+      }
+      for (const mark of item.matchesFound) hits.push(mark);
+    });
+    messages = rows;
+    while (list.children.length > rows.length) list.lastChild.remove();
+    write(count,rows.length + (rows.length === 1 ? ' message' : ' messages'));
+    const reveal = hits.length && globalQuery && term === globalQuery && (searchChanged || firstMatch);
+    if (reveal) panel.open = true;
+    select(changed || searchChanged ? 0 : Math.min(current,hits.length-1),changed || reveal || firstMatch);
+  }
+  input.oninput = () => render(messages,false);
+  prev.onclick = () => select(current-1,true);
+  next.onclick = () => select(current+1,true);
+  input.onkeydown = e => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    select(current + (e.shiftKey ? -1 : 1),true);
+  };
+  return {id,search(query) { this.update(messages,query); },update(rows,query) {
+    const changed = globalQuery !== query;
+    if (changed) input.value = globalQuery = query;
+    render(rows,changed);
+  }};
+}

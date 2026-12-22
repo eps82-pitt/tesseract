@@ -59,7 +59,7 @@
     theme:variant.includes('-light') ? 'light' : 'dark', accent:'blue', density:'comfortable', textSize:'normal',
     shell:'powershell', terminalFontSize:14, editor:'vscode',
     shortcuts:{...defaultShortcuts},
-    historySize:300, notify:true, maxRunning:3
+    historySize:300, notify:true, maxRunning:3, saveUsage:true
   };
   if (!empty) {
     settings.projects[well] = { runCommand:'npm test' };
@@ -234,7 +234,13 @@
     }, 9000));
   }
 
-  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach|settings(?:-accounts|-agents|-usage|-projects|-notifications|-appearance|-terminal|-shortcuts|-history)?|worktree|limit)\b/)?.[1];
+  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach|settings(?:-accounts|-agents|-usage|-projects|-notifications|-appearance|-terminal|-shortcuts|-history|-problems)?|worktree|limit)\b/)?.[1];
+  const reports = preview !== 'settings-problems' ? [] : [
+    {id:'r1', at:ago(12), agent:'gemini', model:'gemini-4-hydrogen', readOnly:true, version:'0.2.0', task:'approve', title:'Review the database changes',
+      text:'I was told to list files with my own tools, but only read_file exists, and running a command was refused. I expected a way to list a folder.'},
+    {id:'r2', at:ago(1500), agent:'copilot', model:'auto', readOnly:false, version:'0.2.0', task:'gone', title:'Update the README',
+      text:'An attached picture was named in the task, but its file did not exist.'}
+  ];
   if (preview && !empty) settings.modelByProject[well] = {agent:'claude',model:'sonnet',effort:'high'};
   const repositories = new Map(), shellsMap = new Map(), copies = new Map();
   const success = {ok:true};
@@ -336,7 +342,7 @@
     left: ago(60),
     async state() {
       const agentList = agents.map(a => ({...a, enabled: settings.enabledAgents.includes(a.id)}));
-      return structuredClone({projects, jobs:jobs.map(summary), agents:agentList, settings, shells, editors,
+      return structuredClone({projects, reports, jobs:jobs.map(summary), agents:agentList, settings, shells, editors,
         packaged:false, usage:{today,limits}});
     },
     async job(id) { return structuredClone(find(id) || null); },
@@ -681,6 +687,7 @@
       }
       return fail('Choose a supported branch action.');
     },
+    async removeReport(id) { reports.splice(reports.findIndex(r => r.id === id),1); emit(); return {ok:true}; },
     async clearHistory() {
       let count = 0;
       for (let i = jobs.length - 1; i >= 0; i--) {
@@ -691,8 +698,7 @@
     },
     async searchJobs(text) {
       const q = String(text || '').trim().toLowerCase();
-      const ids = jobs.filter(j => ['done','failed','stopped'].includes(j.status) &&
-        (!q || (j.title + '\n' + j.prompt + '\n' + j.result).toLowerCase().includes(q))).map(j => j.id);
+      const ids = jobs.filter(j => !q || [j.title,...conversationMessages(j).map(m => m.text)].some(s => s.toLowerCase().includes(q))).map(j => j.id);
       return {ok:true,ids};
     },
     async exportSettings({includeProjects} = {}) {

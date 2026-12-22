@@ -9,6 +9,7 @@ const path = require('node:path')
 const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto')
 const { names, validId } = require('./agents')
 const { createJob, short, limit } = require('./parse')
+const { savedEffort } = require('./savings')
 
 const fail = error => ({ ok: false, error })
 const SUBAGENT_AGENTS = ['claude', 'codex', 'gemini', 'copilot']
@@ -25,18 +26,18 @@ const BEST_FOR = {
 
 function subagentPrompt() {
   return [
-    'Subagents are enabled for this task. You have three tools: list_subagents, start_subagent, and wait_for_subagents.',
-    '- The user turned this on so you hand out work without being asked. Decide yourself; never ask whether to use subagents.',
-    '- Unless the task is a quick question or small change, call list_subagents before you start and split the work into self-contained parts.',
-    '- Give each part to the agent and model best at it, whichever that is, your own agent and model included. Between good fits, choose the one with more of its limits left, and spare any that run low, yourself included. Never use one at its limit.',
-    '- Keep only planning, small or tangled parts, and the final check for yourself.',
-    '- Run independent parts at the same time, up to 3, but never two that edit the same files.',
-    '- Give full context because subagents know nothing of this conversation.',
-    '- Call wait_for_subagents to collect results, then review and check their work before finishing.'
+    'Subagents are enabled: list_subagents, start_subagent, wait_for_subagents.',
+    '- You should hand out work without being asked; never ask whether to use subagents.',
+    '- Unless trivial, call list_subagents first and split work into self-contained, non-overlapping parts.',
+    '- Pick the best agent and model for each part, whichever that is, your own agent and model included. Prefer agents with more limits left; spare low ones and never use one at its limit.',
+    '- Keep planning, small/tangled edits, and final checks for yourself. Do not duplicate subagent work.',
+    '- Run up to 3 independent parts in parallel; never edit the same files concurrently.',
+    '- Give concise, self-contained context. Prefer economical models for routine work.',
+    '- Use wait_for_subagents on pending IDs only. Verify results without polling repeatedly.'
   ].join('\n')
 }
 
-function createBroker({ data, windows, agents, store, active, models, limits, enabled, accountState, profile, isReadOnlyJob, run }) {
+function createBroker({ data, windows, agents, store, active, models, limits, enabled, accountState, profile, isReadOnlyJob, run, saveUsage = () => false }) {
   const { jobs } = store
   const subagentTokens = new Map(), subagentTotals = new Map(), waiters = new Set()
   let pipeServer = null, pipePath = null
@@ -143,20 +144,42 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
       if (waiter.ids.includes(childId)) waiter.check()
     }
   }
-  function subagentResult(id) {
+  function isDone(id) {
     const summary = jobs.get(id)
-    const full = store.full(id) || summary
-    if (!full) return null
-    const isRunning = active.has(id) || ['running', 'queued'].includes(full.status)
+    if (!summary) return false
+    return !active.has(id) && !['running', 'queued'].includes(summary.status)
+  }
+  // Track the specific finished revision. A follow-up creates a fresh summary.
+  const reported = new WeakSet()
+  function subagentResult(id, allDone) {
+    const job = jobs.get(id)
+    if (!job) return null
+    const done = isDone(id)
+    const summary = {
+      id: job.id, agent: job.agent, model: job.model, title: job.title,
+      status: job.status, done,
+      now: job.now || '',
+      ...(job.stuck ? { stuck: job.stuck } : {})
+    }
+    if (!done) return summary
+    if (!allDone && reported.has(job)) return { ...summary, resultOmitted: true }
+    const record = store.full(id) || job
+    reported.add(job)
+    return { ...summary, result: limit(record.result || ''), filesChanged: record.filesChanged || [] }
+  }
+  const activeCount = parentId => [...active.values()].filter(proc => proc.parentId === parentId && proc.subagent).length
+  const full = parentId => activeCount(parentId) >= MAX_SUBAGENTS_ACTIVE
+  function capacity(parentId) {
+    const running = activeCount(parentId)
+    const started = subagentTotals.get(parentId) || 0
     return {
-      id: full.id, agent: full.agent, model: full.model, title: full.title,
-      status: full.status, done: !isRunning,
-      result: limit(full.result || ''),
-      filesChanged: Array.isArray(full.filesChanged) ? full.filesChanged : [],
-      now: full.now || ''
+      active: running,
+      maxActive: MAX_SUBAGENTS_ACTIVE,
+      started,
+      maxTotal: MAX_SUBAGENTS_TOTAL,
+      remaining: Math.max(0, MAX_SUBAGENTS_TOTAL - started)
     }
   }
-  const full = parentId => [...active.values()].filter(proc => proc.parentId === parentId && proc.subagent).length >= MAX_SUBAGENTS_ACTIVE
   function handleSubagentCall(parentId, call, args) {
     const parent = jobs.get(parentId)
     if (!parent || !active.has(parentId)) return fail('Parent task is no longer running.')
@@ -186,7 +209,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
           }
         })
       }
-      return { ok: true, result: { agents: list, readOnlyOnly: isReadOnlyJob(parent) } }
+      return { ok: true, result: { agents: list, readOnlyOnly: isReadOnlyJob(parent), capacity: capacity(parentId) } }
     }
     if (call === 'start_subagent') {
       if (!args || typeof args !== 'object' || Array.isArray(args)) return fail('Provide subagent arguments as an object.')
@@ -230,10 +253,11 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
       const catalog = models.list(agentId)
       // Never one that may charge extra, unless nothing else is on.
       const model = args.model || (models.options(agentId).find(m => m.on && !m.paid) || catalog[0])?.id
-      const effort = args.effort || ''
-      if (!models.shown({ agent: agentId, model }) || !models.valid({ agent: agentId, model, effort })) {
+      const selected = catalog.find(m => m.id === model)
+      if (!selected || !models.valid({ agent: agentId, model, effort: args.effort })) {
         return fail('Choose a valid model and effort for ' + names[agentId] + '.')
       }
+      const effort = saveUsage() ? savedEffort(selected.efforts, args.effort, true, readOnly) : args.effort || ''
       const child = createJob(randomUUID(), 'app', agentId, parent.project, args.task)
       Object.assign(child, {
         parentId, subagent: true, subagents: false, title: short(args.title),
@@ -249,7 +273,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
         subagentTotals.set(parentId, total)
         return res
       }
-      return { ok: true, result: { id: child.id, agent: agentId, model, effort, title: child.title, status: child.status, readOnly } }
+      return { ok: true, result: { id: child.id, agent: agentId, model, effort, title: child.title, status: child.status, readOnly, capacity: capacity(parentId) } }
     }
     if (call === 'wait_for_subagents') {
       if (!args || typeof args !== 'object' || Array.isArray(args) || !Array.isArray(args.ids)
@@ -264,11 +288,12 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
         }
       }
       const build = () => {
-        const results = ids.map(subagentResult).filter(Boolean)
-        return { ok: true, result: { allDone: results.every(r => r.done), results } }
+        const allDone = ids.every(isDone)
+        const results = ids.map(id => subagentResult(id, allDone)).filter(Boolean)
+        return { ok: true, result: { allDone, results, capacity: capacity(parentId) } }
       }
-      const current = build()
-      if (current.result.allDone) return current
+      if (ids.every(isDone) || ids.some(id => isDone(id) && !reported.has(jobs.get(id)))) return build()
+      const alreadyDone = new Set(ids.filter(isDone))
       return new Promise(resolve => {
         let done = false
         const finishWait = () => {
@@ -280,7 +305,9 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
         }
         const waiter = {
           parentId, ids,
-          check() { if (build().result.allDone) finishWait() },
+          check() {
+            if (ids.every(isDone) || ids.some(id => isDone(id) && !alreadyDone.has(id))) finishWait()
+          },
           cancel: finishWait
         }
         const timer = setTimeout(finishWait, SUBAGENT_WAIT_MS)
@@ -295,7 +322,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
     pipeServer?.close()
     pipeServer = null
   }
-  return { resolveToolPath, mcpConfigFile, mintSubagentToken, revokeSubagentToken, notifyWaiters, close }
+  return { resolveToolPath, mcpConfigFile, mintSubagentToken, revokeSubagentToken, notifyWaiters, capacity, full, close }
 }
 
 module.exports = { createBroker, subagentPrompt }

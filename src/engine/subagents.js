@@ -9,7 +9,7 @@ const REQUEST_TIMEOUT_MS = 60000
 const TOOLS = [
   {
     name: 'list_subagents',
-    description: 'List enabled, installed agents available as subagents with their models, strengths, and remaining usage limits.',
+    description: 'List available agents, models, strengths, usage limits and remaining subagent capacity.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -35,7 +35,7 @@ const TOOLS = [
   },
   {
     name: 'wait_for_subagents',
-    description: 'Wait up to 45 seconds for the given subagent IDs to finish and return their status, last message, and changed files.',
+    description: 'Wait up to 45 seconds for a completion. Collect finished results, then wait only on unfinished IDs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -162,7 +162,7 @@ async function handleMcpMessage(msg) {
       jsonrpc: '2.0',
       id,
       result: {
-        content: [{ type: 'text', text: JSON.stringify(response.result, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify(response.result) }],
         isError: false
       }
     })
@@ -252,7 +252,7 @@ async function runCli(call, rest) {
     process.stdout.write(JSON.stringify({ ok: false, error: response.error || 'Subagent request failed.' }) + '\n')
     process.exit(1)
   }
-  process.stdout.write(JSON.stringify(response.result, null, 2) + '\n')
+  process.stdout.write(JSON.stringify(response.result) + '\n')
 }
 
 function main() {

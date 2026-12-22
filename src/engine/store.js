@@ -3,7 +3,9 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { validId, names } = require('./agents')
-const { finish, now, capSteps } = require('./parse')
+const { finish, now, capSteps, short } = require('./parse')
+const { previousTitle, setTitle } = require('./titles')
+const { messagesOf, keepAnswer } = require('./conversation')
 
 function readJson(file) {
   try { return JSON.parse(retry(() => fs.readFileSync(file, 'utf8')).replace(/^\uFEFF/, '')) }
@@ -43,7 +45,7 @@ function createStore(data) {
   function remember(job) {
     // Detach short strings from the backing storage of large JSON records.
     jobs.set(job.id, job.status === 'running' ? job : structuredClone({
-      ...job, steps: [], prompt: job.prompt.slice(0, 300), result: job.result.slice(0, 300),
+      ...job, messages: undefined, steps: [], prompt: job.prompt.slice(0, 300), result: job.result.slice(0, 300),
       need: job.need && { ...job.need, text: job.need.text.slice(0, 300) }
     }))
   }
@@ -56,7 +58,14 @@ function createStore(data) {
       || (job.need != null && typeof job.need.text !== 'string')
       || typeof job.prompt !== 'string' || typeof job.result !== 'string'
       || !Number.isFinite(Date.parse(job.lastActivity)) || !['app', 'handoff', 'terminal'].includes(job.source)) return null
+    if (job.source === 'app' && !Array.isArray(job.messages)) {
+      job.messages = messagesOf(job)
+      keepAnswer(job)
+    }
     capSteps(job.steps)
+    if (job.source === 'app' && !job.subagent && job.title === short(job.prompt) && job.title.endsWith('…')) {
+      setTitle(job, previousTitle(job))
+    }
     // Up to 0.1.1 a refused command marked the finished task as needing permission.
     if (job.need?.kind === 'permission') Object.assign(job, { need: null, status: 'done', now: 'Finished' })
     return job
@@ -100,13 +109,13 @@ function createStore(data) {
     const query = text.trim().toLowerCase()
     const ids = []
     for (const job of jobs.values()) {
-      if (!['done', 'failed', 'stopped'].includes(job.status)) continue
       if (!query || job.title?.toLowerCase().includes(query)) ids.push(job.id)
       else {
         // Read one record at a time, yielding to agent output between files.
         try {
-          const record = JSON.parse(await fs.promises.readFile(filename(job.id), 'utf8'))
-          if (record.prompt.toLowerCase().includes(query) || record.result.toLowerCase().includes(query)) ids.push(job.id)
+          const record = job.status === 'running' ? job : JSON.parse(await fs.promises.readFile(filename(job.id), 'utf8'))
+          if (record.prompt.toLowerCase().includes(query) || record.result.toLowerCase().includes(query)
+            || messagesOf(record).some(m => typeof m?.text === 'string' && m.text.toLowerCase().includes(query))) ids.push(job.id)
         } catch { /* History may have been cleared during search. */ }
       }
     }

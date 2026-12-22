@@ -45,6 +45,7 @@ An extra agent, id `free`, name "Free models", using OmniRoute (npm `omniroute`,
 - `instructions`: up to 4,000 characters for all agents plus per-project text. Added to the start of a new job's prompt under "Standing instructions from the user:"; the job's own title and stored prompt stay as typed. Not repeated on replies.
 
 ## Usage
+- `saveUsage`: on by default ("Reduce AI usage"). New tasks ask for focused reads and short answers. Default effort becomes Medium, or Low without Medium; an effort the user picks always wins. Subagents get at most Medium, and Low when read-only with none chosen, where the model supports it (`savings.js`).
 - `warnAt` 50 to 95 or off, default 80: one notification per agent, window and reset period, and none on first launch for limits already passed.
 - `onLimit`: `ask` (default), `wait`, `stop`. A job that ends on a usage limit gets status `needs-you`, need.kind `limit`, with buttons "Continue after reset (time)", "Use another agent", "Leave it". `wait` does the first by itself: the job becomes queued with `notBefore` at the reset time plus one minute, survives a restart, resumes the same session, and shows "Continues at 5:13 PM". At most three automatic continuations per job. "Use another agent" fills the composer with the prompt and a note that earlier changes may already be in the folder.
 
@@ -68,7 +69,7 @@ Shell: detected ones only (Windows PowerShell, PowerShell 7, Command Prompt, Git
 A list of every app shortcut, each changeable by pressing new keys. Refuse duplicates and keys Windows or text editing need; reset one or all.
 
 ## History and updates
-- Keep tasks: 100, 300 (default) or 1,000, and "Clear finished tasks" (asks; app records only, never project files or the agents' own histories). A search box over past tasks (title, prompt, result) above Earlier.
+- Keep tasks: 100, 300 (default) or 1,000, and "Clear finished tasks" (asks; app records only, never project files or the agents' own histories). A search box above the task list covers every task's title, prompt, result and messages, never command output.
 - Export and import settings as JSON, without keys, accounts or project paths unless ticked. An import never lowers how many finished tasks are kept. A damaged `settings.json` is kept as `settings.json.damaged`.
 - About: app version and each agent tool's version with "Check for updates": show the installed and newest version of each tool and offer its own update command in the terminal (winget's for a tool winget installed). The app itself has no update server yet, so say "Updates are installed by hand for now".
 

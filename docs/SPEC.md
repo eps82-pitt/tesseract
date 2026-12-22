@@ -30,7 +30,7 @@ Claude hands work to helpers through a script that writes `~/.claude/mission-con
 Job:
 ```
 { id, parentId|null, source:'app'|'handoff'|'terminal', agent:'claude'|'codex'|'copilot'|'gemini',
-  project (folder path), title (first line of the prompt, max 80 chars, cut at a word with "…"), prompt,
+  project (folder path), title (up to 80 characters), prompt,
   status:'running'|'needs-you'|'done'|'failed'|'stopped',
   need:null|{kind:'question'|'limit'|'approval', text},
   started, ended|null, lastActivity (ISO strings), now (short current step),
@@ -39,7 +39,16 @@ Job:
 Step: `{ id, at, kind:'read'|'edit'|'run'|'search'|'handoff'|'say'|'error', text, detail, ok:boolean|null }`. `text` is plain English: "Edited feed.js", "Ran the tests", "Searched for login". `detail` holds the command, diff or output, capped at 20 KB.
 A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as blocked steps (`blocked:true`), apart from ones that ran and failed, and the task finishes normally. An answer that was cut off or interrupted counts as failed. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
 
+App chats start with the first line of the prompt as a placeholder. Tesseract uses agent session titles or a leading `Tesseract title:` line from the agent's response, removed before displaying or saving the answer. Agents can rename the chat when the goal changes. The task panel keeps the full request under **Original prompt**. Subagents keep the name their parent gave them.
+
+## Conversation
+App tasks keep `messages: [{role:'user'|'assistant', text, at}]` apart from the steps, which lose their middle after 500 (`conversation.js`). The first request stays in `prompt`. The task panel shows them under **Conversation** with its own search; a match from the task list search opens it.
+
+## Agents that get stuck
+`stuck.js` looks at the last 12 steps: 5 missing files in a row, or the same command failing 3 times (other tools 5), sets `job.stuck: {count, kind, message}`. Failing tests and refused steps do not count. The task keeps running, moves to Needs you and notifies once per run. It clears after a step that works, a reply, or when the run ends.
+
 ## Permission requests
+Pending approval replaces the message box. The details scroll independently so the decision buttons stay visible.
 For Claude, `approvals.js`:
 Claude runs with `--input-format stream-json --permission-prompt-tool stdio`, the channel its Agent SDK uses, so the user's and project's own rules, hooks and the permission mode decide first and only what is left is asked. `approvals.js` handles it.
 - The job stays `running` with `need:{kind:'approval', id, tool, command, reason, rule, text}`; the call waits. Several requests are shown one at a time.
@@ -49,8 +58,9 @@ Claude runs with `--input-format stream-json --permission-prompt-tool stdio`, th
 - stdin stays open until Claude has answered and has no background work left, because later requests need it.
 
 For the others, `talk.js`, with the same card and choices:
-- Codex asks when a command needs to leave its sandbox (`approvalPolicy: on-request`), Gemini and Copilot when their own rules do not already allow it. Read-only tasks are refused without asking, Allow everything never asks.
+- Codex asks when a command needs to leave its sandbox (`approvalPolicy: on-request`), Gemini and Copilot when their own rules do not already allow it. Read-only tasks are refused without asking, Allow everything never asks. Gemini has no tools of its own for listing and searching, so read-only Gemini may run `ls`, `git ls-files` and `git grep` in a few exact forms inside the project (`onlyLooks` in `gemini.js`).
 - These agents cannot remember a choice for one project, so Tesseract does: "Always" saves that exact command for that agent in `projects[path].allowedCommands`, never taken from an imported file. It is not offered for another folder, a website or typed input.
+- Gemini helpers may read Markdown instructions directly inside the user's `.codex` folder when the task names the file and the user's own `.codex/AGENTS.md` explicitly imports it by absolute path. Project instructions cannot grant that access. Read-only Git searches may cover multiple project paths.
 - Gemini and Copilot end their turn after a refusal, so Tesseract tells them to go on without it.
 - Settings > Projects lists everything always allowed in a project, Claude's own rules included, each with a remove button (`rules(project)`, `removeRule({project, agent, rule})`). Removing one also counts for tasks already running.
 - While a request is open, no message can be sent to that task. A live message checks the same permissions as a new task.
@@ -60,6 +70,12 @@ Two settings per project, both off at first and never taken from an imported fil
 - **Allow everything** (asks first, and the composer shows it): Claude `--permission-mode bypassPermissions` (its deny rules still apply), Codex and Free models `danger-full-access`, Gemini `--dangerously-skip-permissions`, Copilot `--allow-all`.
 - The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode` or `copilotEdits`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.js` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
 - **Other folders**: `--add-dir` for Claude, Gemini and Copilot, `sandbox_workspace_write.writable_roots` for Codex and Free models. Folders that no longer exist are skipped.
+
+## Reported problems
+- Every new task asks its agent to end its answer with a line `Tesseract problem: ...` when Tesseract itself gets in its way, not the project or the task (`reports.js`). A line in the answer works for every agent, also read-only ones and subagents. Tasks that start with a slash command are sent as they are.
+- The newest 50 are kept in `<userData>/reports.json`, each text once, and are never sent anywhere. They outlive the task history.
+- A button above Settings shows how many there are and opens Settings > Reported problems: open the task, copy the report, or remove it.
+- A report goes away when any task's answer has a line `Tesseract fixed: <report id>`. The copied text asks for that line.
 
 ## Bridge: `window.mc` (contextIsolation on, nodeIntegration off, sandbox on)
 ```
@@ -75,6 +91,7 @@ addProject() -> {ok, path?}            // native folder picker
 removeProject(path) -> {ok}            // only forgets it
 openIn(projectPath, 'vscode'|'explorer') -> {ok, error?}
 saveSettings(partial) -> settings      // {claudeMode, theme:'dark'|'light', textSize:'small'|'normal'|'large', notify:boolean, defaultAgent}
+removeReport(id) -> {ok, error?}      // state().reports holds the problems agents reported
 onUpdate(cb) -> unsubscribe            // cb({type:'job', job}) | {type:'state'}
 ```
 usage: `{ today:{claude:{tokens,jobs}, codex:{tokens,jobs}, copilot:{jobs}, gemini:{jobs}} }`. Only report numbers the CLIs really give.
@@ -96,7 +113,7 @@ The app itself (all Electron processes, not the agents) stays under 250 MB priva
 Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it.
 
 ## Choosing a model
-The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Default" (flag omitted).
+The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto" with the effort used while `saveUsage` is on, otherwise "Default" (flag omitted).
 - `state().agents[].models: [{id, name, note, efforts:[string]}]`; `start({project, agent, model, effort, prompt})`. Validate model and effort against the list. Replies keep the job's model and effort. Job gains `model`, `effort`, and rows and the panel show the model name.
 - Lists come from each signed-in account, never from a fixed plan table, and the last answer is kept in `models.json` (`askmodels.js`, no model runs). They are asked again at startup (Copilot only once), after an account change and with "Check again" in Settings > Agents > Models.
 - Order in Settings, the menu and the subagent list: strongest first, as on the maker's own model page (`strongestFirst` in `models.js`). A subagent without a chosen model gets the first one that cannot charge extra.
@@ -174,7 +191,7 @@ The Changes view: branch name, a checkbox per changed file (all on), click a fil
 **Tool.** One small file, `src/engine/subagents.js`, no dependency, run with Tesseract's own executable and `ELECTRON_RUN_AS_NODE=1` (must also work inside the packaged app). Two faces over the same three calls:
 - MCP over stdio for Claude (`--mcp-config`, allowed with `--allowedTools`), Codex (`-c mcp_servers...`, forwarding only the needed variables; Codex runs MCP servers outside its sandbox), Gemini and Copilot (`mcpServers` in `session/new`).
 - A plain command, for use by hand and in tests.
-Calls: `list_subagents()` gives each enabled, installed agent with its models, one line on what it is best at and how much of its 5-hour and weekly limit is left. `start_subagent({agent, model?, effort?, title, task, readOnly?})` returns an id at once. `wait_for_subagents({ids})` returns finished results (status, last message, changed files) or, after at most 45 seconds, what is still running.
+Calls: `list_subagents()` gives each enabled, installed agent with its models, one line on what it is best at and how much of its 5-hour and weekly limit is left. `start_subagent({agent, model?, effort?, title, task, readOnly?})` returns an id at once. `wait_for_subagents({ids})` returns as soon as another one finishes, or after at most 45 seconds. Each result (status, last message, changed files) is sent once while others still run (`resultOmitted` after that), and all of them once every one is done. All three calls include `capacity: {active, maxActive, started, maxTotal, remaining}`, which the task panel shows too.
 
 **Connection.** The tool talks to the running app over a named pipe with a random name, using a random token made for each job and passed only by environment. The token dies with the job. The app, not the tool, starts the subagent through the normal job path, so profiles, limits, permissions, logs and Stop all apply. Never put the token in arguments, logs, job files or errors. Validate every field and cap message size.
 

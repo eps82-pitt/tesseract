@@ -40,7 +40,8 @@ function showPicks() {
   $('#chosen-mark').replaceChildren(...(picked ? [mark(picked.agent.id)] : []));
   const levels = picked?.model.efforts || [];
   $('#effort-picker').hidden = !levels.length;
-  setOptions(effort,[{value:'',label:'Default'}, ...levels.map(value => ({value,label:value[0].toUpperCase()+value.slice(1)}))],picked?.effort);
+  const reduced = data.settings.saveUsage !== false && ['medium','low'].find(level => levels.includes(level));
+  setOptions(effort,[{value:'',label:reduced ? 'Auto · ' + reduced : 'Default'}, ...levels.map(value => ({value,label:value[0].toUpperCase()+value.slice(1)}))],picked?.effort);
   $('#effort-picker span').textContent = effort.selectedOptions[0].text;
   $('#effort-picker').title = 'Effort · ' + effort.selectedOptions[0].text;
   const subToggle = $('#subagents-toggle');
@@ -74,6 +75,7 @@ $('#subagents-toggle').onclick = () => {
   showPicks();
   attempt(() => bridge.saveSettings({subagentsByProject:{[path]:next}}));
 };
+$('#problems').onclick = () => settingsView.open('problems');
 $('#app-update').onclick = () => attempt(() => bridge.restartToUpdate());
 $('#run-command').onclick = () => terminalPanel.runCommand(filter || currentProject);
 projectSelect.onchange = async () => {

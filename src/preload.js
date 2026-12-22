@@ -7,7 +7,7 @@ for (const method of ['state', 'job', 'start', 'reply', 'stop', 'remove', 'chang
   'newProject', 'removeProject', 'openIn', 'saveSettings', 'termOpen', 'termInput', 'termResize', 'termClose',
   'terminals', 'files', 'readFile', 'writeFile', 'search', 'attach', 'pickFiles', 'gitState', 'commit',
   'push', 'newBranch', 'closeNow', 'accounts', 'accountAction', 'freeModels', 'projectSettings', 'limitChoice',
-  'worktree', 'clearHistory', 'searchJobs', 'exportSettings', 'importSettings', 'versions', 'restartToUpdate', 'answerPermission', 'pickFolder', 'refreshModels', 'rules', 'removeRule']) {
+  'worktree', 'clearHistory', 'searchJobs', 'exportSettings', 'importSettings', 'versions', 'restartToUpdate', 'answerPermission', 'pickFolder', 'refreshModels', 'rules', 'removeRule', 'removeReport']) {
   mc[method] = (...args) => ipcRenderer.invoke('mc:' + method, ...args)
 }
 mc.onUpdate = callback => {

@@ -20,7 +20,7 @@ const choices = {
   textSize: ['normal', 'small', 'large'], notify: [true, false], defaultAgent: Object.keys(names),
   maxRunning: [3, 1, 2, 4, 5, 6, 7, 8], onLimit: ['ask', 'wait', 'stop'], branchPerTask: [false, true],
   openAtLogin: [false, true], startHidden: [false, true], closeAction: ['ask', 'tray', 'quit'],
-  historySize: [300, 100, 1000]
+  historySize: [300, 100, 1000], saveUsage: [true, false]
 }
 
 const object = item => item && typeof item === 'object' && !Array.isArray(item)

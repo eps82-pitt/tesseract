@@ -1,5 +1,6 @@
 'use strict'
 
+const fs = require('node:fs')
 const path = require('node:path')
 const { validId } = require('./agents')
 const { short, limit } = require('./parse')
@@ -75,6 +76,30 @@ function parseUsage(json) {
     }
   }
   return out
+}
+
+// Gemini can only list and search through commands. These run in a shell, so everything but plain names and text is refused.
+// shortcut: no quoted folders, backslashes or quotes in the text; widen it if real tasks need them.
+const folder = String.raw`(?!\S*\.\.)[\w.][\w.\\/-]*`
+const folders = folder + '(?: ' + folder + ')*'
+const looking = new RegExp('^(?:ls(?: ' + folder + ')?'
+  + '|git ls-files(?: -co --exclude-standard)?(?: ' + folders + ')?'
+  + '|git grep(?: --untracked)?(?: -[nilwFE]+)*' + String.raw` '[\w.:/*()\[\]+=,@#][\w .:/*()\[\]+=,@#-]*'` + '(?: -- ' + folders + ')?)$')
+const onlyLooks = command => looking.test(command)
+
+// A Codex parent can refer Gemini to its own user-level instructions. Never trust
+// imports from the project, or grant access to the whole configuration folder.
+function importedInstruction(home, file) {
+  if (!home || !file) return false
+  const dir = path.join(home, '.codex')
+  const name = path.basename(file)
+  if (!/^[\w-]+\.md$/i.test(name) || file !== path.join(dir, name)) return false
+  try {
+    const config = path.join(dir, 'AGENTS.md')
+    const stat = fs.lstatSync(file)
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(config).isFile() || !stat.isFile() || stat.nlink !== 1) return false
+    return fs.readFileSync(config, 'utf8').split(/\r?\n/).some(line => line.trim() === '@' + file)
+  } catch { return false }
 }
 
 function describeTool(name, info) {
@@ -178,4 +203,4 @@ function createStream(callbacks = {}) {
   return { push }
 }
 
-module.exports = { parseModels, modelId, parseUsage, createStream, describeTool }
+module.exports = { parseModels, modelId, parseUsage, createStream, describeTool, onlyLooks, importedInstruction }

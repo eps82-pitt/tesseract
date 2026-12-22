@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events')
 const { PassThrough } = require('node:stream')
 const { createEngine } = require('../src/engine/jobs')
 const play = require('./fixtures/agent')
+const { onlyLooks } = require('../src/engine/gemini')
 
 const modelOf = { codex: 'default', copilot: 'auto', gemini: 'gemini-x' }
 
@@ -251,4 +252,72 @@ test('a refused file change is not listed as changed', t => {
   assert.deepEqual([job().filesChanged, job().steps[0].blocked, job().steps[0].ok], [[], true, false])
   child.notify('item/completed', { item: { ...item, status: 'completed' } })
   assert.deepEqual(job().filesChanged, ['C:\\out\\a.txt'])
+})
+
+test('read-only Gemini may list and search inside the project, and nothing else', t => {
+  const { start, api, project } = setup(t, { geminiMode: 'plan' })
+  const plan = start('gemini')
+  const ask = (command, input = {}) => accepted(plan.child.answers.get(
+    request('gemini', plan.child, command, { rawInput: { CommandLine: command, ...input } })))
+  assert.equal(ask('ls server/tests'), 'yes')
+  assert.equal(ask("git grep --untracked -n 'answerPermission' -- ui src"), 'yes')
+  assert.equal(ask("git grep --untracked -n 'answerPermission' -- ui ../src"), 'no')
+  assert.equal(ask('ls', { Cwd: path.join(project, 'server') }), 'yes')
+  assert.equal(ask('ls', { Cwd: path.dirname(project) }), 'no')
+  assert.equal(ask('npm test'), 'no')
+  api.saveSettings({ geminiMode: 'auto' })
+  const auto = start('gemini')
+  request('gemini', auto.child, 'ls')
+  assert.equal(auto.job().need.command, 'ls')
+})
+
+test('only plain listing and searching counts as looking', () => {
+  for (const command of ['ls', 'ls .', 'ls server\\tests', 'git ls-files', 'git ls-files -co --exclude-standard server/tests',
+    "git grep -n 'def main('", "git grep --untracked -n -i 'a - b' -- src/x-y"]) assert.equal(onlyLooks(command), true, command)
+  for (const command of ['', 'ls ..', 'ls a/../..', 'ls C:\\Users', 'ls /etc', 'ls \\\\host\\share', 'ls ~', 'ls; rm a', 'ls | rm', 'ls\nrm a', 'ls a\n',
+    'ls $(rm a)', 'ls -Recurse', 'ls a b', 'git ls-files && rm a', 'git -c core.pager=x grep a', "git grep -Ocalc 'a'", "git grep '-Ocalc'",
+    "git grep -n --open-files-in-pager=calc 'a'", "git grep --no-index 'a' -- b", "git grep 'a' -- ../b", "git grep 'a'; rm 'b'", "git grep 'a\u2019; rm b'",
+    "git grep 'a' -- src -Ocalc", "git grep 'a' -- src /other", 'git ls-files src ../other',
+    'git grep "$(rm a)"', "git grep 'a|b'", 'rm a']) assert.equal(onlyLooks(command), false, command)
+})
+
+test('Gemini session titles and Codex thread names update a chat without changing its prompt', t => {
+  const { start } = setup(t)
+  const gemini = start('gemini'), codex = start('codex')
+  gemini.child.update({ sessionUpdate: 'session_info_update', title: 'Review task history' })
+  codex.child.notify('thread/name/updated', { threadName: 'Move the approval controls' })
+  assert.equal(gemini.job().title, 'Review task history')
+  assert.equal(codex.job().title, 'Move the approval controls')
+  assert.equal(gemini.job().prompt, 'work')
+  assert.equal(gemini.job().steps.length, 0)
+})
+
+for (const agent of ['copilot', 'codex']) {
+  test(agent + ' consumes chat titles without leaking them into steps, questions or history', t => {
+    const { start, api } = setup(t)
+    const { child, job, id } = start(agent)
+    assert.match(child.prompts[0], /Tesseract title:/)
+    child.say('Tesseract title: Review task history\n\nShould I continue?')
+    child.complete()
+    child.emit('close', 0)
+    assert.equal(api.state().jobs.find(j => j.id === id).title, 'Review task history')
+    assert.equal(job().result, 'Should I continue?')
+    assert.equal(job().need.text, job().result)
+    assert.deepEqual(job().steps.map(s => s.detail), ['Should I continue?'])
+  })
+}
+
+test('a problem with Tesseract in the answer of a read-only agent is reported, and a slash command stays as it is', t => {
+  const { start, api, project, children } = setup(t, { geminiMode: 'plan' })
+  const { id, child } = start('gemini')
+  assert.match(child.prompts[0], /work[^]*"Tesseract problem:"/)
+  child.say('Reviewed.\n\nTesseract problem: I cannot list files.')
+  child.complete()
+  child.emit('close', 0)
+  const [report] = api.state().reports
+  assert.deepEqual([report.text, report.task, report.agent, report.readOnly], ['I cannot list files.', id, 'gemini', true])
+  assert.equal(api.removeReport(report.id).ok, true)
+  assert.deepEqual(api.state().reports, [])
+  api.start({ project, agent: 'copilot', model: 'auto', prompt: '/review' })
+  assert.equal(children.at(-1).prompts[0], '/review')
 })

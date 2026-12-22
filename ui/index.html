@@ -6,9 +6,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tesseract</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="conversation.css">
   <script defer src="sample.js"></script>
   <script defer src="app.js"></script>
   <script defer src="composer.js"></script>
+  <script defer src="conversation.js"></script>
   <script defer src="job.js"></script>
   <script defer src="controls.js"></script>
   <script defer src="files.js"></script>
@@ -40,10 +42,10 @@
       </div>
     </div>
     <section class="usage" aria-label="Usage today">
-      <h2>Usage today</h2>
       <div id="usage"></div>
     </section>
     <button id="app-update" data-icon="refresh" aria-label="Restart to update" title="Restart to update" hidden><span>Restart to update</span></button>
+    <button id="problems" data-icon="question" hidden><span></span></button>
     <button id="settings" data-icon="settings" aria-label="Settings" title="Settings"><span>Settings</span></button>
   </nav>
 
@@ -78,15 +80,15 @@
       <button id="toggle-shell" class="icon" data-icon="run" title="Toggle terminal (Ctrl+`)" aria-label="Toggle terminal" aria-expanded="false" aria-controls="terminal"></button>
     </div>
     <div id="feed" role="tabpanel" tabindex="-1" aria-labelledby="tasks-tab">
+      <div id="earlier-tools">
+        <input id="job-search" type="search" placeholder="Search tasks and messages" aria-label="Search tasks and messages" maxlength="4000" autocomplete="off">
+        <span id="job-search-status" class="muted" role="status"></span>
+      </div>
       <section id="attention"><h2>Needs you <span></span></h2></section>
       <section id="running"><h2>Running <span></span></h2></section>
       <section id="recent"><h2>Since you left <span></span></h2></section>
       <section id="earlier">
         <h2>Earlier <span></span></h2>
-        <div id="earlier-tools">
-          <input id="job-search" type="search" placeholder="Search past tasks" aria-label="Search past tasks" autocomplete="off">
-          <span id="job-search-status" class="muted" role="status"></span>
-        </div>
         <div id="earlier-list"></div>
         <button id="more" class="muted" hidden>Show more</button>
       </section>
@@ -183,8 +185,15 @@
       <h1 id="title"></h1>
       <div class="meta"><span id="status"></span><span id="elapsed"></span></div>
     </header>
+    <div id="stall-warning" role="status" hidden>
+      <span></span><button type="button">See step</button>
+    </div>
     <div id="review" tabindex="0" aria-label="Task details">
       <section id="loading" class="muted" role="status" hidden></section>
+      <details id="original-prompt" hidden>
+        <summary class="muted" data-icon="right">Original prompt</summary>
+        <p></p>
+      </details>
       <section id="parent-link" aria-label="Parent task" hidden></section>
       <section id="worktree-bar" aria-label="Task branch" hidden>
         <div class="wt-head">
@@ -202,12 +211,11 @@
       </section>
       <section id="question" hidden>
         <h2 data-icon="bell"></h2><p></p>
-        <pre id="asked" hidden></pre>
-        <small id="asked-rule" hidden></small>
         <div id="limit-actions" hidden></div>
         <p id="limit-error" class="error" role="alert"></p>
         <small id="read-only" hidden></small>
       </section>
+      <section id="conversation" hidden></section>
       <section id="outcome"><h2>Result</h2><div id="result"></div></section>
       <section id="subagents-section" hidden><h2>Subagents <span id="subagent-total"></span></h2><div id="subagents-list"></div></section>
       <section id="changes"><h2>Files changed <span id="total"></span></h2><p id="scope" class="muted"></p><div id="files"></div></section>
@@ -215,6 +223,15 @@
     </div>
     <footer>
       <div id="follow">
+        <section id="approval" aria-labelledby="approval-title" hidden>
+          <div class="approval-details">
+            <h2 id="approval-title" data-icon="approval">Needs approval</h2>
+            <p></p>
+            <pre id="asked"></pre>
+            <small id="asked-rule" hidden></small>
+          </div>
+          <div id="approval-actions"></div>
+        </section>
         <form id="reply">
           <textarea rows="1" id="message" placeholder="Send a message" aria-label="Send a message" required></textarea>
           <button class="primary" data-icon="up" title="Send (Enter)" aria-label="Send"></button>

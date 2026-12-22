@@ -1,5 +1,8 @@
 'use strict'
 
+const { saveContext } = require('../src/engine/savings')
+const { askForTitle } = require('../src/engine/titles')
+const { askForReports } = require('../src/engine/reports')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -145,7 +148,7 @@ test('command lines for all four agents with switch on vs off, and no token in a
   assert.equal(JSON.parse(claudeCfg).mcpServers.tesseract.env.ELECTRON_RUN_AS_NODE, '1')
   const cPrompt = JSON.parse(cChild.stdin.read()).message.content
   assert.ok(!cPrompt.includes(cToken))
-  assert.ok(cPrompt.split(/\s+/).length < 220)
+  assert.ok(cPrompt.replace(saveContext + askForTitle + askForReports, '').split(/\s+/).length < 220)
   assert.match(cPrompt, /hand out work without being asked/)
   cChild.send({ type: 'system', subtype: 'init', session_id: 'abc' })
   await new Promise(done => setTimeout(done, 20))
@@ -683,7 +686,38 @@ test('a tool that takes too long is ended with everything it started', async () 
   assert.deepEqual(spawned[1].args, ['/PID', '77', '/T', '/F'])
 })
 
-test('read-only Gemini is told that commands are off, and can still use subagents', async t => {
+test('Gemini helpers can read only explicitly imported user instructions without approval', async t => {
+  const { home, data, project, children, open } = fixture(t)
+  const config = path.join(home, '.codex'), file = path.join(config, 'RTK.md')
+  fs.mkdirSync(config)
+  fs.writeFileSync(file, 'Instructions')
+  fs.writeFileSync(path.join(config, 'AGENTS.md'), '@' + file + '\n')
+  fs.writeFileSync(path.join(data, 'models.json'), JSON.stringify({ 'gemini/default': [{ id: 'gemini-test', name: 'Gemini Test', efforts: [] }] }))
+  const { api } = open()
+  api.start({ project, agent: 'codex', model: 'default', prompt: 'lead', subagents: true })
+  const { MC_SUBAGENT_PIPE: pipe, MC_SUBAGENT_TOKEN: token } = children.at(-1).options.env
+  const res = await sendPipe(pipe, { token, call: 'start_subagent',
+    args: { agent: 'gemini', title: 'Inspect titles', task: 'Read ' + file, readOnly: true } })
+  assert.ok(res.ok, res.error)
+  const child = children.at(-1), job = () => api.job(res.result.id)
+  const ask = Path => child.ask('session/request_permission', { sessionId: 'session',
+    options: [{ kind: 'allow_once', optionId: 'allow' }, { kind: 'reject_once', optionId: 'deny' }],
+    toolCall: { toolCallId: 'read', name: 'read_file', kind: 'read', rawInput: { Path } } })
+  assert.equal(child.answers.get(ask(file)).outcome.optionId, 'allow')
+  assert.equal(job().need, null)
+  child.update({ sessionUpdate: 'session_info_update', title: 'Different title' })
+  assert.equal(job().title, 'Inspect titles')
+  for (const other of [path.join(config, 'other.md'), path.join(home, 'RTK.md'), path.join(config, 'auth.json')]) {
+    fs.writeFileSync(other, 'Private')
+    fs.writeFileSync(path.join(project, 'AGENTS.md'), '@' + other)
+    const request = ask(other)
+    assert.equal(child.answers.has(request), false)
+    assert.equal(job().need.kind, 'approval')
+    api.answerPermission({ id: res.result.id, request, choice: 'deny' })
+  }
+})
+
+test('read-only Gemini is told which commands it may run, and can still use subagents', async t => {
   const { api, start, project, children } = fixture(t)
   start()
   const list = children.find(c => c.args.includes('models'))
@@ -698,9 +732,127 @@ test('read-only Gemini is told that commands are off, and can still use subagent
     return { text: child.prompts[0], mode: child.params('session/set_mode').modeId, token: child.options.env.MC_SUBAGENT_TOKEN }
   }
   const plan = run('plan'), auto = run('auto')
-  assert.match(plan.text, /Commands are turned off/)
+  assert.match(plan.text, /This task is read-only[^]*git ls-files/)
   assert.ok(plan.token)
   assert.deepEqual([plan.mode, auto.mode], ['plan', 'auto'])
-  assert.doesNotMatch(auto.text, /Commands are turned off/)
+  assert.doesNotMatch(auto.text, /This task is read-only/)
   assert.ok(auto.token)
+})
+
+test('broker capacity on list/start/wait, partial wait wakeup without repeated full results, and stuck field', async t => {
+  const { api, project, children } = fixture(t)
+  const parent = api.start({ project, agent: 'claude', model: 'opus', prompt: 'lead', subagents: true })
+  const pChild = children[0]
+  const pipe = pChild.options.env.MC_SUBAGENT_PIPE
+  const token = pChild.options.env.MC_SUBAGENT_TOKEN
+  const call = (name, args = {}) => sendPipe(pipe, { token, call: name, args })
+
+  // Prompt mentions concise output, no duplicate work, and avoiding repeated polling.
+  const prompt = subagentPrompt()
+  assert.match(prompt, /hand out work without being asked/)
+  assert.match(prompt, /Do not duplicate/i)
+  assert.match(prompt, /concise/i)
+  assert.match(prompt, /polling repeatedly/i)
+  assert.ok(prompt.split(/\s+/).length < 150)
+
+  // Initial list_subagents reports empty capacity.
+  const listed0 = await call('list_subagents')
+  assert.equal(listed0.ok, true)
+  assert.deepEqual(listed0.result.capacity, { active: 0, maxActive: 3, started: 0, maxTotal: 10, remaining: 10 })
+
+  // Start two children and verify capacity updates.
+  const s1 = await call('start_subagent', { agent: 'codex', title: 'First', task: 'Do 1' })
+  assert.equal(s1.ok, true)
+  assert.deepEqual(s1.result.capacity, { active: 1, maxActive: 3, started: 1, maxTotal: 10, remaining: 9 })
+  const c1 = children[1]
+
+  const s2 = await call('start_subagent', { agent: 'copilot', title: 'Second', task: 'Do 2' })
+  assert.equal(s2.ok, true)
+  assert.deepEqual(s2.result.capacity, { active: 2, maxActive: 3, started: 2, maxTotal: 10, remaining: 8 })
+  assert.deepEqual(api.job(parent.id).capacity, s2.result.capacity)
+  const c2 = children[2]
+
+  // Wait for both; finish only c1 -> should return promptly with allDone: false and full result for c1 only.
+  const wait1Promise = call('wait_for_subagents', { ids: [s1.result.id, s2.result.id] })
+  setTimeout(() => {
+    c1.say('First result body')
+    c1.complete()
+    c1.finish(0)
+  }, 30)
+  const wait1 = await wait1Promise
+  assert.equal(wait1.ok, true)
+  assert.equal(wait1.result.allDone, false)
+  assert.deepEqual(wait1.result.capacity, { active: 1, maxActive: 3, started: 2, maxTotal: 10, remaining: 8 })
+  const r1 = wait1.result.results.find(r => r.id === s1.result.id)
+  const r2 = wait1.result.results.find(r => r.id === s2.result.id)
+  assert.equal(r1.done, true)
+  assert.equal(r1.result, 'First result body')
+  assert.equal(r2.done, false)
+  assert.equal(r2.result, undefined)
+
+  // Single-finished-child retrieval still returns the full result with allDone: true.
+  const single = await call('wait_for_subagents', { ids: [s1.result.id] })
+  assert.equal(single.ok, true)
+  assert.equal(single.result.allDone, true)
+  assert.equal(single.result.results[0].result, 'First result body')
+
+  // Waiting again on [s1, s2] blocks until c2 completes (no busy loop on already-done s1), then returns both full results.
+  let wait2Resolved = false
+  const wait2Promise = call('wait_for_subagents', { ids: [s1.result.id, s2.result.id] }).then(res => {
+    wait2Resolved = true
+    return res
+  })
+  await new Promise(done => setTimeout(done, 40))
+  assert.equal(wait2Resolved, false)
+  c2.say('Second result body')
+  c2.complete()
+  c2.finish(0)
+  const wait2 = await wait2Promise
+  assert.equal(wait2.ok, true)
+  assert.equal(wait2.result.allDone, true)
+  assert.deepEqual(wait2.result.capacity, { active: 0, maxActive: 3, started: 2, maxTotal: 10, remaining: 8 })
+  assert.deepEqual(api.state().jobs.find(j => j.id === parent.id).capacity, wait2.result.capacity)
+  assert.equal(wait2.result.results.find(r => r.id === s1.result.id).result, 'First result body')
+  assert.equal(wait2.result.results.find(r => r.id === s2.result.id).result, 'Second result body')
+
+  // Broker direct capacity() API + stuck propagation in subagentResult.
+  const { createBroker } = require('../src/engine/broker')
+  const fakeJobs = new Map([
+    ['parent', { id: 'parent', agent: 'claude', status: 'running' }],
+    ['child-done', { id: 'child-done', parentId: 'parent', subagent: true, agent: 'codex', model: 'default', title: 'Old', status: 'failed', result: 'full old text', stuck: { count: 3, reason: 'loop' } }],
+    ['child-run', { id: 'child-run', parentId: 'parent', subagent: true, agent: 'codex', model: 'default', title: 'Run', status: 'running', now: 'working' }]
+  ])
+  let fullReads = 0
+  const broker = createBroker({
+    data: path.join(project, '.tmp-broker'), windows: true, agents: [],
+    store: { jobs: fakeJobs, full: id => { fullReads++; return fakeJobs.get(id) } },
+    active: new Map([['parent', { parentId: null, subagent: false }], ['child-run', { parentId: 'parent', subagent: true }]]),
+    models: { list: () => [], options: () => [], shown: () => true, valid: () => true },
+    limits: { state: () => ({}) }, enabled: () => true, accountState: () => 'connected',
+    profile: () => null, isReadOnlyJob: () => false, run: () => ({ ok: true })
+  })
+  assert.deepEqual(broker.capacity('parent'), { active: 1, maxActive: 3, started: 2, maxTotal: 10, remaining: 8 })
+  const { token: tok, pipe: testPipe } = broker.mintSubagentToken('parent')
+  const stuckRes = await sendPipe(testPipe, { token: tok, call: 'wait_for_subagents', args: { ids: ['child-done'] } })
+  assert.equal(stuckRes.ok, true)
+  assert.equal(stuckRes.result.allDone, true)
+  assert.deepEqual(stuckRes.result.results[0].stuck, { count: 3, reason: 'loop' })
+  assert.deepEqual(stuckRes.result.capacity, { active: 1, maxActive: 3, started: 2, maxTotal: 10, remaining: 8 })
+
+  // Partial poll on already-done child omits repeated full result and skips disk read.
+  fullReads = 0
+  const partialWait = sendPipe(testPipe, { token: tok, call: 'wait_for_subagents', args: { ids: ['child-done', 'child-run'] } })
+  await new Promise(done => setTimeout(done, 20))
+  broker.revokeSubagentToken('parent')
+  const partialRes = await partialWait
+  assert.equal(partialRes.ok, true)
+  assert.equal(partialRes.result.allDone, false)
+  assert.equal(fullReads, 0)
+  const doneEntry = partialRes.result.results.find(r => r.id === 'child-done')
+  assert.equal(doneEntry.result, undefined)
+  assert.equal(doneEntry.resultOmitted, true)
+  assert.deepEqual(doneEntry.stuck, { count: 3, reason: 'loop' })
+  broker.close()
+
+  pChild.finish(0)
 })

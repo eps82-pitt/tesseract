@@ -111,7 +111,7 @@ function duration(ms) {
   return Math.floor(mins/1440) + ' d';
 }
 // A task waiting for permission is still running.
-const needsYou = j => j.status === 'needs-you' || j.need?.kind === 'approval';
+const needsYou = j => j.status === 'needs-you' || j.need?.kind === 'approval' || (j.status === 'running' && !!j.stuck);
 const timestamp = j => j.status === 'running' ? j.started : j.ended || j.lastActivity;
 function age(j) {
   const time = duration(Date.now() - date(timestamp(j)));
@@ -126,17 +126,18 @@ const plain = text => text.replace(/\[([^\]]+)\]\([^)]*\)?/g,'$1').replace(/\*\*
 function preview(j) {
   if (j.status === 'queued') return j.now || 'Waiting for a free slot';
   if (j.need) return j.need.text;
+  if (j.stuck) return j.stuck.message;
   if (j.status === 'running') return idle(j) || j.now || 'Starting…';
   return plain((j.result || j.now || j.steps.at(-1)?.text || 'No result').trim().split('\n')[0]);
 }
 function stateLabel(el, j) {
-  const name = j.need?.kind || j.status;
+  const name = j.need?.kind || (j.stuck && j.status === 'running' ? 'stuck' : j.status);
   const label = {done:'Done',running:'Running',queued:'Queued',question:'Needs a choice',approval:'Needs approval',
-    limit:'Limit reached','needs-you':'Needs you',failed:'Failed',stopped:'Stopped'}[name];
+    limit:'Limit reached',stuck:'May be stuck','needs-you':'Needs you',failed:'Failed',stopped:'Stopped'}[name];
   if (el.dataset.state === name) return;
   el.dataset.state = name;
-  el.className = 'state ' + (j.need ? 'waiting' : j.status);
-  el.replaceChildren(icon(name === 'stopped' ? 'stop' : name), label || 'Needs you');
+  el.className = 'state ' + (needsYou(j) ? 'waiting' : j.status);
+  el.replaceChildren(icon(name === 'stuck' ? 'bell' : name === 'stopped' ? 'stop' : name), label || 'Needs you');
 }
 
 let data, selected, filter = '', left = date(bridge.left || storage('left') || Date.now());
@@ -524,7 +525,9 @@ function updateRow(row,j,meta) {
   write(row.children[2],age(j));
   row.children[2].title = new Date(timestamp(j)).toLocaleString();
   write(row.children[3],preview(j));
-  const summary = subagentSummary(info.subCount, info.runningCount);
+  const summary = j.capacity && j.status === 'running'
+    ? j.capacity.active + '/' + j.capacity.maxActive + ' running · ' + j.capacity.remaining + ' starts left'
+    : subagentSummary(info.subCount, info.runningCount);
   write(row.children[4], [modelName(j), projectName(j.project), summary].filter(Boolean).join(' · '));
   stateLabel(row.children[5],j);
   row.setAttribute('aria-pressed', selected === j.id);
@@ -558,21 +561,22 @@ let searchMatches = null, searchSeq = 0, searchTimer;
 const jobSearch = $('#job-search'), jobSearchStatus = $('#job-search-status');
 jobSearch.oninput = () => {
   clearTimeout(searchTimer);
+  const seq = ++searchSeq;
   const text = jobSearch.value.trim();
   if (!text) {
-    ++searchSeq;
     searchMatches = null;
+    conversationView?.search('');
     write(jobSearchStatus,'');
     earlierLimit = pageSize;
     feed();
     return;
   }
   searchTimer = setTimeout(async () => {
-    const seq = ++searchSeq;
     const res = await attempt(() => bridge.searchJobs(text),false,jobSearchStatus);
     if (seq !== searchSeq) return;
     if (!res?.ok) return;
     searchMatches = new Set(res.ids || []);
+    conversationView?.search(text);
     earlierLimit = pageSize;
     feed();
   }, 200);
@@ -673,7 +677,8 @@ function buildFamilies(jobsMap) {
 }
 function feed() {
   const {trees, queued: standaloneQueued} = buildFamilies(jobs);
-  const queued = standaloneQueued.filter(j => !filter || j.project === filter);
+  $('#earlier-tools').hidden = !jobs.size;
+  const queued = standaloneQueued.filter(j => (!filter || j.project === filter) && (!searchMatches || searchMatches.has(j.id)));
   const buckets = groups.map(() => []);
   for (const [, {members, order}] of trees) {
     const has = status => members.some(j => j.status === status);
@@ -682,7 +687,7 @@ function feed() {
     const latest = Math.max(...members.map(j => date(timestamp(j))));
     // A search lists every finished match in one place, next to the search box.
     const index = waits ? 0 : (has('running') || has('queued')) ? 1 : latest >= left && !searchMatches ? 2 : 3;
-    if (index === 3 && searchMatches && !members.some(j => searchMatches.has(j.id))) continue;
+    if (!waits && searchMatches && !members.some(j => searchMatches.has(j.id))) continue;
     buckets[index].push({family:order, latest});
   }
   const shown = new Set();
@@ -693,16 +698,12 @@ function feed() {
       queued.sort((a,b) => date(a.lastActivity)-date(b.lastActivity));
       for (const j of queued) list.push({family:[{job:j, depth:0, hasChildren:false, subCount:0, runningCount:0, guides:[]}]});
     }
-    section.hidden = name === 'earlier' && !!searchMatches ? false : !list.length;
+    section.hidden = !list.length;
     const tasks = list.flatMap(f => f.family.map(e => e.job));
     const count = name === 'attention' ? tasks.filter(needsYou).length :
       name === 'running' ? tasks.filter(j => ['running','queued'].includes(j.status)).length : tasks.length;
     write(section.querySelector('h2 span'),String(count));
     if (name === 'earlier') $('#more').hidden = count <= earlierLimit;
-    if (name === 'earlier' && searchMatches) {
-      const found = tasks.filter(j => searchMatches.has(j.id)).length;
-      write(jobSearchStatus,found ? found + (found === 1 ? ' match' : ' matches') : 'No matches');
-    }
     const host = name === 'earlier' ? $('#earlier-list') : section;
     let next = name === 'earlier' ? host.firstElementChild : section.querySelector('h2').nextElementSibling;
     let remaining = name === 'earlier' ? earlierLimit : tasks.length;
@@ -720,6 +721,10 @@ function feed() {
       });
     }
   });
+  if (searchMatches) {
+    const found = [...searchMatches].filter(id => jobs.has(id) && (!filter || jobs.get(id).project === filter)).length;
+    write(jobSearchStatus,found ? found + (found === 1 ? ' match' : ' matches') : 'No matches');
+  }
   for (const [id,row] of rows) {
     if (!shown.has(id)) {
       row.remove();
@@ -750,6 +755,10 @@ function render() {
   document.documentElement.dataset.density = data.settings.density || 'comfortable';
   document.documentElement.dataset.size = data.settings.textSize;
   $('#app-update').hidden = !data.appUpdate?.ready;
+  const problems = data.reports?.length || 0, found = $('#problems');
+  found.hidden = !problems;
+  found.title = problems + (problems === 1 ? ' reported problem' : ' reported problems');
+  write(found.querySelector('span'), found.title);
   updateShortcutLabels();
   if (filter && !data.projects.some(p => p.path === filter)) filter = '';
   if (!jobs.has(selected)) closeTask(false);

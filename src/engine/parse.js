@@ -3,6 +3,8 @@
 const { StringDecoder } = require('node:string_decoder')
 const path = require('node:path')
 const { validId, names } = require('./agents')
+const { setTitle, answerText } = require('./titles')
+const { appendMessage, keepAnswer } = require('./conversation')
 
 const now = () => new Date().toISOString()
 const string = value => typeof value === 'string' ? value : ''
@@ -144,6 +146,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
   }
   function step(kind, text, detail, ok = null) {
     job.now = short(text)
+    if (kind === 'say' && ok) appendMessage(job, 'assistant', detail, job.lastActivity)
     const item = { at: job.lastActivity, kind, text: job.now, detail: limit(detail), ok }
     const dropped = addStep(job, item)
     if (dropped) {
@@ -152,6 +155,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     return item
   }
   function say(text) {
+    text = answerText(job, string(text))
     if (!string(text).trim()) return
     if (job.agent === 'claude') checkLimit(text)
     job.result = text
@@ -195,7 +199,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       usage(row.usage, row.total_cost_usd)
       if (row.is_error || (row.subtype && row.subtype !== 'success')) {
         error(row.result || row.errors?.[0])
-      } else if (string(row.result)) job.result = row.result
+      } else if (string(row.result)) job.result = answerText(job, row.result) || job.result
       return
     }
     if (row.type !== 'assistant' && row.type !== 'user') return
@@ -257,8 +261,13 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     }
   }
   function live({ key, kind, text, detail, ok, done, blocked, file }) {
+    if (kind === 'say') {
+      text = detail = answerText(job, detail, !done)
+      if (!text) return
+    }
     text = short((blocked ? 'Blocked: ' : '') + text)
     const item = calls.get(key) || step(kind, text, detail)
+    if (kind === 'say' && done && ok) appendMessage(job, 'assistant', detail, item.at)
     Object.assign(item, { text, detail: limit(detail), ok, ...(blocked ? { blocked } : {}) })
     job.now = text
     if (done) calls.delete(key)
@@ -274,7 +283,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       job.usage.output += row.usage.output
     }
     if (row.type !== 'result') return
-    if (row.ok) job.result = row.text
+    if (row.ok) job.result = answerText(job, row.text)
     else error(row.error)
   }
   // The rows of a Gemini helper's log.
@@ -294,7 +303,11 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       job.lastActivity = now()
       const add = ['codex', 'free'].includes(job.agent) ? codex : talk
       // Text put together from pieces can hold a secret that no single piece showed.
-      for (const next of events.host.row(row)) add(events.sanitize ? JSON.parse(JSON.stringify(next, events.sanitize)) : next)
+      for (const next of events.host.row(row)) {
+        const event = events.sanitize ? JSON.parse(JSON.stringify(next, events.sanitize)) : next
+        if (event.type === 'title') setTitle(job, event.title)
+        else add(event)
+      }
       return changed()
     }
     if (!row || (!gemini && typeof row.type !== 'string')) return
@@ -336,6 +349,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       if (!stopped && code !== 0 && !failed) error(stderr.trim() || 'The agent exited with code ' + code)
       if (failed) checkLimit(stderr)
       finish(job, stopped ? 'stopped' : failed ? 'failed' : 'done', at, usageError)
+      keepAnswer(job)
     }
   }
 }

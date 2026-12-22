@@ -1,5 +1,8 @@
 'use strict'
 
+const { saveContext } = require('../src/engine/savings')
+const { askForTitle } = require('../src/engine/titles')
+const { askForReports } = require('../src/engine/reports')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -58,6 +61,67 @@ function fixture(t, { onSpawn } = {}) {
   })
   return { ...open(), home, data, jobsDir, files, project, env, write, other, open, children, updates, notices }
 }
+
+test('saving usage respects explicit effort, opt-out and saved automatic selection', t => {
+  const { api, project, children, open } = fixture(t)
+  const start = effort => api.start({ project, agent: 'claude', model: 'opus', effort, prompt: 'Review the project' })
+  const first = start('')
+  assert.equal(api.job(first.id).effort, 'medium')
+  assert.equal(api.state().settings.modelByProject[project].effort, '')
+  assert.ok(JSON.parse(children[0].stdin.read()).message.content.includes(saveContext))
+  assert.equal(api.job(start('xhigh').id).effort, 'xhigh')
+  api.saveSettings({ saveUsage: false })
+  assert.equal(api.job(start('').id).effort, '')
+  assert.ok(!JSON.parse(children[2].stdin.read()).message.content.includes(saveContext))
+  assert.equal(open().api.state().settings.saveUsage, false)
+})
+
+test('repeated failures alert once, stay steerable and recover without ending the task', t => {
+  const { api, project, children, notices } = fixture(t)
+  const { id } = api.start({ project, agent: 'claude', model: 'opus', prompt: 'Review' })
+  const read = (n, ok) => {
+    children[0].send({ type: 'assistant', message: { content: [
+      { type: 'tool_use', id: String(n), name: 'Read', input: { file_path: n + '.js' } }] } })
+    children[0].send({ type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: String(n), is_error: !ok, content: ok ? 'Found' : 'file does not exist' }] } })
+  }
+  for (let i = 0; i < 7; ++i) read(i, false)
+  assert.equal(api.job(id).stuck.count, 7)
+  assert.equal(api.job(id).status, 'running')
+  assert.equal(api.job(id).need, null)
+  assert.deepEqual(notices, [id])
+  read(8, true)
+  assert.equal(api.job(id).stuck, undefined)
+  for (let i = 9; i < 14; ++i) read(i, false)
+  assert.equal(api.job(id).stuck.count, 5)
+  assert.deepEqual(notices, [id])
+  children[0].emit('close', 1)
+  assert.equal(api.job(id).stuck, undefined)
+})
+
+test('search finds live and archived conversation turns after step eviction, excluding tool output', async t => {
+  const { api, project, children, open } = fixture(t)
+  const { id } = api.start({ project, agent: 'codex', model: 'default', prompt: 'First' })
+  const child = children[0]
+  const tools = n => {
+    for (let i = 0; i < n; i++) child.notify('item/completed', {item:{
+      id: 't' + i, type:'commandExecution', command:'tool-only-word', status:'completed', exitCode:0 }})
+  }
+  tools(55)
+  child.say('Previous answer')
+  assert.equal((await api.reply({ id, text: 'Follow-up phrase' })).ok, true)
+  assert.deepEqual((await api.searchJobs('follow-UP')).ids, [id])
+  tools(510)
+  child.say('Final answer')
+  child.complete()
+  child.emit('close', 0)
+  const next = open().api
+  assert.equal(next.state().jobs[0].messages, undefined)
+  assert.deepEqual(next.job(id).messages.map(m => m.text), ['Previous answer', 'Follow-up phrase', 'Final answer'])
+  assert.deepEqual((await next.searchJobs('Previous answer')).ids, [id])
+  assert.deepEqual((await next.searchJobs('follow-up phrase')).ids, [id])
+  assert.deepEqual((await next.searchJobs('tool-only-word')).ids, [])
+})
 
 test('known projects only, strict settings, job ID checks and no shell injection', async t => {
   const { api, project, other, env, children, home } = fixture(t)
@@ -171,8 +235,8 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   const child = children[0]
   assert.match(child.file, /cmd.exe$/)
   assert.match(expanded(child), /Bash\(npm test:\*\).*PowerShell\(rtk npm test:\*\)/)
-  assert.equal(expanded(child).replace(/ --allowedTools .*(?= --dis)/, ''), '""%MC_LAUNCHER%" -p --output-format stream-json --input-format stream-json --permission-prompt-tool stdio --verbose --permission-mode auto --model opus --disallowedTools Agent,Task,AskUserQuestion"')
-  assert.equal(JSON.parse(child.stdin.read()).message.content, prompt)
+  assert.equal(expanded(child).replace(/ --allowedTools .*(?= --dis)/, ''), '""%MC_LAUNCHER%" -p --output-format stream-json --input-format stream-json --permission-prompt-tool stdio --verbose --permission-mode auto --model opus --effort medium --disallowedTools Agent,Task,AskUserQuestion"')
+  assert.equal(JSON.parse(child.stdin.read()).message.content, prompt + saveContext + askForTitle + askForReports)
   assert.equal(child.options.cwd, project)
   assert.equal(child.options.env.MISSION_CONTROL_JOB, id)
   assert.equal(child.options.env.OTHER, 'ok')
@@ -198,7 +262,7 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   api.saveSettings({ notify: false, claudeMode: 'plan' })
   assert.equal(api.reply({ id, text: prompt }).ok, true)
   assert.equal(api.state().jobs[0].steps.length, 51)
-  assert.match(expanded(children[1]), /plan --model opus --resume abc-123 --disallowedTools Agent,Task,AskUserQuestion"$/)
+  assert.match(expanded(children[1]), /plan --model opus --effort medium --resume abc-123 --disallowedTools Agent,Task,AskUserQuestion"$/)
   assert.equal(JSON.parse(children[1].stdin.read()).message.content, prompt)
   children[1].send({ type: 'result', result: 'OK', usage: { input_tokens: 3, output_tokens: 2 } })
   children[1].emit('close', 0)
@@ -304,7 +368,7 @@ test('attachments survive queued starts and replies, with paths outside the cmd 
   const folder = path.join(dir, id)
   const notePath = path.join(folder, note.id + '.txt')
   const suffix = '\n\nAttached files:\n' + image.name + ': ' + path.join(folder, image.id + '.PNG') + '\nsummary.txt: ' + notePath
-  assert.deepEqual(children[1].prompts, [task.prompt + suffix])
+  assert.deepEqual(children[1].prompts, [task.prompt + saveContext + askForTitle + askForReports + suffix])
   assert.deepEqual(children[1].params('turn/start').input[1], { type: 'localImage', path: path.join(folder, image.id + '.PNG') })
   children[1].complete()
   children[1].emit('close', 0)
@@ -453,14 +517,14 @@ test('only app jobs take slots, and changes to maxRunning drain the queue in ord
   assert.equal(api.job(ids[2]).status, 'stopped')
   assert.equal(children.length, 1)
   api.saveSettings({ maxRunning: 2 })
-  assert.equal(JSON.parse(children[1].stdin.read()).message.content, 'two'.repeat(150))
+  assert.equal(JSON.parse(children[1].stdin.read()).message.content, 'two'.repeat(150) + saveContext + askForTitle + askForReports)
   api.saveSettings({ maxRunning: 1 })
   children[0].emit('close', 0)
   assert.equal(children.length, 2)
   children[1].emit('error', Error('Failed'))
-  assert.equal(JSON.parse(children[2].stdin.read()).message.content, 'four')
+  assert.equal(JSON.parse(children[2].stdin.read()).message.content, 'four' + saveContext + askForTitle + askForReports)
   api.saveSettings({ maxRunning: 8 })
-  assert.equal(JSON.parse(children[3].stdin.read()).message.content, 'five')
+  assert.equal(JSON.parse(children[3].stdin.read()).message.content, 'five' + saveContext + askForTitle + askForReports)
 })
 
 test('queued replies restore history and sandbox, queued jobs restart stopped', t => {

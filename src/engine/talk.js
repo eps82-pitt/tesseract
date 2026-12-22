@@ -5,7 +5,7 @@ const path = require('node:path')
 const { createRequests, denials, tooLate } = require('./approvals')
 const { describe } = require('./parse')
 const { imageType } = require('./files')
-const { modelId, describeTool } = require('./gemini')
+const { modelId, describeTool, onlyLooks } = require('./gemini')
 
 const fail = error => ({ ok: false, error })
 const string = value => typeof value === 'string' ? value : ''
@@ -63,6 +63,7 @@ function codex({ settings, call, send, emit, finish, request, thread: resume, cw
     },
     notice(method, params) {
       if (params?.threadId !== thread) return
+      if (method === 'thread/name/updated') emit({ type: 'title', title: params.threadName })
       if (method === 'turn/started') turn = params.turn.id
       // A continued session first repeats the count of its last turn.
       if (method === 'thread/tokenUsage/updated' && params.turnId === turn) {
@@ -115,7 +116,7 @@ function codex({ settings, call, send, emit, finish, request, thread: resume, cw
 }
 
 // Agent Client Protocol, spoken by Gemini and Copilot.
-function acp({ agent, name, settings, call, send, emit, finish, request, thread: resume, cwd, server }) {
+function acp({ agent, name, settings, call, send, emit, finish, request, thread: resume, cwd, server, readOnly, canReadInstruction }) {
   const tools = new Map(), refused = new Set()
   let session = '', live = false, prompts = 0, message = '', text = '', part = 0, unanswered = '', result = '', failed = ''
 
@@ -153,6 +154,7 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
   }
 
   function update(u) {
+    if (u.sessionUpdate === 'session_info_update') return emit({ type: 'title', title: u.title })
     if (u.sessionUpdate === 'agent_message_chunk') {
       // Copilot's own notices, such as a cancelled turn, carry no message ID.
       if (agent === 'copilot' && !u.messageId) return
@@ -259,6 +261,12 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
       }
       if (server && tool.name === 'call_mcp_tool' && input.ServerName === server.name && ownTools.includes(input.ToolName)) return answer(true)
       const command = commandOf(input)
+      if (agent === 'gemini' && tool.name === 'read_file' && tool.kind === 'read' && !command
+        && Object.keys(input).every(key => ['Path', 'StartLine', 'EndLine'].includes(key))
+        && canReadInstruction?.(clean(input.Path))) return answer(true)
+      const from = path.relative(cwd, path.resolve(cwd, place))
+      const inside = !path.isAbsolute(from) && from.split(path.sep)[0] !== '..'
+      if (readOnly && agent === 'gemini' && tool.name === 'run_command' && inside && onlyLooks(command)) return answer(true)
       const file = clean(input.Path || input.path || input.AbsolutePath || tool.locations?.[0]?.path)
       const label = labels[command ? 'execute' : tool.kind] || 'Tool'
       request(id, { tool: label, file: command ? '' : file, reading: ['read', 'search', 'fetch'].includes(tool.kind),
@@ -280,7 +288,7 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
 }
 
 // Holds the conversation with one agent over JSON-RPC: starts the turn, passes on its permission requests and adds messages while it works.
-function createTalk({ agent, name, stdin, cwd, session, settings, server, readOnly, everything, rules, saveRule, show, stop, wait }) {
+function createTalk({ agent, name, stdin, cwd, session, settings, server, readOnly, canReadInstruction, everything, rules, saveRule, show, stop, wait }) {
   const requests = createRequests({ show, wait })
   const calls = new Map()
   // Commands the user always allowed that could not be saved.
@@ -301,7 +309,7 @@ function createTalk({ agent, name, stdin, cwd, session, settings, server, readOn
   }
   function request(id, { tool, command, file = '', reason, rule = '', reading = false }, reply) {
     if (everything) return reply(true)
-    if (readOnly && !reading) return reply(false, 'This task is read-only. Do not change anything or run commands. Describe the change instead and give your full answer.')
+    if (readOnly && !reading) return reply(false, 'This task is read-only. Do not change anything or run ' + (agent === 'gemini' ? 'other ' : '') + 'commands. Describe the change instead and give your full answer.')
     // Only this exact command, in this project.
     const exact = rule && rule.length <= 2000 ? rule : ''
     if (exact && (unsaved.has(exact) || rules().includes(exact))) return reply(true)
@@ -317,7 +325,7 @@ function createTalk({ agent, name, stdin, cwd, session, settings, server, readOn
     })
   }
   const talk = (agent === 'codex' || agent === 'free' ? codex : acp)(
-    { agent, name, settings, call, send, emit: row => rows.push(row), finish, request, thread: session, cwd, server })
+    { agent, name, settings, call, send, emit: row => rows.push(row), finish, request, thread: session, cwd, server, readOnly, canReadInstruction })
 
   return {
     // An agent that stops by itself has not finished its work, whatever its exit code says.

@@ -1,5 +1,8 @@
 'use strict'
 
+const { saveContext } = require('../src/engine/savings')
+const { askForTitle } = require('../src/engine/titles')
+const { askForReports } = require('../src/engine/reports')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -40,7 +43,7 @@ function fixture(t) {
   })
   const { id } = engine.api.start({ project, agent: 'claude', model: 'opus', prompt: 'work' })
   const child = children[0]
-  assert.equal(rows(child.stdin)[0].message.content, 'work')
+  assert.equal(rows(child.stdin)[0].message.content, 'work' + saveContext + askForTitle + askForReports)
   const use = (tool, command) => child.send({ type: 'assistant', message: { content: [
     { type: 'tool_use', id: tool, name: 'Bash', input: { command, description: 'Do ' + command } }] } })
   const result = (tool, content, bad, more) => child.send({ type: 'user', message: { content: [

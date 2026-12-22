@@ -11,13 +11,14 @@ const settingsView = (() => {
   const SECTIONS = [
     { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot github oauth' },
     { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions claude codex copilot gemini subagents instructions' },
-    { id: 'usage', label: 'Usage', icon: 'bell', keywords: 'limit warn warning threshold percent on limit wait ask stop reset' },
+    { id: 'usage', label: 'Usage', icon: 'bell', keywords: 'limit warn warning threshold percent on limit wait ask stop reset save tokens effort subagents' },
     { id: 'projects', label: 'Projects and Git', icon: 'branch', keywords: 'folder project branch worktree pattern run command default instructions free models' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', keywords: 'notify alert finished failed needs you limit warning sound quiet hours' },
     { id: 'appearance', label: 'Appearance', icon: 'palette', keywords: 'theme dark light system windows accent color colour density compact comfortable text size' },
     { id: 'terminal', label: 'Terminal and editor', icon: 'terminal', keywords: 'shell powershell cmd bash font size editor vscode cursor visual studio explorer open in' },
     { id: 'shortcuts', label: 'Shortcuts', icon: 'key', keywords: 'keyboard hotkey binding keybind reset' },
-    { id: 'history', label: 'History and updates', icon: 'history', keywords: 'tasks retention clear export import json about version update' }
+    { id: 'history', label: 'History and updates', icon: 'history', keywords: 'tasks retention clear export import json about version update' },
+    { id: 'problems', label: 'Reported problems', icon: 'question', keywords: 'report bug issue error fix agents' }
   ];
 
   const DEFAULT_SHORTCUTS = {
@@ -426,6 +427,10 @@ const settingsView = (() => {
     section.append(create('h2', '', 'Usage'));
 
     const group = create('div', 'settings-group');
+    const saver = makeRow('Reduce AI usage', 'New chats request shorter output and focused reads. Default effort uses Medium or Low when supported. Your explicit effort wins. Subagents use at most Medium when available.', null);
+    const { label } = makeCheckbox(s.saveUsage !== false, 'Enabled', on => save({saveUsage:on},saver.errorBox));
+    saver.ctrlWrap.append(label);
+    group.append(saver);
     const warnOpts = [{ value: 'off', label: 'Off' }];
     for (let n = 50; n <= 95; n += 5) warnOpts.push({ value: String(n), label: n + '%' });
     if (s.warnAt !== 'off' && !warnOpts.some(o => o.value === String(s.warnAt))) {
@@ -1040,6 +1045,38 @@ const settingsView = (() => {
     container.append(section);
   }
 
+  function renderProblems(container) {
+    const section = create('div', 'settings-section');
+    section.append(create('h2', '', 'Reported problems'),
+      create('p', 'muted', 'Agents report here when Tesseract itself gets in their way. Reports stay on this computer.'));
+    const group = create('div', 'settings-group');
+    const reports = data.reports || [];
+    if (!reports.length) group.append(create('p', 'muted', 'No problems reported.'));
+    for (const r of reports) {
+      const agent = data.agents.find(a => a.id === r.agent)?.name || r.agent;
+      const row = makeRow(agent + ' · ' + new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), r.title, null);
+      row.dataset.search += ' ' + r.text.toLowerCase();
+      const text = create('p', 'report-text', r.text);
+      const actions = create('div', 'settings-row-ctrl');
+      const copy = makeButton('Copy', '', async () => {
+        const details = 'Tesseract ' + (r.version || '') + ', ' + agent + ' (' + r.model + ')' + (r.readOnly ? ', read-only' : '');
+        if (await attempt(async () => { await navigator.clipboard.writeText('Problem in Tesseract:\n' + r.text + '\n\n' + details +
+          '\n\nOnce this is fixed and checked, end your answer with this line:\nTesseract fixed: ' + r.id); return true; }, false, row.errorBox)) write(copy, 'Copied');
+      });
+      if (jobs.has(r.task)) actions.append(makeButton('Open task', '', () => { close(); openTask(r.task); }));
+      actions.append(copy, makeButton('Remove', '', async () => {
+        if (!(await attempt(() => bridge.removeReport(r.id), false, row.errorBox))?.ok) return;
+        await refresh();
+        renderSection();
+        panelEl.focus({ preventScroll: true });
+      }));
+      row.ctrlWrap.replaceWith(text, actions);
+      group.append(row);
+    }
+    section.append(group);
+    container.append(section);
+  }
+
   function drawVersions(list, appVer, info, errorBox, btn) {
     const onUpdated = () => loadVersions(list, appVer, errorBox, btn);
     appVer.replaceChildren(
@@ -1122,7 +1159,8 @@ const settingsView = (() => {
       appearance: renderAppearance,
       terminal: renderTerminal,
       shortcuts: renderShortcuts,
-      history: renderHistory
+      history: renderHistory,
+      problems: renderProblems
     };
     (renderers[activeSection] || accountsSection.render)(panelEl);
     const q = searchEl.value.trim().toLowerCase();

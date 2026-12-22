@@ -31,7 +31,7 @@ test('isolated preload forwards only bridge methods and unsubscribes its listene
     'removeProject', 'reply', 'saveSettings', 'start', 'state', 'stop', 'termOpen', 'termInput', 'termResize',
     'termClose', 'terminals', 'files', 'readFile', 'writeFile', 'search', 'attach', 'pickFiles', 'gitState',
     'commit', 'push', 'newBranch', 'closeNow', 'accounts', 'accountAction', 'freeModels', 'projectSettings',
-    'limitChoice', 'worktree', 'clearHistory', 'searchJobs', 'exportSettings', 'importSettings', 'versions', 'restartToUpdate', 'answerPermission', 'pickFolder', 'refreshModels', 'rules', 'removeRule'].sort())
+    'limitChoice', 'worktree', 'clearHistory', 'searchJobs', 'exportSettings', 'importSettings', 'versions', 'restartToUpdate', 'answerPermission', 'pickFolder', 'refreshModels', 'rules', 'removeRule', 'removeReport'].sort())
   assert.deepEqual(mc.diff('project', 'file'), ['mc:diff', 'project', 'file'])
   assert.deepEqual(mc.job('one'), ['mc:job', 'one'])
   assert.deepEqual(mc.newProject('demo'), ['mc:newProject', 'demo'])

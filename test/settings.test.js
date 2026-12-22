@@ -1,5 +1,8 @@
 'use strict'
 
+const { saveContext } = require('../src/engine/savings')
+const { askForTitle } = require('../src/engine/titles')
+const { askForReports } = require('../src/engine/reports')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -79,7 +82,7 @@ test('bridge arity, validated defaults, shortcuts, startup and filtered JSON rou
     saveExport(text) { exported = JSON.parse(text); return true }, readImport: () => imported })
   await api.addProject()
   for (const [name, argc] of Object.entries({ accounts: 0, accountAction: 1, freeModels: 1, projectSettings: 1,
-    limitChoice: 1, worktree: 1, clearHistory: 0, searchJobs: 1, exportSettings: 1, importSettings: 0, versions: 0, restartToUpdate: 0, answerPermission: 1, pickFolder: 0, refreshModels: 0 })) {
+    limitChoice: 1, worktree: 1, clearHistory: 0, searchJobs: 1, exportSettings: 1, importSettings: 0, versions: 0, restartToUpdate: 0, answerPermission: 1, pickFolder: 0, refreshModels: 0, removeReport: 1 })) {
     assert.equal(api[name].length, argc, name)
     if (argc) assert.equal((await api[name](null)).ok, false)
   }
@@ -192,7 +195,7 @@ test('defaults, instructions, permission levels, handoff controls and explicit r
   const { id } = api.start({ project, prompt: 'work' })
   assert.equal(api.job(id).prompt, 'work')
   assert.equal(api.job(id).title, 'work')
-  assert.equal(JSON.parse(children[0].stdin.read()).message.content, 'Standing instructions from the user:\nglobal\n\nlocal\n\nwork')
+  assert.equal(JSON.parse(children[0].stdin.read()).message.content, 'Standing instructions from the user:\nglobal\n\nlocal\n\nwork' + saveContext + askForTitle + askForReports)
   assert.equal(children[0].options.env.MISSION_CONTROL_HANDOFF, 'off')
   children[0].send({ type: 'system', session_id: 'session' })
   children[0].end()
@@ -239,8 +242,8 @@ test('Gemini discovery, grouping, usage, streamed steps, tokens and conversation
   const child = children.at(-1)
   assert.deepEqual(child.args, ['acp'])
   assert.deepEqual(child.params('session/set_mode'), { sessionId: 'session', modeId: 'accept-edits' })
-  assert.deepEqual(child.params('session/set_model'), { sessionId: 'session', modelId: 'gemini-test-high' })
-  assert.equal(child.prompts[0], 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.\n\nFix it')
+  assert.deepEqual(child.params('session/set_model'), { sessionId: 'session', modelId: 'gemini-test-low' })
+  assert.equal(child.prompts[0], 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.\n\nFix it' + saveContext + askForReports)
   const tool = { toolCallId: 'a', kind: 'read', name: 'view_file', title: 'File calc.py', rawInput: { Path: 'C:\\demo\\calc.py' } }
   const edited = { ...tool, toolCallId: 'b', kind: 'edit', name: 'write_file' }
   for (const call of [tool, edited]) {
@@ -317,7 +320,7 @@ test('A Copilot task without a session waits as a linked new task, missing reset
   assert.notEqual(id, next.id)
   assert.equal(api.job(next.id).parentId, id)
   t.mock.timers.tick(120000)
-  assert.equal(children[1].prompts[0], 'Review it\n\nSome of this may already be done; check the folder first')
+  assert.equal(children[1].prompts[0], 'Review it\n\nSome of this may already be done; check the folder first' + saveContext + askForTitle + askForReports)
   children[1].end()
   api.saveSettings({ onLimit: 'wait' })
   const second = task().id
@@ -424,7 +427,7 @@ test('Free models use a separate Codex home and a child-only key, rechecking pro
   assert.equal(child.options.env.CODEX_HOME, path.join(data, 'omniroute-codex'))
   assert.equal(child.options.env.OMNIROUTE_API_KEY, secret)
   assert.doesNotMatch(child.args.join(' '), /simulated-key/)
-  assert.equal(child.prompts[0], 'hello')
+  assert.equal(child.prompts[0], 'hello' + saveContext + askForTitle + askForReports)
   assert.equal(child.params('thread/start').model, freeId)
   assert.match(fs.readFileSync(path.join(data, 'omniroute-codex', 'config.toml'), 'utf8'), /model_provider = "omniroute"/)
   child.say('accidental echo ' + secret)
