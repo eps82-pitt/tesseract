@@ -82,7 +82,7 @@ function createUpdater({ data, fetch, version, changed }) {
   return {
     check,
     finished: () => busy?.done,
-    state: () => ({ ready: !!ready, text }),
+    state: () => ({ ready: !!ready, version: ready?.version, text }),
     installer: () => ready && verified(ready) ? ready.file : null,
     start() {
       check()

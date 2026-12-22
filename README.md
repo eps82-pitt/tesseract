@@ -14,7 +14,7 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 - **Review and commit.** Read the changes, choose files, commit and push.
 - **Editor basics.** File tree, search, quick edits and a terminal.
 - **Light on memory.** Around 160 MB when idle.
-- **Updates itself** when you quit.
+- **Updates itself.** It asks when a new version is ready, then updates and reopens, or waits until you quit.
 
 | Review changes | Check your limits |
 | --- | --- |

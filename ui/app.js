@@ -1762,8 +1762,19 @@ function onUpdate(event) {
     timer = setTimeout(refreshChanges,1000);
   }
 }
+let offered;
+// Asks once per version, and waits while a task runs or another dialog is open.
+async function offerUpdate() {
+  const next = data.appUpdate?.ready && data.appUpdate.version;
+  if (!next || next === offered || document.querySelector('dialog[open]') ||
+    [...jobs.values()].some(j => j.source === 'app' && j.status === 'running')) return;
+  offered = next;
+  if (await decide('Update Tesseract?', 'Version ' + next + ' is ready. Tesseract will close, update and open again. If you cancel, it updates when you quit.',
+    'Update now')) attempt(() => bridge.restartToUpdate());
+}
 function tick() {
   if (document.hidden || !data) return;
+  offerUpdate();
   if (anchor) renderUsage();
   for (const [id,row] of rows) updateRow(row,jobs.get(id));
   const j = jobs.get(selected);

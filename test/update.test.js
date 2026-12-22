@@ -32,6 +32,7 @@ test('a newer version is downloaded once, checked and offered', async t => {
   assert.equal(first.installer(), null)
   await run(first)
   assert.equal(first.state().ready, true)
+  assert.equal(first.state().version, '0.2.0')
   assert.match(texts[0], /Downloading version 0\.2\.0/)
   assert.equal(fs.readFileSync(first.installer(), 'utf8'), 'installer')
   await run(first)
