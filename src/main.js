@@ -110,11 +110,16 @@ async function closed() {
   app.quit()
 }
 
+// Windows draws its own buttons over the page, which shows through behind them.
+const titleBar = () => ({ color: '#00000000', height: 36,
+  symbolColor: nativeTheme?.shouldUseDarkColors === false ? '#222120' : '#f3f2f0' })
+
 async function createWindow() {
   const size = shot && /^(\d{1,5})x(\d{1,5})$/i.exec(process.env.MC_SIZE)
   win = new BrowserWindow({
     width: Number(size?.[1]) || 1360, height: Number(size?.[2]) || 860, useContentSize: true,
     minWidth: 760, minHeight: 560, backgroundColor: '#161514', show: false, title: 'Tesseract', icon,
+    titleBarStyle: 'hidden', titleBarOverlay: titleBar(),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true,
       nodeIntegration: false, sandbox: true, spellcheck: false, backgroundThrottling: !diagnostic }
   })
@@ -246,7 +251,10 @@ async function start() {
   })
   await engine.start()
   if (!diagnostic) {
-    if (nativeTheme) nativeTheme.themeSource = engine.settings.theme
+    if (nativeTheme) {
+      nativeTheme.themeSource = engine.settings.theme
+      nativeTheme.on('updated', () => win?.setTitleBarOverlay(titleBar()))
+    }
     if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: engine.settings.openAtLogin })
     tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 16, height: 16 }))
     tray.setToolTip('Tesseract')

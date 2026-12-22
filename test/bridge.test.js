@@ -121,6 +121,8 @@ test('screenshot waits for load, enforces local IPC and saves the captured PNG b
   assert.equal(options.webPreferences.sandbox, true)
   assert.equal(options.webPreferences.spellcheck, false)
   assert.equal(options.title, 'Tesseract')
+  assert.equal(options.titleBarStyle, 'hidden')
+  assert.equal(options.titleBarOverlay.symbolColor, '#f3f2f0')
   const state = handlers['mc:state']
   const event = { sender: web, senderFrame: frame }
   assert.equal(state(event), 1)
@@ -223,7 +225,7 @@ test('tray destroys and reopens one window with the same engine and fresh IPC se
 })
 
 test('hidden startup, packaged login, native theme, quiet sound and both automatic closing preferences', async () => {
-  const tray = new EventEmitter(), app = new EventEmitter(), nativeTheme = {}
+  const tray = new EventEmitter(), app = new EventEmitter(), nativeTheme = new EventEmitter()
   const windows = [], login = [], notices = []
   const settings = { startHidden: true, openAtLogin: true, theme: 'system', closeAction: 'tray' }
   let options, stops = 0, quits = 0
@@ -240,6 +242,7 @@ test('hidden startup, packaged login, native theme, quiet sound and both automat
           setPermissionCheckHandler() {}, setPermissionRequestHandler() {} } })
     }
     async loadFile() {}
+    setTitleBarOverlay(value) { this.titleBar = value }
     isMinimized() { return false }
     show() {}
     focus() {}
@@ -280,8 +283,12 @@ test('hidden startup, packaged login, native theme, quiet sound and both automat
   settings.theme = 'light'
   options.update({ type: 'state' })
   assert.equal(nativeTheme.themeSource, 'light')
+  nativeTheme.shouldUseDarkColors = false
+  nativeTheme.emit('updated')
   tray.emit('click')
   await tick()
+  nativeTheme.emit('updated')
+  assert.equal(windows[1].titleBar.symbolColor, '#222120')
   windows[1].close()
   await tick()
   assert.equal(stops, 1)

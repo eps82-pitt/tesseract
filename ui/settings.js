@@ -263,7 +263,7 @@ const settingsView = (() => {
       small.className = claudeSel.value === 'acceptEdits' ? 'risk-note' : '';
       write(small, {
         auto: 'Checks each action and pauses when it needs your help.',
-        acceptEdits: 'Can edit files without asking for each change. Other checks still apply.',
+        acceptEdits: 'Can edit files and run common test commands without asking. Other checks still apply.',
         plan: 'Reads and suggests changes without editing files.'
       }[claudeSel.value]);
     };

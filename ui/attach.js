@@ -193,7 +193,7 @@ const attachments = (() => {
       if (['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return dismiss();
       if (!['ArrowDown','ArrowUp','Enter','Tab','Escape'].includes(e.key)) return;
       const option = picker.querySelector('[aria-selected=true]');
-      if (!option && e.key === 'Tab') return dismiss();
+      if ((!option && ['Enter','Tab'].includes(e.key)) || (e.ctrlKey && e.key === 'Enter')) return dismiss();
       e.preventDefault();
       e.stopPropagation();
       if (e.key === 'Escape') dismiss();

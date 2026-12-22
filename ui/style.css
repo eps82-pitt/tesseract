@@ -26,6 +26,12 @@ body {
   background:var(--ground); color:var(--text);
 }
 [hidden] {display:none!important}
+/* The top strip moves the window and leaves room for the Windows buttons. In a browser its height is 0. */
+:root {--bar:env(titlebar-area-height,0px)}
+#titlebar {position:fixed; inset:0 0 auto; height:var(--bar); pointer-events:none}
+#titlebar,.brand {app-region:drag}
+nav button,dialog,[popover],#usage-card {app-region:no-drag}
+main,aside {padding-top:max(0px,var(--bar) - 14px)}
 button,select,textarea,input {color:inherit; font:inherit}
 button,summary,select {cursor:pointer}
 button,summary {
@@ -319,7 +325,7 @@ header {border-bottom:1px solid var(--line); padding-top:18px; max-height:34%; o
 .meta {color:var(--muted); font-size:var(--mid)}
 .meta>.glyph,.meta>i:not(#author) .glyph {width:14px; height:14px}
 #author .mark {width:21px; height:21px}
-#title {margin:12px 0 9px}
+#title {margin:12px 0 9px; white-space:pre-line; overflow-wrap:anywhere}
 #elapsed {font-size:var(--sm); display:flex; align-items:center; gap:9px}
 #elapsed::before {content:""; width:3px; height:3px; border-radius:50%; background:var(--subtle)}
 #review {overflow:auto; flex:1; padding:0 var(--gutter) 26px; overflow-wrap:anywhere}
@@ -332,7 +338,6 @@ pre,code {font:max(13px,.9rem)/1.6 "Cascadia Mono",Consolas,monospace; backgroun
 pre {padding:12px; overflow:auto; tab-size:2; white-space:pre-wrap}
 code {padding:2px 5px}
 #question {padding:16px; background:var(--tint); border-radius:11px}
-#answer {margin-top:14px}
 #scope {margin:-5px 0 8px}
 summary {position:relative; gap:10px; font-size:var(--mid); padding:8px 5px; list-style:none}
 summary .label {flex:1}

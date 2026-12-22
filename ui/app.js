@@ -37,7 +37,6 @@ const paths = {
   queued:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
   failed:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6m0 3v.3',
   question:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 4 3q-1 .4-1 1.5m0 3v.1',
-  permission:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3',
   file:'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4',
   read:'M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1zM12 6v14',
   edit:'m4 16 12-12 4 4L8 20l-5 1ZM14 6l4 4',
@@ -126,7 +125,7 @@ function preview(j) {
 }
 function stateLabel(el, j) {
   const name = j.need?.kind || j.status;
-  const label = {done:'Done',running:'Running',queued:'Queued',question:'Needs a choice',permission:'Needs permission',
+  const label = {done:'Done',running:'Running',queued:'Queued',question:'Needs a choice',
     limit:'Limit reached','needs-you':'Needs you',failed:'Failed',stopped:'Stopped'}[name];
   if (el.dataset.state === name) return;
   el.dataset.state = name;
@@ -1331,10 +1330,16 @@ function updateFamilyLinks(j) {
     $('#subagents-list').replaceChildren();
   }
 }
+// The whole message, unless the task was given its own title.
+function heading(j) {
+  const prompt = j.prompt.trim();
+  return prompt.startsWith(j.title.replace(/…$/,'')) ? prompt : j.title;
+}
 function review(j, loading = false) {
   write($('#by'),modelName(j));
   write($('#where'),projectName(j.project));
-  write($('#title'),j.title);
+  // Summaries hold only the start of the message, so keep the full one while reloading.
+  if (!loading || !$('#title').textContent.startsWith(heading(j))) write($('#title'),heading(j));
   stateLabel($('#status'),j);
   write($('#elapsed'),idle(j) || age(j));
   updateFamilyLinks(j);
@@ -1346,11 +1351,10 @@ function review(j, loading = false) {
   if (need) {
     const h = $('#question h2');
     const isLimit = need.kind === 'limit';
-    const permission = need.kind === 'permission';
     if (h.dataset.kind !== need.kind) {
       h.dataset.kind = need.kind;
       h.replaceChildren(icon(isLimit ? 'limit' : need.kind),
-        isLimit ? 'Usage limit reached' : permission ? 'Needs permission' : 'Needs a choice');
+        isLimit ? 'Usage limit reached' : 'Needs a choice');
     }
     write($('#question p'),loading ? '' : need.text);
     if (isLimit && !loading) {
@@ -1391,10 +1395,8 @@ function review(j, loading = false) {
     $('#read-only').hidden = isLimit || j.canReply;
     write($('#read-only'),j.source === 'terminal' ? 'Reply in the window where you started this task.' : 'This task can’t accept replies. Start a new task to continue.');
   }
-  const reply = $('#reply'), holder = need ? $('#answer') : $('#follow');
-  if (reply.parentNode !== holder) place(holder,reply,null);
-  reply.hidden = !j.canReply || need?.kind === 'limit';
-  $('#message').placeholder = need ? 'Write your reply' : 'Ask a follow-up';
+  $('#reply').hidden = !j.canReply || need?.kind === 'limit';
+  $('#message').placeholder = need ? 'Write your reply' : 'Send a message';
   $('#message').setAttribute('aria-label',$('#message').placeholder);
   const queued = j.status === 'queued';
   $('#retry').hidden = !['failed','stopped'].includes(j.status);
@@ -1662,9 +1664,11 @@ addEventListener('keydown',async e => {
     if (!$('#notice').hidden) $('#notice').hidden = true;
     else if (selected != null) closeTask();
     else promptBox.blur();
-  } else if (e.ctrlKey && e.key === 'Enter' && e.target.form) {
+  } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && (e.target === promptBox || e.target === message)) {
     e.preventDefault();
-    e.target.form.requestSubmit();
+    // insertText keeps the new line in the box's undo history.
+    if (e.ctrlKey) document.execCommand('insertText',false,'\n');
+    else e.target.form.requestSubmit();
   } else if (view === 'tasks' && ['ArrowUp','ArrowDown'].includes(e.key) && !e.target.matches('textarea,select,input') && !$('main').inert) {
     if (e.target.closest('aside') && !e.target.matches('#close')) return;
     const list = [...document.querySelectorAll('.task')];

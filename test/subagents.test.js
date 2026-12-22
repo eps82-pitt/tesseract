@@ -120,7 +120,7 @@ test('command lines for all four agents with switch on vs off, and no token in a
     assert.equal(child.options.env.MC_SUBAGENT_TOKEN, undefined)
     assert.equal(child.options.env.MC_SUBAGENT_PIPE, undefined)
     const line = expanded(child)
-    assert.doesNotMatch(line, /--mcp-config|--additional-mcp-config|--allowedTools|mcp_servers|tesseract/)
+    assert.doesNotMatch(line, /--mcp-config|--additional-mcp-config|mcp_servers|tesseract/)
     if (spec.agent === 'claude') assert.match(line, /--disallowedTools Agent,Task/)
     if (spec.agent === 'codex') assert.match(line, /agents\.enabled=false/)
     if (spec.agent === 'copilot') assert.match(line, /--excluded-tools=task --excluded-tools=search_code_subagent --excluded-tools=run_dynamic_workflow/)
@@ -137,7 +137,7 @@ test('command lines for all four agents with switch on vs off, and no token in a
   const cToken = cChild.options.env.MC_SUBAGENT_TOKEN
   assert.ok(cToken && cToken.length === 64)
   assert.match(expanded(cChild), /--mcp-config "%MC_ARG_\d+%"/)
-  assert.ok(Object.values(cChild.options.env).includes('mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents'))
+  assert.ok(Object.values(cChild.options.env).some(v => v.startsWith('mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents,Bash(')))
   assert.ok(Object.values(cChild.options.env).includes('Agent,Task'))
   assert.ok(!expanded(cChild).includes(cToken))
   const claudeCfg = fs.readFileSync(path.join(data, 'subagents-claude.json'), 'utf8')

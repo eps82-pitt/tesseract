@@ -103,7 +103,7 @@ test('picker remembers valid choices per project and reports the Claude version 
   assert.match(auto[0].note, /student plan/i)
   const choice = { agent: 'claude', model: 'sonnet', effort: 'xhigh' }
   const { id } = api.start({ project, ...choice, prompt: 'go' })
-  assert.match(expanded(children[0]), /--model sonnet --effort xhigh --disallowedTools Agent,Task"/)
+  assert.match(expanded(children[0]), /--model sonnet --effort xhigh --allowedTools Bash\(node --test:\*\),.* --disallowedTools Agent,Task"/)
   children[0].send({ type: 'system', subtype: 'init', session_id: 'abc', model: 'claude-sonnet-6-1' })
   children[0].send({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
     five_hour: { utilization: 0.21, resetsAt: Math.floor(Date.now() / 1000) + 5000 }
@@ -121,7 +121,7 @@ test('picker remembers valid choices per project and reports the Claude version 
   const next = { agent: 'copilot', model: 'auto', effort: '' }
   restart.saveSettings({ modelByProject: { [other]: next, [project]: next } })
   assert.equal(restart.reply({ id, text: 'go again' }).ok, true)
-  assert.match(expanded(children[1]), /--model sonnet --effort xhigh --resume abc --disallowedTools Agent,Task"/)
+  assert.match(expanded(children[1]), /--model sonnet --effort xhigh --resume abc --allowedTools .* --disallowedTools Agent,Task"/)
   assert.deepEqual(restart.state().settings.modelByProject[project], next)
   restart.removeProject(other)
   assert.deepEqual(restart.state().settings.modelByProject, { [project]: next })
@@ -170,7 +170,8 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   const { id } = api.start({ project, agent: 'claude', model: 'opus', prompt })
   const child = children[0]
   assert.match(child.file, /cmd.exe$/)
-  assert.equal(expanded(child), '""%MC_LAUNCHER%" -p --output-format stream-json --verbose --permission-mode auto --model opus --disallowedTools Agent,Task"')
+  assert.match(expanded(child), /Bash\(npm test:\*\).*PowerShell\(rtk npm test:\*\)/)
+  assert.equal(expanded(child).replace(/ --allowedTools .*(?= --dis)/, ''), '""%MC_LAUNCHER%" -p --output-format stream-json --verbose --permission-mode auto --model opus --disallowedTools Agent,Task"')
   assert.equal(child.stdin.read().toString(), prompt)
   assert.equal(child.options.cwd, project)
   assert.equal(child.options.env.MISSION_CONTROL_JOB, id)

@@ -16,7 +16,14 @@ function fixture(agent) {
   return { job, ids, stream, send }
 }
 
-test('Claude preserves each call, pairs tool results and detects denied permission', () => {
+test('Claude finishes normally when a command was refused', () => {
+  const { job, send } = fixture('claude')
+  send({ type: 'result', result: 'All set.', permission_denials: [{ tool_name: 'Bash' }] })
+  assert.equal(job.status, 'done')
+  assert.equal(job.need, null)
+})
+
+test('Claude preserves each call, pairs tool results and detects the final question', () => {
   const { job, ids, send } = fixture('claude')
   send('diagnostic', 'null', '{bad', { type: 'system', session_id: 'abc-123' },
     { type: 'assistant', message: { content: [
@@ -46,8 +53,7 @@ test('Claude preserves each call, pairs tool results and detects denied permissi
   assert.equal(job.steps[6].text, 'Help? 🍎')
   assert.deepEqual(job.usage, { input: 20, output: 10, costUsd: 0.1 })
   assert.equal(job.status, 'needs-you')
-  assert.equal(job.need.kind, 'permission')
-  assert.match(job.need.text, /Bash/)
+  assert.deepEqual(job.need, { kind: 'question', text: 'Continue?' })
 })
 
 test('Codex pairs lifecycle events, tracks edits, usage, final question and UTF-8 fragments', () => {

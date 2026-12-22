@@ -13,7 +13,7 @@ A Windows desktop app (Electron, plain JavaScript, no UI framework; the only run
 ## Agents
 Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot. It comes from `names` in `agents.js`; the interface keeps the order it receives.
 Each runs through its own official CLI, signed in by the user. Never read, copy or forward login tokens. Prompts always go through stdin, never the command line. Strip env vars starting with `CLAUDECODE` or `CLAUDE_CODE_` from children.
-- claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Never offer a mode that skips all permission checks.
+- claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Never offer a mode that skips all permission checks. Except in `plan`, common test commands (`claudeTestTools` in `agents.js`) are allowed in advance with `--allowedTools`, because nobody can answer a prompt.
 - codex: `codex exec --json -s workspace-write --skip-git-repo-check -`; follow-ups `codex exec resume <sessionId> --json --skip-git-repo-check -`.
 - copilot: `copilot -s --no-ask-user --no-color --no-auto-update --disable-builtin-mcps --allow-tool=write`. Plain text output. No follow-ups.
 - gemini: Antigravity CLI `agy`. If it is not on PATH, `available:false` with `note:"Not set up yet"`. Do not guess its flags; starting it returns a clear error for now.
@@ -26,14 +26,14 @@ Claude hands work to helpers through a script that writes `~/.claude/mission-con
 Job:
 ```
 { id, parentId|null, source:'app'|'handoff'|'terminal', agent:'claude'|'codex'|'copilot'|'gemini',
-  project (folder path), title (first line of the prompt, max 80 chars), prompt,
+  project (folder path), title (first line of the prompt, max 80 chars, cut at a word with "…"), prompt,
   status:'running'|'needs-you'|'done'|'failed'|'stopped',
-  need:null|{kind:'question'|'permission', text},
+  need:null|{kind:'question'|'limit', text},
   started, ended|null, lastActivity (ISO strings), now (short current step),
   result (final answer, markdown text), steps:[Step], filesChanged:[path], usage:{input,output,costUsd|null}, canReply:boolean }
 ```
 Step: `{ id, at, kind:'read'|'edit'|'run'|'search'|'handoff'|'say'|'error', text, detail, ok:boolean|null }`. `text` is plain English: "Edited feed.js", "Ran the tests", "Searched for login". `detail` holds the command, diff or output, capped at 20 KB.
-Claude finishing with permission denials gives need.kind `permission`; a final message ending in a question gives `question`. Both set status `needs-you`. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
+A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as failed steps, and the task finishes normally. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
 
 ## Bridge: `window.mc` (contextIsolation on, nodeIntegration off, sandbox on)
 ```

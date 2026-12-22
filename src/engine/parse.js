@@ -6,7 +6,12 @@ const { validId, names } = require('./agents')
 
 const now = () => new Date().toISOString()
 const string = value => typeof value === 'string' ? value : ''
-const short = text => Buffer.from(text.trim().split(/\r?\n/, 1)[0].slice(0, 80)).toString()
+function short(text) {
+  let line = text.trim().split(/\r?\n/, 1)[0]
+  // End at a whole word, unless that word is very long, and never inside an emoji.
+  if (line.length > 80) line = line.slice(0, 79).replace(/(\s+\S{0,20}|[\ud800-\udbff])$/, '') + '…'
+  return Buffer.from(line).toString()
+}
 
 function capSteps(steps) {
   if (steps.length > 500) return steps.splice(50, steps.length - 500)[0]
@@ -70,7 +75,7 @@ function usageMessage(agent, text) {
   return names[agent] + ' reached its usage limit.' + reset
 }
 
-function finish(job, status, at, permission = '', usageError = '') {
+function finish(job, status, at, usageError = '') {
   job.ended = job.lastActivity = at
   job.need = null
   if (status === 'failed') {
@@ -81,11 +86,8 @@ function finish(job, status, at, permission = '', usageError = '') {
       return
     }
   }
-  if (status !== 'stopped') {
-    if (permission) job.need = { kind: 'permission', text: permission }
-    else if (status === 'done' && /[?？]\s*[*_]*\s*$/.test(job.result)) {
-      job.need = { kind: 'question', text: job.result.trim().split(/\n\s*\n/).pop() }
-    }
+  if (status === 'done' && /[?？]\s*[*_]*\s*$/.test(job.result)) {
+    job.need = { kind: 'question', text: job.result.trim().split(/\n\s*\n/).pop() }
   }
   job.status = job.need ? 'needs-you' : status
   job.now = job.need ? short(job.need.text) : { stopped: 'Stopped', failed: 'Failed', done: 'Finished' }[status]
@@ -134,7 +136,7 @@ const newInput = u => Math.max(0, u.input_tokens + (u.cache_creation_input_token
 function parser(job, changed = () => {}, session = () => {}, events = {}) {
   const calls = new Map()
   const previous = { ...job.usage }
-  let permission = '', failed = false, usageError = job.status === 'failed' ? usageMessage(job.agent, job.result) : ''
+  let failed = false, usageError = job.status === 'failed' ? usageMessage(job.agent, job.result) : ''
   function checkLimit(text) {
     const message = usageMessage(job.agent, text)
     if (message.length > usageError.length) usageError = message
@@ -187,10 +189,6 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
         if (ids.length === 1) events.model(ids[0])
       }
       usage(row.usage, row.total_cost_usd)
-      if (Array.isArray(row.permission_denials) && row.permission_denials.length) {
-        const tools = row.permission_denials.map(d => string(d?.tool_name)).filter(Boolean)
-        permission = 'Permission needed' + (tools.length ? ' for ' + tools.join(', ') : '')
-      }
       if (row.is_error || (row.subtype && row.subtype !== 'success')) {
         error(row.result || row.errors?.[0])
       } else if (string(row.result)) job.result = row.result
@@ -298,7 +296,7 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       stream.end()
       if (!stopped && code !== 0 && !failed) error(stderr.trim() || 'The agent exited with code ' + code)
       if (failed) checkLimit(stderr)
-      finish(job, stopped ? 'stopped' : failed ? 'failed' : 'done', at, permission, usageError)
+      finish(job, stopped ? 'stopped' : failed ? 'failed' : 'done', at, usageError)
     }
   }
 }

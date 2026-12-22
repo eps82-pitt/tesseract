@@ -16,6 +16,7 @@
   <script defer src="settings-accounts.js"></script>
 </head>
 <body spellcheck="false">
+  <div id="titlebar"></div>
   <nav aria-label="Workspace">
     <div class="brand">
       <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -46,7 +47,7 @@
   <main>
     <div class="compose-wrap">
       <form id="composer">
-        <textarea id="prompt" rows="1" placeholder="What should get done?" aria-label="What should get done?" aria-keyshortcuts="Control+Enter" required></textarea>
+        <textarea id="prompt" rows="1" placeholder="What should get done?" aria-label="What should get done?" aria-keyshortcuts="Enter" required></textarea>
         <label class="picker" id="folder-picker" data-icon="folder">
           <span></span><i data-icon="down"></i>
           <select id="project" aria-label="Project"></select>
@@ -60,7 +61,7 @@
           <select id="effort" aria-label="Effort"></select>
         </label>
         <button type="button" class="picker switch" id="subagents-toggle" aria-pressed="false" data-icon="handoff" title="Allow this agent to start subagents"><span>Subagents</span></button>
-        <button id="start" class="primary" data-icon="up" title="Start (Ctrl+Enter)">Start</button>
+        <button id="start" class="primary" data-icon="up" title="Start (Enter)">Start</button>
         <p id="agent-note" class="muted"></p>
       </form>
     </div>
@@ -199,7 +200,6 @@
         <h2 data-icon="bell"></h2><p></p>
         <div id="limit-actions" hidden></div>
         <p id="limit-error" class="error" role="alert"></p>
-        <div id="answer"></div>
         <small id="read-only" hidden></small>
       </section>
       <section id="outcome"><h2>Result</h2><div id="result"></div></section>
@@ -210,8 +210,8 @@
     <footer>
       <div id="follow">
         <form id="reply">
-          <textarea rows="1" id="message" placeholder="Ask a follow-up" aria-label="Ask a follow-up" required></textarea>
-          <button class="primary" data-icon="up" title="Send (Ctrl+Enter)" aria-label="Send"></button>
+          <textarea rows="1" id="message" placeholder="Send a message" aria-label="Send a message" required></textarea>
+          <button class="primary" data-icon="up" title="Send (Enter)" aria-label="Send"></button>
         </form>
       </div>
       <div class="actions">

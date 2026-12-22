@@ -54,6 +54,11 @@ function tomlPath(value) {
 }
 
 const claudeSubagentTools = 'mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents'
+// Nobody can answer a permission prompt in these runs, so test commands are allowed in advance.
+// Some setups rewrite commands to start with rtk, which condenses their output.
+const claudeTestTools = ['node --test', 'npm test', 'npm run test', 'pnpm test', 'yarn test', 'pytest', 'python -m pytest',
+  'cargo test', 'go test', 'dotnet test']
+  .flatMap(test => [test, 'rtk ' + test]).flatMap(test => ['Bash(' + test + ':*)', 'PowerShell(' + test + ':*)']).join(',')
 
 function command(agent, mode, session, choice, models, files = [], subagent = null) {
   if (session != null && !validId(session)) throw Error('Invalid session ID')
@@ -67,9 +72,10 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
   switch (agent) {
     case 'claude': {
       if (!modes.includes(options.claudeMode)) throw Error('Invalid Claude permission mode')
-      const extra = subagent?.enabled
-        ? ['--mcp-config', subagent.mcpConfig, '--allowedTools', claudeSubagentTools, '--disallowedTools', 'Agent,Task']
-        : subagent?.disableBuiltin ? ['--disallowedTools', 'Agent,Task'] : []
+      const allowed = [subagent?.enabled && claudeSubagentTools, options.claudeMode !== 'plan' && claudeTestTools].filter(Boolean)
+      const extra = [...(subagent?.enabled ? ['--mcp-config', subagent.mcpConfig] : []),
+        ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
+        ...(subagent?.enabled || subagent?.disableBuiltin ? ['--disallowedTools', 'Agent,Task'] : [])]
       return ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', options.claudeMode,
         ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
         ...(session ? ['--resume', session] : []), ...directory, ...extra]

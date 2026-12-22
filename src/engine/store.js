@@ -55,6 +55,8 @@ function createStore(data) {
       || typeof job.prompt !== 'string' || typeof job.result !== 'string'
       || !Number.isFinite(Date.parse(job.lastActivity)) || !['app', 'handoff', 'terminal'].includes(job.source)) return null
     capSteps(job.steps)
+    // Up to 0.1.1 a refused command marked the finished task as needing permission.
+    if (job.need?.kind === 'permission') Object.assign(job, { need: null, status: 'done', now: 'Finished' })
     return job
   }
   function full(id) {

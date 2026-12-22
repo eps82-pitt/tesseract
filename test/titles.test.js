@@ -6,6 +6,15 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { terminal } = require('../src/engine/watch')
+const { short } = require('../src/engine/parse')
+
+test('long titles end at a whole word', () => {
+  assert.equal(short('make it so if i hit enter when in a box to send a message, the message sends, to make it faster'),
+    'make it so if i hit enter when in a box to send a message, the message sends,…')
+  assert.equal(short('a'.repeat(80)), 'a'.repeat(80))
+  assert.equal(short('a'.repeat(100)), 'a'.repeat(79) + '…')
+  assert.equal(short('a'.repeat(78) + '🚀🚀'), 'a'.repeat(78) + '…')
+})
 
 test('terminal sessions use their real title and never a background notice', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tesseract-'))
