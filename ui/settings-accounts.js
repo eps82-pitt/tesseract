@@ -203,7 +203,7 @@ const accountsSection = (() => {
         await reload();
         if (res.profile?.id && await decide('Sign in to ' + name + '?',
           'Opens the terminal to sign in to this account now.', 'Sign in')) {
-          const sign = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'signin', profile: res.profile.id }), false, errorBox);
+          const sign = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'signin', profile: res.profile.id }));
           if (sign?.ok && sign.id) terminalPanel.attach(sign, reload);
         }
       }));
@@ -344,6 +344,8 @@ const accountsSection = (() => {
       return;
     }
     lastRows = rows;
+    // Redrawing would wipe a key that is being entered.
+    if (!force && [...list.querySelectorAll('input')].some(input => input.value)) return;
     draw(list, rows, () => load(list, errorBox, true));
   }
 

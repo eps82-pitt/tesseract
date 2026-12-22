@@ -26,12 +26,19 @@ function createUpdater({ data, fetch, version, changed }) {
   }
   // Checked again right before it runs, so a changed or half-written file never does.
   function verified({ file, hash }) {
-    try { return createHash('sha256').update(fs.readFileSync(file)).digest('hex') === hash } catch { return false }
+    let fd
+    try {
+      fd = fs.openSync(file, 'r')
+      const sum = createHash('sha256'), part = Buffer.alloc(4 * 1024 * 1024)
+      for (let size; (size = fs.readSync(fd, part)) > 0;) sum.update(part.subarray(0, size))
+      return sum.digest('hex') === hash
+    } catch { return false } finally { if (fd != null) fs.closeSync(fd) }
   }
 
   async function download({ tag, name, hash }) {
     const next = tag.slice(1), found = { file: path.join(dir, name), hash, version: next }
     if (!verified(found)) {
+      ready = null
       set('Downloading version ' + next + '…')
       fs.rmSync(dir, { recursive: true, force: true })
       fs.mkdirSync(dir, { recursive: true })
@@ -46,7 +53,7 @@ function createUpdater({ data, fetch, version, changed }) {
   async function look() {
     let release
     try { release = await (await get('https://api.github.com/repos/' + repo + '/releases/latest', 'application/vnd.github+json', 30000)).json() } catch {
-      return set('Could not check for updates. Check your connection.')
+      return ready ? undefined : set('Could not check for updates. Check your connection.')
     }
     const tag = release?.tag_name
     if (!/^v\d+\.\d+\.\d+$/.test(tag)) return
@@ -55,7 +62,6 @@ function createUpdater({ data, fetch, version, changed }) {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
       return set('Up to date. Updates install by themselves.')
     }
-    if (ready?.version === tag.slice(1)) return
     const name = 'Tesseract-Setup-' + tag.slice(1) + '.exe'
     const hash = release.assets?.find(a => a.name === name)?.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1]
     if (hash) return { tag, name, hash }

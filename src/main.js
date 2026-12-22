@@ -265,7 +265,7 @@ async function start() {
         closed().catch(fatal)
         return
       }
-      if (!win) show()
+      if (!win) return show()?.then(() => win?.close())
       if (engine.running() && engine.settings?.closeAction === 'tray') action = 'stop'
       win?.close()
     })

@@ -200,7 +200,7 @@ function resolvedTheme() {
 osLight.onchange = () => {
   if (data?.settings?.theme === 'system') render();
 };
-// Free models only count for a project that allows them. They share no single limit, so the sidebar leaves them out.
+// Free models only count for a project that allows them. The sidebar counts them everywhere.
 function visibleAgents(project) {
   return data.agents.filter(a => a.enabled !== false &&
     (a.id !== 'free' || a.available && data.settings.projects?.[project]?.allowFreeModels));
@@ -346,9 +346,11 @@ let anchor, hideTimer, resetTimer;
 function windows(id) {
   return (data.usage.limits[id]?.windows || []).filter(w => Number.isFinite(w.usedPercent) && date(w.resetsAt) > Date.now());
 }
+const amount = (n,word) => n.toLocaleString() + ' ' + word + (n === 1 ? '' : 's');
 function usage() {
   let reset = Infinity;
-  sync($('#usage'),visibleAgents(),a => a.id,a => {
+  const free = data.agents.filter(a => a.id === 'free' && a.enabled !== false && a.available);
+  sync($('#usage'),[...visibleAgents(),...free],a => a.id,a => {
     const button = create('button',a.id);
     button.setAttribute('aria-haspopup','dialog');
     button.setAttribute('aria-controls','usage-card');
@@ -371,6 +373,13 @@ function usage() {
     };
     return button;
   }, (button,a) => {
+    button.setAttribute('aria-expanded',anchor === button);
+    if (a.id === 'free') {
+      // Each free service limits something else, so a percentage would be made up.
+      const text = amount(data.usage.today.free?.jobs ?? 0,'job');
+      button.setAttribute('aria-label',a.name + ' usage · ' + text + ' today');
+      return write(button.lastChild,text);
+    }
     const limits = windows(a.id);
     for (const w of limits) reset = Math.min(reset,date(w.resetsAt));
     // The circle shows the 5-hour limit only; the card adds the weekly one. Copilot has just a monthly limit.
@@ -380,7 +389,6 @@ function usage() {
     button.classList.toggle('critical',used >= 95);
     button.style.setProperty('--used',shown ? used + '%' : '0%');
     button.setAttribute('aria-label',a.name + ' usage · ' + (shown ? shown.name + ' ' + percent(used) + ' used' : a.note || unknown));
-    button.setAttribute('aria-expanded',anchor === button);
     write(button.lastChild,shown ? percent(used) : '—');
   });
   clearTimeout(resetTimer);
@@ -420,9 +428,14 @@ function renderUsage() {
   });
   const note = reading?.note || data.agents.find(a => a.id === id)?.note;
   const profileNote = reading?.profile && reading.profile !== 'default' ? 'Profile: ' + reading.profile : '';
-  write($('#usage-note'),[!limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
-  const tokens = today?.tokens == null ? '' : today.tokens.toLocaleString() + ' tokens · ';
-  write($('#totals'),'Today · ' + tokens + (today?.jobs ?? 0) + (today?.jobs === 1 ? ' job' : ' jobs'));
+  const free = id === 'free';
+  $('#open-omniroute').hidden = !free;
+  if (free) {
+    write($('#usage-note'),'Last 7 days · ' + amount(today.week.tokens,'token') + ' · ' + amount(today.week.jobs,'job') +
+      '. Free services limit how fast you can send requests, not a total, so there is no percentage. OmniRoute shows every request.');
+  } else write($('#usage-note'),[!limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
+  const tokens = today?.tokens == null ? '' : amount(today.tokens,'token') + ' · ';
+  write($('#totals'),'Today · ' + tokens + amount(today?.jobs ?? 0,'job'));
   positionUsage();
 }
 function positionUsage() {
@@ -455,6 +468,7 @@ function delayHide() {
 card.onpointerenter = () => clearTimeout(hideTimer);
 card.onpointerleave = delayHide;
 card.querySelector('button').onclick = hideUsage;
+$('#open-omniroute').onclick = () => attempt(() => bridge.freeModels({action:'dashboard'}));
 function dismissOutside(e) {
   if (anchor && !card.contains(e.target) && !anchor.contains(e.target)) hideUsage();
   if (models.matches(':popover-open') && !models.contains(e.target) && !modelButton.contains(e.target)) closeModels(false);
@@ -1353,11 +1367,13 @@ function review(j, loading = false) {
       const anotherBtn = create('button', '', 'Use another model');
       anotherBtn.type = 'button';
       anotherBtn.onclick = async () => {
+        if (!data.projects.some(p => p.path === j.project)) return write($('#limit-error'),'Open this project folder again to use another model.');
         if ((promptBox.value || attachments.composer.active()) &&
             !await decide('Replace your draft?', 'This task’s prompt will replace the text in the composer.', 'Replace')) return;
         const res = await attempt(() => bridge.limitChoice({id:j.id, choice:'another'}), false, $('#limit-error'));
         if (!res?.ok) return;
         if (await chooseProject(res.project || j.project, 'tasks')) {
+          attachments.composer.sent(attachments.composer.ids());
           promptBox.value = res.prompt || j.prompt;
           grow(promptBox);
           openModels();

@@ -84,7 +84,7 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 - Merge conflict: `git merge --abort`, then confirm the branch, commit and clean state equal those recorded before. If not, stop and show exactly what to check. Never reset or clean.
 - `state().usage` reports the profile in use for each agent (`profile` id beside its limits). Samples are stored under `<agent>/<profile>.<window>`; existing samples belong to the default profile.
 - Profiles exist for claude, codex and copilot only. Gemini has one account (sign out and in to change it). GitHub uses `gh auth switch`, which also changes git pushes and the credits reading; say so before switching.
-- Free models: usage shows tasks today and "Free limits vary by service", with no circle percentage and no forecast.
+- Free models: usage shows jobs and tokens today and over 7 days (from the saved task history), with no percentage and no forecast.
 - Finding tools: `agy.exe` from PATH, then `WinGet\Links\agy.exe`, then `WinGet\Packages\Google.AntigravityCLI_*\agy.exe`. `omniroute.cmd` from `%APPDATA%\npm`, then PATH.
 
 ## Finished modules to connect (do not rewrite)
@@ -102,7 +102,7 @@ What makes Codex work with them:
 
 ## Free models in the interface: decided 2026-12-21
 - Model selection: yes. They appear last in the model menu, after Copilot, only when a key is saved, the project allows them and one real task has passed. Show at most five coding models chosen by us (candidates: Kimi K3.1 Pro, GLM 5.3, Nemotron 3.5 Super), each marked with its service. Never the full list of over 1,000.
-- Usage circle: no. Each service limits differently (NVIDIA per minute, OpenRouter per day, Groq per model), so one percentage would be made up. Leave Free models out of the sidebar's usage list entirely; this replaces the "—" row. When a service refuses because of its limit, say so on the task and offer another model.
+- Usage circle: no. Each service limits differently (NVIDIA per minute, OpenRouter per day, Groq per model), so one percentage would be made up. The sidebar's usage list shows the number of jobs today instead, once a key is saved; its card adds tokens, the last 7 days and a button to OmniRoute's own dashboard. When a service refuses because of its limit, say so on the task and offer another model.
 
 ## App updates
 `update.js` asks GitHub for the newest release when the installed app starts and every 6 hours, downloads the installer in the background and compares it with the SHA-256 GitHub lists. It installs when Tesseract quits, or at once with "Restart to update", which refuses while a task runs. `npm run release` publishes a version.

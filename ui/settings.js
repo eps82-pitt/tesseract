@@ -476,8 +476,8 @@ const settingsView = (() => {
     const entry = data.settings.projects?.[project] || {};
 
     const defRow = makeRow('Default model', 'Overrides the global default for this project.', null);
-    defRow.ctrlWrap.append(buildChoiceControl(entry.defaultChoice, 'Use global default',
-      next => saveProject(project, { defaultChoice: next }, defRow.errorBox), !!entry.allowFreeModels));
+    const saveChoice = next => saveProject(project, { defaultChoice: next }, defRow.errorBox);
+    defRow.ctrlWrap.append(buildChoiceControl(entry.defaultChoice, 'Use global default', saveChoice, !!entry.allowFreeModels));
     target.append(defRow);
 
     const runInput = create('input');
@@ -486,7 +486,11 @@ const settingsView = (() => {
     runInput.value = entry.runCommand || '';
     runInput.placeholder = 'e.g. npm test';
     const runRow = makeRow('Run command', 'Adds a Run button that launches this command in the terminal.', runInput, { forId: runInput.id });
-    const commitRun = () => saveProject(project, { runCommand: runInput.value.replace(/[\r\n]/g, '') }, runRow.errorBox);
+    const saved = () => data.settings.projects?.[project] || {};
+    const commitRun = () => {
+      const runCommand = runInput.value.replace(/[\r\n]/g, '');
+      if (runCommand !== (saved().runCommand || '')) saveProject(project, { runCommand }, runRow.errorBox);
+    };
     runInput.onblur = commitRun;
     runInput.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitRun(); } };
     target.append(runRow);
@@ -508,13 +512,21 @@ const settingsView = (() => {
     pBranch.value = entry.branchName || '';
     pBranch.placeholder = 'Inherit global pattern';
     const pBranchRow = makeRow('Branch name pattern', 'Leave empty to use the global pattern.', pBranch, { forId: pBranch.id });
-    const commitPBranch = () => saveProject(project, { branchName: pBranch.value.trim() || null }, pBranchRow.errorBox);
+    const commitPBranch = () => {
+      const branchName = pBranch.value.trim();
+      if (branchName !== (saved().branchName || '')) saveProject(project, { branchName: branchName || null }, pBranchRow.errorBox);
+    };
     pBranch.onblur = commitPBranch;
     pBranch.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitPBranch(); } };
     target.append(pBranchRow);
 
     const freeRow = makeRow('Allow free models', 'Prompts and code go to outside companies that may keep them.', null);
-    const { label: freeCheck } = makeCheckbox(!!entry.allowFreeModels, 'Allowed', on => saveProject(project, { allowFreeModels: on }, freeRow.errorBox));
+    const { label: freeCheck } = makeCheckbox(!!entry.allowFreeModels, 'Allowed', async on => {
+      await saveProject(project, { allowFreeModels: on }, freeRow.errorBox);
+      // The default model list above depends on this.
+      const now = saved();
+      defRow.ctrlWrap.replaceChildren(buildChoiceControl(now.defaultChoice, 'Use global default', saveChoice, !!now.allowFreeModels));
+    });
     freeRow.ctrlWrap.append(freeCheck);
     target.append(freeRow);
 
@@ -537,7 +549,7 @@ const settingsView = (() => {
     };
     pInstr.onblur = () => {
       clearTimeout(timer);
-      if (pInstr.value !== (entry.instructions || '')) saveProject(project, { instructions: pInstr.value }, pInstrRow.errorBox);
+      if (pInstr.value !== (saved().instructions || '')) saveProject(project, { instructions: pInstr.value }, pInstrRow.errorBox);
     };
     target.append(pInstrRow);
   }

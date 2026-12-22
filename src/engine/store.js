@@ -135,9 +135,13 @@ function createStore(data) {
 
 function usage(jobs) {
   const today = { claude: { tokens: 0, jobs: 0 }, codex: { tokens: 0, jobs: 0 },
-    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 0 }, free: { jobs: 0 } }
-  const date = new Date().toDateString()
+    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 0 }, free: { tokens: 0, jobs: 0, week: { tokens: 0, jobs: 0 } } }
+  const date = new Date().toDateString(), weekAgo = Date.now() - 7 * 24 * 3600000
   for (const job of jobs) {
+    if (job.agent === 'free' && Date.parse(job.started) >= weekAgo) {
+      today.free.week.jobs++
+      today.free.week.tokens += job.usage.input + job.usage.output
+    }
     if (new Date(job.started).toDateString() !== date) continue
     const total = today[job.agent]
     total.jobs++

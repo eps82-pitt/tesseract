@@ -10,7 +10,7 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 
 - **All your agents in one window.** Tesseract runs each company's own command-line tool, so it uses the plans you already have.
 - **Subagents you can see.** Let an agent hand parts of a task to other agents, and follow the branches below it.
-- **Usage at a glance.** See how much of your 5-hour and weekly limits is left.
+- **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how much work the free models did.
 - **Review and commit.** Read the changes, choose files, commit and push.
 - **Editor basics.** File tree, search, quick edits and a terminal.
 - **Light on memory.** Around 160 MB when idle.

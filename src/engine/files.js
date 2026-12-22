@@ -137,6 +137,8 @@ function createFiles(env) {
     if (typeof text !== 'string' || !text || /[\r\n\0]/.test(text) || typeof matchCase !== 'boolean') {
       return fail('Enter a single line of text to search for.')
     }
+    // Windows limits how long a command can be, and the file names need most of that.
+    if (text.length > 2000) return fail('Search for 2,000 characters or fewer.')
     const repo = repository(project)
     const args = ['grep', '-n', '-I', '-z', '--no-color', '--no-heading', '--no-break', '--fixed-strings',
       ...(repo ? ['--untracked'] : ['--no-index', '--exclude-standard']), ...(matchCase ? [] : ['-i']), '-e', text, '--']

@@ -598,3 +598,24 @@ test('a tool that takes too long is ended with everything it started', async () 
   assert.match(spawned[1].file, /taskkill\.exe$/)
   assert.deepEqual(spawned[1].args, ['/PID', '77', '/T', '/F'])
 })
+
+test('read-only Gemini is told that commands are off, because asking for one ends it without an answer', async t => {
+  const { api, start, project, children } = fixture(t)
+  start()
+  const list = children.find(c => c.args.includes('models'))
+  list.stdout.end('gemini-test\tGemini Test\n')
+  await new Promise(done => setTimeout(done, 20))
+  list.finish(0)
+  await new Promise(done => setTimeout(done, 20))
+  const run = mode => {
+    api.saveSettings({ geminiMode: mode })
+    assert.ok(api.start({ project, agent: 'gemini', model: 'gemini-test', prompt: 'look', subagents: true }).id)
+    const child = children.findLast(c => c.args.includes('stream-json') && /agy/.test(c.file))
+    return { text: child.stdin.read().toString(), token: child.options.env.MC_SUBAGENT_TOKEN }
+  }
+  const plan = run('plan'), auto = run('auto')
+  assert.match(plan.text, /Commands are turned off/)
+  assert.equal(plan.token, undefined)
+  assert.doesNotMatch(auto.text, /Commands are turned off/)
+  assert.ok(auto.token)
+})

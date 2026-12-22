@@ -88,12 +88,18 @@ function createAttachments(data, pickFiles) {
     return files.map(file => {
       const target = path.join(folder, path.basename(file.path))
       replaceFile(file.path, target)
-      copies.delete(file.id)
-      return { ...file, path: target }
+      const moved = { ...file, path: target }
+      copies.set(file.id, moved)
+      return moved
     })
   }
 
-  return { attach, pick, resolve, move, clean }
+  // Until the agent has started, the same files can be sent again.
+  function sent(files) {
+    for (const file of files) copies.delete(file.id)
+  }
+
+  return { attach, pick, resolve, move, sent, clean }
 }
 
 module.exports = { createAttachments }

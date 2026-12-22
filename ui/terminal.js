@@ -162,8 +162,9 @@ const terminalPanel = (() => {
     });
     return session;
   }
-  function connect(session,{id,title,buffer}) {
+  function connect(session,{id,title,buffer,ended,code}) {
     const {term,tab} = session;
+    Object.assign(session,{ended,code});
     session.id = id;
     session.title(title);
     sessions.set(id,session);
@@ -237,7 +238,11 @@ const terminalPanel = (() => {
     await attempt(async () => {
       await ensureReady();
       const existing = sessions.get(id);
-      if (existing) return select(existing, true);
+      if (existing) {
+        select(existing, true);
+        if (existing.ended && exitHooks.has(id)) update({type:'term-exit',id,code:existing.code,keep:true});
+        return;
+      }
       // A quick command can finish while its tab is still being prepared.
       early ||= [];
       const seen = early;

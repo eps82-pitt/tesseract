@@ -52,3 +52,28 @@ test('a file that does not match, an old version and no connection install nothi
     assert.match(updater.state().text, text)
   }
 })
+
+test('a failed newer download or lost connection never offers a missing file', async t => {
+  const { data, open, run } = setup(t)
+  const updater = open()
+  await run(updater)
+  const answers = { down: true }
+  const other = createUpdater({ data, version: '0.1.0', changed() {}, fetch: async url => {
+    if (answers.down) throw Error('offline')
+    if (!url.startsWith('https://api.')) return new Response('', { status: 500 })
+    return Response.json({ tag_name: answers.tag, assets: [{ name: 'Tesseract-Setup-' + answers.tag.slice(1) + '.exe',
+      digest: 'sha256:' + createHash('sha256').update('installer').digest('hex') }] })
+  } })
+  answers.down = false
+  answers.tag = 'v0.2.0'
+  await run(other)
+  assert.equal(other.state().ready, true)
+  answers.down = true
+  await run(other)
+  assert.match(other.state().text, /is ready/)
+  answers.down = false
+  answers.tag = 'v0.3.0'
+  await run(other)
+  assert.equal(other.state().ready, false)
+  assert.equal(other.installer(), null)
+})

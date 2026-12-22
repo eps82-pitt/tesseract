@@ -601,7 +601,9 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     const agent = agents.find(a => a.id === job.agent)
     const project = values.projects[job.project]
     const instructions = [values.instructions, project?.instructions].filter(t => t?.trim()).join('\n\n')
-    const allowSubagents = !!(job.subagents && !job.subagent && (!job.parentId || job.retry) && job.agent !== 'free')
+    // Gemini starts subagents with commands, which its read-only mode refuses.
+    const noCommands = job.agent === 'gemini' && effectiveOptions(job).geminiMode === 'plan'
+    const allowSubagents = !!(!noCommands && job.subagents && !job.subagent && (!job.parentId || job.retry) && job.agent !== 'free')
     let prompt = reply || job.prompt
     let environment = { ...env, ...profileEnv(job.agent, job.profile), MISSION_CONTROL_JOB: job.id, MISSION_CONTROL_HANDOFF: 'off' }
     // Built-in subagents would work out of sight, so they are off with the switch on or off.
@@ -625,6 +627,10 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
         : 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.')
         + '\n\n' + prompt
     }
+    // Without this Gemini stops with no answer as soon as it wants to run a command.
+    if (noCommands) {
+      prompt = 'Commands are turned off for this task. Use only your tools for reading, listing and searching files, and never try to run a command.\n\n' + prompt
+    }
     if (!reply && instructions) prompt = 'Standing instructions from the user:\n' + instructions + '\n\n' + prompt
     if (!reply && job.retry) prompt += '\n\nSome of this may already be done; check the folder first'
     if (job.agent === 'free') environment = omni.childEnv(environment)
@@ -633,6 +639,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     const args = command(job.agent, { ...effectiveOptions(job), ownCodexHome: !!environment.CODEX_HOME }, sessions.get(job.id), legacy ? null : job, models, files, subagentOpts)
     if (files.length) prompt += '\n\nAttached files:\n' + files.map(file => file.name + ': ' + file.path).join('\n')
     const child = launch(spawn, agent.file, args, job.worktree ? job.folder : job.project, environment, windows)
+    attachments.sent(files)
     delete job.notBefore
     const readOnly = isReadOnlyJob(job)
     const proc = { child, readOnly, stopping: false, subagent: !!job.subagent, parentId: job.parentId || null }
@@ -955,7 +962,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     },
     restartToUpdate() {
       if (active.size + desktop.working()) return fail('Tasks are still running. The update installs when you quit.')
-      if (!updater?.state().ready) return fail('There is no update to install.')
+      if (!updater?.installer()) return fail('The update is not ready. Check for updates in Settings.')
       restart()
       return { ok: true }
     },

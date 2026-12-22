@@ -21,7 +21,7 @@ function expanded(child) {
   })
 }
 
-function fixture(t) {
+function fixture(t, { onSpawn } = {}) {
   const home = fs.mkdtempSync(path.join(__dirname, 'engine-'))
   const data = path.join(home, 'data')
   const project = path.join(home, 'dev', 'space & folder')
@@ -36,6 +36,7 @@ function fixture(t) {
   write(home, 'copilot.exe', '')
   const children = [], updates = [], notices = [], engines = []
   function spawn(file, args, options) {
+    onSpawn?.()
     const child = Object.assign(new EventEmitter(), { file, args, options, pid: 1200 + children.length,
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
     child.send = row => child.stdout.write(JSON.stringify(row) + '\n')
@@ -324,6 +325,17 @@ test('attachments survive queued starts and replies, with paths outside the cmd 
     assert.ok(!expanded(child).includes(image.name))
     if (child !== children[0]) assert.ok(Object.values(child.options.env).some(v => v.endsWith('.PNG') && fs.existsSync(v)))
   }
+})
+
+test('attachments can be sent again when the agent could not be started', t => {
+  let broken = true
+  const { api, project, children } = fixture(t, { onSpawn() { if (broken) throw Error('Blocked') } })
+  const file = api.attach({ name: 'note.txt', data: Buffer.from('hello') }).file.id
+  const task = { agent: 'codex', model: 'default', project, prompt: 'read this', files: [file] }
+  assert.equal(api.start(task).ok, false)
+  broken = false
+  assert.ok(api.start(task).id)
+  assert.match(children.at(-1).stdin.read().toString(), /note\.txt: /)
 })
 
 test('failed app and handoff jobs use the limit message in full records and row previews', async t => {

@@ -105,6 +105,8 @@ nav button[aria-pressed=true] .glyph {color:var(--text)}
   background:conic-gradient(var(--agent) var(--used),var(--edge) 0);
   mask:radial-gradient(closest-side,transparent 63%,black 68%);
 }
+#usage .free .usage-ring {display:none}
+#usage .free .percent {width:auto; margin-left:auto}
 .warning {--agent:var(--yellow)}
 .critical {--agent:var(--red)}
 [data-theme=light] :is(#usage button,.window) {
@@ -115,6 +117,7 @@ body.collapsed {--rail:68px}
 .collapsed nav :is(strong,span,h2,kbd),.collapsed .brand>svg,.collapsed #usage .mark {display:none}
 .collapsed nav button,.collapsed .brand {justify-content:center}
 .collapsed .usage-ring {margin:0}
+.collapsed #usage .free .mark {display:block}
 .collapsed .project-actions {flex-direction:column; align-items:stretch}
 .collapsed .brand {padding:0}
 .collapsed #collapse {margin:0}
@@ -140,6 +143,7 @@ body.collapsed {--rail:68px}
 .window p {width:100%; margin-top:3px}
 #usage-note:not(:empty) {margin-top:12px}
 #totals {font-weight:600; margin-bottom:5px}
+#open-omniroute {margin-top:8px}
 
 /* Composer */
 main {container-type:inline-size; overflow:hidden}

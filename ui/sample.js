@@ -65,8 +65,8 @@
     settings.projects[well] = { runCommand:'npm test' };
   }
   const today = { claude: { tokens: 128420, jobs: 4 }, codex: { tokens: 42810, jobs: 3 },
-    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 2 }, free: { jobs: 0 } };
-  if (empty) for (const count of Object.values(today)) count.jobs = count.tokens = 0;
+    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 2 }, free: { tokens: 126992, jobs: 1, week: { tokens: 251384, jobs: 2 } } };
+  if (empty) for (const count of [...Object.values(today), today.free.week]) count.jobs = count.tokens = 0;
 
   const listeners = new Set();
   function summary(j) {
@@ -214,6 +214,7 @@
     j.status = 'running';
     j.result = '';
     today[j.agent].jobs++;
+    if (j.agent === 'free') today.free.week.jobs++;
     advance(j, step(0,'read','Reading project notes'));
     emit();
     timers.set(j.id,setTimeout(() => {

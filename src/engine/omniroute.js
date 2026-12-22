@@ -106,7 +106,7 @@ function createOmniRoute({
   // On Windows the child is cmd.exe, so ending only it would leave the server running.
   kill = child => windows && Number.isSafeInteger(child.pid)
     ? spawn(path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
-      { windowsHide: true, stdio: 'ignore' })
+      { windowsHide: true, stdio: 'ignore' }).once?.('error', () => child.kill())
     : child.kill()
 }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid OmniRoute port.')
