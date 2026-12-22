@@ -730,10 +730,6 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
   display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:var(--mid);
 }
 .settings-check input[type=checkbox] { width:16px; height:16px; margin:0; cursor:pointer; accent-color:var(--text) }
-.settings-note-box {
-  background:var(--tint); color:var(--text); border:1px solid color-mix(in srgb,var(--attention) 35%,var(--line));
-  border-radius:10px; padding:11px 14px; font-size:var(--sm); line-height:1.45;
-}
 .risk-note { color:var(--attention); font-weight:600 }
 .char-count { font-size:var(--sm); color:var(--subtle); justify-self:end; font-variant-numeric:tabular-nums }
 
@@ -768,10 +764,7 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
   width:22px; height:22px; border-radius:50%; background:var(--active); color:var(--text);
   display:inline-flex; align-items:center; justify-content:center; font-weight:600; flex:none;
 }
-.model-list-preview {
-  max-height:140px; overflow:auto; border:1px solid var(--line); border-radius:8px;
-  padding:6px 10px; font-size:var(--sm); display:grid; gap:3px; background:var(--field);
-}
+.key-input { min-width:200px; padding:5px 9px; border-radius:8px; border:1px solid var(--edge); background:var(--field) }
 
 /* Accent swatches */
 .swatches { display:flex; flex-wrap:wrap; gap:8px }

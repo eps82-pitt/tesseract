@@ -64,103 +64,77 @@ const accountsSection = (() => {
   }
 
   function renderFreeModels(row, errorBox, reload) {
+    const ready = row.installed && row.keySaved;
     const wrap = create('div', 'account-card');
     wrap.dataset.agent = 'free';
     const top = create('div', 'account-top');
-    top.append(serviceLogo('free'));
     const info = create('div', 'account-id');
     const nameLine = create('div', 'account-name-line');
-    nameLine.append(create('strong', '', 'Free models'));
-    const state = row.running ? 'connected' : row.installed ? 'unknown' : 'signed-out';
-    const pill = create('span', 'state-pill ' + state,
-      row.running ? 'Running' : row.installed ? 'Installed' : 'Not installed');
-    nameLine.append(pill);
+    nameLine.append(create('strong', '', 'Free models'),
+      create('span', 'state-pill' + (ready ? ' connected' : ''), ready ? 'Ready' : 'Not set up'));
+    const models = data.agents.find(a => a.id === 'free')?.models.map(m => m.name).join(', ');
     info.append(nameLine, create('span', 'account-meta',
-      row.keySaved ? 'API key saved (encrypted)' : 'No API key saved'));
-    top.append(info);
+      (ready && models ? models + '. ' : '') + 'Slower than the others, but uses none of your plans.'));
+    const actions = create('div', 'account-actions');
+    top.append(serviceLogo('free'), info, actions);
     wrap.append(top);
 
-    const warn = create('p', 'settings-note-box',
-      'Use free API keys only. Do not connect Claude, ChatGPT or Copilot subscriptions, because that can get those accounts banned. Prompts and code go to outside companies that may keep them.');
-    wrap.append(warn);
+    const result = create('p', 'account-meta');
+    result.setAttribute('role', 'status');
+    async function test() {
+      write(errorBox, '');
+      write(result, 'Testing…');
+      const res = await attempt(() => bridge.freeModels({ action: 'test' }), false, errorBox);
+      write(result, !res?.ok ? '' : res.models?.length ? 'Connection works.' : 'Connected, but no model is available. Add a free NVIDIA key in OmniRoute.');
+    }
+    const openOmni = () => makeButton('Open OmniRoute', '', () =>
+      attempt(() => bridge.freeModels({ action: 'dashboard' }), false, errorBox));
 
-    const steps = create('div', 'setup-steps');
-
-    const step1 = create('div', 'setup-step');
-    step1.append(create('span', 'step-num', '1'), create('span', '', 'Install OmniRoute'));
-    step1.append(makeButton(row.installed ? 'Reinstall' : 'Install', '', async () => {
-      const res = await attempt(() => bridge.freeModels({ action: 'install' }), false, errorBox);
-      if (res?.ok && res.id) terminalPanel.attach(res, reload);
-    }));
-    steps.append(step1);
-
-    const step2 = create('div', 'setup-step');
-    step2.append(create('span', 'step-num', '2'), create('span', '', 'Start local server (127.0.0.1 only)'));
-    step2.append(makeButton(row.running ? 'Running' : 'Start server', '', async () => {
-      const res = await attempt(() => bridge.freeModels({ action: 'start' }), false, errorBox);
-      if (res?.ok) reload();
-    }));
-    steps.append(step2);
-
-    const step3 = create('div', 'setup-step');
-    step3.append(create('span', 'step-num', '3'), create('span', '', 'Add free API keys in the dashboard'));
-    step3.append(makeButton('Open dashboard', '', async () => {
-      const res = await attempt(() => bridge.freeModels({ action: 'dashboard' }), false, errorBox);
-      if (res?.ok) reload();
-    }));
-    steps.append(step3);
-
-    const step4 = create('div', 'setup-step');
-    step4.append(create('span', 'step-num', '4'));
-    const keyInput = create('input');
-    keyInput.type = 'password';
-    keyInput.autocomplete = 'off';
-    keyInput.placeholder = row.keySaved ? 'Key saved — paste to replace' : 'Paste OmniRoute key';
-    keyInput.setAttribute('aria-label', 'OmniRoute API key');
-    keyInput.className = 'settings-input';
-    keyInput.style.minWidth = '180px';
-    keyInput.style.padding = '5px 9px';
-    keyInput.style.borderRadius = '8px';
-    keyInput.style.border = '1px solid var(--edge)';
-    keyInput.style.background = 'var(--field)';
-    step4.append(keyInput);
-    step4.append(makeButton('Save key', 'primary', async () => {
-      const key = keyInput.value.trim();
-      if (!key) { write(errorBox, 'Paste an API key first.'); keyInput.focus(); return; }
-      const res = await attempt(() => bridge.freeModels({ action: 'save', key }), false, errorBox);
-      keyInput.value = '';
-      if (res?.ok) {
-        settingsView.flashSaved();
-        reload();
-      }
-    }));
-    if (row.keySaved) {
-      step4.append(makeButton('Remove key', 'danger', async () => {
-        if (!await decide('Remove OmniRoute key?', 'You will need to save a key again to use Free models.', 'Remove key')) return;
+    if (ready) {
+      actions.append(makeButton('Test', '', test), openOmni(), makeButton('Remove key', 'danger', async () => {
+        if (!await decide('Remove OmniRoute key?', 'You will need to paste a key again to use Free models.', 'Remove key')) return;
         const res = await attempt(() => bridge.freeModels({ action: 'remove' }), false, errorBox);
         if (res?.ok) reload();
       }));
+      const allowed = data.projects.filter(p => data.settings.projects?.[p.path]?.allowFreeModels).map(p => p.name);
+      const projects = create('div', 'profile-row');
+      projects.append(create('small', '', allowed.length ? 'Allowed in: ' + allowed.join(', ') : 'Not allowed in any project yet'),
+        makeButton('Choose projects', allowed.length ? '' : 'primary', () => settingsView.open('projects')));
+      wrap.append(projects);
+    } else {
+      const steps = create('div', 'setup-steps');
+      const step = (text, ...controls) => {
+        const el = create('div', 'setup-step');
+        el.append(create('span', 'step-num', String(steps.children.length + 1)), create('span', '', text), ...controls);
+        steps.append(el);
+      };
+      step('Install OmniRoute, the app that connects to them.', row.installed ? create('strong', '', 'Installed')
+        : makeButton('Install', 'primary', async () => {
+          const res = await attempt(() => bridge.freeModels({ action: 'install' }), false, errorBox);
+          if (res?.ok && res.id) terminalPanel.attach(res, reload);
+        }));
+      const omni = openOmni();
+      step('In OmniRoute, add a free NVIDIA key, then create an OmniRoute key.', omni);
+      const keyInput = create('input', 'key-input');
+      keyInput.type = 'password';
+      keyInput.autocomplete = 'off';
+      keyInput.placeholder = 'OmniRoute key';
+      keyInput.setAttribute('aria-label', 'OmniRoute key');
+      const connect = makeButton('Save', 'primary', async () => {
+        const key = keyInput.value.trim();
+        if (!key) { write(errorBox, 'Paste the OmniRoute key first.'); keyInput.focus(); return; }
+        const res = await attempt(() => bridge.freeModels({ action: 'save', key }), false, errorBox);
+        if (!res?.ok) return;
+        settingsView.flashSaved();
+        reload();
+      });
+      step('Paste the OmniRoute key here.', keyInput, connect);
+      omni.disabled = keyInput.disabled = connect.disabled = !row.installed;
+      wrap.append(steps);
     }
-    steps.append(step4);
-
-    const step5 = create('div', 'setup-step');
-    step5.append(create('span', 'step-num', '5'), create('span', '', 'Test connection and load models'));
-    const modelPreview = create('div', 'model-list-preview');
-    modelPreview.hidden = true;
-    step5.append(makeButton('Test connection', '', async () => {
-      const res = await attempt(() => bridge.freeModels({ action: 'test' }), false, errorBox);
-      if (!res?.ok) return;
-      modelPreview.replaceChildren();
-      if (!res.models?.length) {
-        modelPreview.append(create('small', '', 'Add a free API key in OmniRoute first.'));
-      } else {
-        for (const m of res.models) modelPreview.append(create('span', '', m.name || m.id));
-      }
-      modelPreview.hidden = false;
-    }));
-    steps.append(step5, modelPreview);
-
-    wrap.append(steps, errorBox);
+    wrap.append(create('p', 'account-meta', 'Your prompts and code go to outside companies that may keep them. '
+      + 'In OmniRoute, only add free API keys: connecting a Claude, ChatGPT or Copilot login can get that account banned.'),
+    result, errorBox);
     return wrap;
   }
 
@@ -219,13 +193,29 @@ const accountsSection = (() => {
     cardEl.append(top);
 
     const supportsProfiles = ['claude', 'codex', 'copilot'].includes(row.agent);
-    if (supportsProfiles && Array.isArray(row.profiles)) {
+    if (supportsProfiles) {
+      actions.append(makeButton('Add another account', '', async () => {
+        const name = await promptText({ title: 'Add another ' + row.name + ' account', label: 'Name, such as School', okLabel: 'Add account' });
+        if (!name) return;
+        const res = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'add', name }), false, errorBox);
+        if (!res?.ok) return;
+        settingsView.flashSaved();
+        await reload();
+        if (res.profile?.id && await decide('Sign in to ' + name + '?',
+          'Opens the terminal to sign in to this account now.', 'Sign in')) {
+          const sign = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'signin', profile: res.profile.id }), false, errorBox);
+          if (sign?.ok && sign.id) terminalPanel.attach(sign, reload);
+        }
+      }));
+    }
+    // With one account there is nothing to choose.
+    if (supportsProfiles && row.profiles?.length > 1) {
       const prow = create('div', 'profile-row');
-      const label = create('small', '', 'Account profile');
+      const label = create('small', '', 'Account in use');
       const sel = create('select', 'settings-select');
-      sel.setAttribute('aria-label', row.name + ' account profile');
+      sel.setAttribute('aria-label', row.name + ' account in use');
       for (const p of row.profiles) {
-        const opt = create('option', '', p.name);
+        const opt = create('option', '', p.id === 'default' ? 'This computer’s login' : p.name);
         opt.value = p.id;
         sel.append(opt);
       }
@@ -239,25 +229,11 @@ const accountsSection = (() => {
       };
       prow.append(label, sel);
 
-      prow.append(makeButton('Add profile', '', async () => {
-        const name = await promptText({ title: 'Add ' + row.name + ' profile', label: 'Profile name', okLabel: 'Add profile' });
-        if (!name) return;
-        const res = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'add', name }), false, errorBox);
-        if (!res?.ok) return;
-        settingsView.flashSaved();
-        await reload();
-        if (res.profile?.id && await decide('Sign in to ' + name + '?',
-          'Profile "' + name + '" was created. Open the terminal to sign in now?', 'Sign in')) {
-          const sign = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'signin', profile: res.profile.id }), false, errorBox);
-          if (sign?.ok && sign.id) terminalPanel.attach(sign, reload);
-        }
-      }));
-
       const currentProfile = row.profiles.find(p => p.id === (row.active || 'default'));
       if (currentProfile && currentProfile.id !== 'default') {
         prow.append(makeButton('Rename', '', async () => {
           const name = await promptText({
-            title: 'Rename profile', label: 'Profile name', initial: currentProfile.name, okLabel: 'Rename'
+            title: 'Rename account', label: 'Name', initial: currentProfile.name, okLabel: 'Rename'
           });
           if (!name) return;
           const res = await attempt(() => bridge.accountAction({
@@ -270,8 +246,8 @@ const accountsSection = (() => {
           if (row.agent === 'copilot') {
             const first = await bridge.accountAction({ agent: 'copilot', action: 'remove', profile: currentProfile.id }).catch(e => ({ ok: false, error: e.message }));
             if (first?.needsSignOut) {
-              const ok = await decide('Remove Copilot profile "' + currentProfile.name + '"?',
-                'Copilot has no automatic sign-out command. Make sure you have signed out in Copilot first, then confirm to delete this profile folder.',
+              const ok = await decide('Remove Copilot account "' + currentProfile.name + '"?',
+                'Copilot has no automatic sign-out command. Make sure you have signed out in Copilot first, then confirm to delete this account’s folder.',
                 'I signed out — remove');
               if (!ok) return;
               const done = await attempt(() => bridge.accountAction({
@@ -279,12 +255,12 @@ const accountsSection = (() => {
               }), false, errorBox);
               if (done?.ok) { settingsView.flashSaved(); reload(); }
             } else if (!first?.ok) {
-              write(errorBox, first?.error || 'Could not remove this profile.');
+              write(errorBox, first?.error || 'Could not remove this account.');
             }
             return;
           }
-          if (!await decide('Remove profile "' + currentProfile.name + '"?',
-            'Opens the terminal to sign out first, then deletes only this profile’s folder.', 'Sign out and remove')) return;
+          if (!await decide('Remove account "' + currentProfile.name + '"?',
+            'Opens the terminal to sign out first, then deletes only this account’s folder.', 'Sign out and remove')) return;
           runAccount({ agent: row.agent, action: 'remove', profile: currentProfile.id });
         }));
       }
