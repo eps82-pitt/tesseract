@@ -13,6 +13,8 @@ const { createStore } = require('../src/engine/store')
 const { findCli } = require('../src/engine/agents')
 const { createLimits } = require('../src/engine/limits')
 
+const play = require('./fixtures/agent')
+
 const choice = { agent: 'claude', model: 'opus', effort: 'low' }
 const codex = { agent: 'codex', model: 'default', effort: '' }
 const iso = ms => new Date(ms).toISOString()
@@ -31,7 +33,7 @@ function setup(t, extra = {}) {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} })
     child.send = row => child.stdout.write(JSON.stringify(row) + '\n')
     child.end = (code = 0) => child.emit('close', code)
-    children.push(child)
+    children.push(extra.silent > children.length ? child : play(child))
     queueMicrotask(() => {
       child.emit('spawn')
       if (options.env.MISSION_CONTROL_JOB && options.env.MISSION_CONTROL_JOB !== 'usage') return
@@ -114,7 +116,7 @@ test('bridge arity, validated defaults, shortcuts, startup and filtered JSON rou
   const mine = { claudeMode: 'acceptEdits', codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false }
   const kept = ({ settings: s }) => Object.fromEntries(Object.keys(all).map(key => [key, s[key]]))
   api.saveSettings(mine)
-  imported = JSON.stringify({ ...all, projects: { [project]: { allowEverything: true, folders: [home] } } })
+  imported = JSON.stringify({ ...all, projects: { [project]: { allowEverything: true, folders: [home], allowedCommands: [{ agent: 'codex', command: 'x' }] } } })
   const safe = await api.importSettings()
   assert.deepEqual(kept(safe), mine)
   assert.equal(safe.settings.projects[project].allowEverything, undefined)
@@ -206,7 +208,7 @@ test('defaults, instructions, permission levels, handoff controls and explicit r
   assert.match(children[2].args.at(-1), /--deny-tool=write/)
   api.projectSettings({ project, values: { defaultChoice: codex } })
   api.start({ project, prompt: 'test' })
-  assert.match(children[3].args.at(-1), /-s read-only/)
+  assert.equal(children[3].params('thread/start').sandbox, 'read-only')
   assert.equal(api.termOpen({ project, cols: 80, rows: 24, shell: 'pwsh', run: true }).ok, true)
   assert.equal(terminals[0].text, 'npm test\r')
   assert.match(terminals[0].file, /pwsh.exe$/)
@@ -235,9 +237,18 @@ test('Gemini discovery, grouping, usage, streamed steps, tokens and conversation
   api.saveSettings({ geminiMode: 'accept-edits' })
   const { id } = api.start({ project, agent: 'gemini', model: 'gemini-test', prompt: 'Fix it' })
   const child = children.at(-1)
-  assert.deepEqual(child.args, ['--output-format', 'stream-json', '--mode', 'accept-edits', '--model', 'gemini-test-high'])
-  assert.equal(child.stdin.read().toString(), 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.\n\nFix it')
-  child.stdout.write(fs.readFileSync(path.join(__dirname, 'fixtures', 'gemini-run.jsonl')))
+  assert.deepEqual(child.args, ['acp'])
+  assert.deepEqual(child.params('session/set_mode'), { sessionId: 'session', modeId: 'accept-edits' })
+  assert.deepEqual(child.params('session/set_model'), { sessionId: 'session', modelId: 'gemini-test-high' })
+  assert.equal(child.prompts[0], 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.\n\nFix it')
+  const tool = { toolCallId: 'a', kind: 'read', name: 'view_file', title: 'File calc.py', rawInput: { Path: 'C:\\demo\\calc.py' } }
+  const edited = { ...tool, toolCallId: 'b', kind: 'edit', name: 'write_file' }
+  for (const call of [tool, edited]) {
+    child.update({ sessionUpdate: 'tool_call', status: 'in_progress', ...call })
+    child.update({ sessionUpdate: 'tool_call_update', status: 'completed', ...call })
+  }
+  child.say('Fixed it.')
+  child.complete({ usage: { inputTokens: 17111, outputTokens: 355, thoughtTokens: 133, cachedReadTokens: 9 } })
   child.end()
   const job = api.job(id)
   assert.deepEqual(job.steps.map(s => s.kind), ['read', 'edit', 'say'])
@@ -245,7 +256,7 @@ test('Gemini discovery, grouping, usage, streamed steps, tokens and conversation
   assert.deepEqual(job.filesChanged, ['C:\\demo\\calc.py'])
   assert.equal(api.state().usage.today.gemini.tokens, 17599)
   api.reply({ id, text: 'more' })
-  assert.deepEqual(children.at(-1).args.slice(-2), ['--conversation', 'be3d12eb-fde9-4ce0-82f5-9ba9e0ac6750'])
+  assert.equal(children.at(-1).params('session/resume').sessionId, 'session')
 })
 
 test('limits wait a minute past reset across restart, resume the same profile and stop automatically after three', async t => {
@@ -294,19 +305,19 @@ test('limits wait a minute past reset across restart, resume the same profile an
   assert.equal(resumed.limitChoice({ id, choice: 'wait' }).ok, false)
 })
 
-test('Copilot waits as a linked new task, missing resets ask, stop never retries', async t => {
+test('A Copilot task without a session waits as a linked new task, missing resets ask, stop never retries', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 21, 17, 0).getTime() })
-  const { api, project, children, task } = setup(t)
+  const { api, project, children, task } = setup(t, { silent: 1 })
   await api.addProject()
   const { id } = api.start({ project, prompt: 'Review it', agent: 'copilot', model: 'auto' })
-  children[0].stdout.write('Out of credits. Try again at 5:01 PM.')
+  children[0].stderr.write('Out of credits. Try again at 5:01 PM.')
   children[0].end(1)
   assert.equal(api.job(id).need.kind, 'limit')
   const next = api.limitChoice({ id, choice: 'wait' })
   assert.notEqual(id, next.id)
   assert.equal(api.job(next.id).parentId, id)
   t.mock.timers.tick(120000)
-  assert.equal(children[1].stdin.read().toString(), 'Review it\n\nSome of this may already be done; check the folder first')
+  assert.equal(children[1].prompts[0], 'Review it\n\nSome of this may already be done; check the folder first')
   children[1].end()
   api.saveSettings({ onLimit: 'wait' })
   const second = task().id
@@ -413,12 +424,12 @@ test('Free models use a separate Codex home and a child-only key, rechecking pro
   assert.equal(child.options.env.CODEX_HOME, path.join(data, 'omniroute-codex'))
   assert.equal(child.options.env.OMNIROUTE_API_KEY, secret)
   assert.doesNotMatch(child.args.join(' '), /simulated-key/)
-  assert.equal(child.stdin.read().toString(), 'hello')
+  assert.equal(child.prompts[0], 'hello')
+  assert.equal(child.params('thread/start').model, freeId)
   assert.match(fs.readFileSync(path.join(data, 'omniroute-codex', 'config.toml'), 'utf8'), /model_provider = "omniroute"/)
-  child.send({ type: 'thread.started', thread_id: 'free-session' })
-  child.send({ type: 'item.completed', item: { type: 'agent_message', text: 'accidental echo ' + secret } })
-  child.send({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } })
-  child.send({ type: 'turn.completed', usage: { input_tokens: 90, output_tokens: 10 } })
+  child.say('accidental echo ' + secret)
+  child.say('done')
+  child.complete({ usage: { inputTokens: 90, outputTokens: 10 } })
   child.end()
   assert.deepEqual(api.state().usage.today.free, { tokens: 100, jobs: 1, week: { tokens: 100, jobs: 1 } })
   assert.equal(api.state().usage.limits.free.note, 'Free limits vary by service')

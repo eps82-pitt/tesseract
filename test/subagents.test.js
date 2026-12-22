@@ -12,7 +12,12 @@ const { spawn: realSpawn } = require('node:child_process')
 const { createEngine } = require('../src/engine/jobs')
 const { command } = require('../src/engine/agents')
 const { createModels } = require('../src/engine/models')
+const play = require('./fixtures/agent')
 const { now } = require('../src/engine/parse')
+const { subagentPrompt } = require('../src/engine/broker')
+
+// The user wants the best fit for each part, not a fixed preference.
+assert.match(subagentPrompt(), /whichever that is, your own agent and model included/)
 
 const toolFile = path.resolve(__dirname, '../src/engine/subagents.js')
 
@@ -47,7 +52,7 @@ function fixture(t, extra = {}) {
     })
     child.send = row => child.stdout.write(JSON.stringify(row) + '\n')
     child.finish = (code = 0) => { child.exitCode = code; child.emit('close', code) }
-    children.push(child)
+    children.push(play(child))
     queueMicrotask(() => child.emit('spawn'))
     return child
   }
@@ -126,11 +131,6 @@ test('command lines for all four agents with switch on vs off, and no token in a
     if (spec.agent === 'copilot') assert.match(line, /--excluded-tools=task --excluded-tools=search_code_subagent --excluded-tools=run_dynamic_workflow/)
     child.finish(0)
   }
-  const models = createModels(data, new Map(), () => {})
-  assert.deepEqual(command('gemini', { geminiMode: 'auto' }, null, null, models, [], null),
-    ['--output-format', 'stream-json', '--mode', 'auto'])
-
-  // Switch on: verify exact flags for Claude, Codex, Copilot; Gemini uses plain command in prompt.
   const claude = api.start({ project, agent: 'claude', model: 'sonnet', prompt: 'lead', subagents: true })
   assert.equal(claude.ok, true)
   const cChild = children.at(-1)
@@ -172,19 +172,17 @@ test('command lines for all four agents with switch on vs off, and no token in a
   assert.equal(copilot.ok, true)
   const pChild = children.at(-1)
   const pVals = Object.values(pChild.options.env)
-  assert.match(pChild.args.at(-1), /--additional-mcp-config "%MC_ARG_\d+%"/)
-  assert.ok(pVals.some(v => v.startsWith('@') && v.endsWith('subagents-copilot.json')))
   assert.ok(pVals.includes('--allow-tool=tesseract(list_subagents)'))
   assert.ok(pVals.includes('--allow-tool=tesseract(start_subagent)'))
   assert.ok(pVals.includes('--allow-tool=tesseract(wait_for_subagents)'))
-  const copilotCfg = fs.readFileSync(path.join(data, 'subagents-copilot.json'), 'utf8')
-  assert.ok(!copilotCfg.includes(pChild.options.env.MC_SUBAGENT_TOKEN))
-  assert.equal(JSON.parse(copilotCfg).mcpServers.tesseract.type, 'local')
+  const token = pChild.options.env.MC_SUBAGENT_TOKEN
+  const [server] = pChild.params('session/new').mcpServers
+  assert.equal(server.name, 'tesseract')
+  assert.ok(server.env.some(item => item.name === 'MC_SUBAGENT_TOKEN' && item.value === token))
+  assert.ok(!expanded(pChild).includes(token) && !pChild.prompts[0].includes(token))
+  pChild.say('token ' + token)
+  assert.ok(!JSON.stringify(api.job(copilot.id)).includes(token))
   pChild.finish(0)
-
-  // Gemini prompt carries plain command, no MCP flags, no token printed.
-  const geminiArgs = command('gemini', { geminiMode: 'auto' }, null, null, models, [], { enabled: true })
-  assert.deepEqual(geminiArgs, ['--output-format', 'stream-json', '--mode', 'auto'])
 
   // Free models cannot be a main agent with subagents.
   api.projectSettings({ project, values: { allowFreeModels: true } })
@@ -321,10 +319,10 @@ test('read-only parent, disabled agent, signed-out agent, and agent at 100% limi
   })
   assert.equal(ro.ok, true)
   assert.equal(ro.result.readOnly, true)
-  assert.match(expanded(children[1]), /-s read-only/)
+  assert.equal(children[1].params('thread/start').sandbox, 'read-only')
 
   // Subagent hitting a limit ends as failed, never needs-you.
-  children[1].send({ type: 'turn.failed', error: { message: 'You hit your usage limit. Try again at 9:00 PM.' } })
+  children[1].complete({ error: 'You hit your usage limit. Try again at 9:00 PM.' })
   children[1].finish(1)
   assert.equal(api.job(ro.result.id).status, 'failed')
   assert.equal(api.job(ro.result.id).need, null)
@@ -387,7 +385,8 @@ test('real round trip through the pipe with subagents.js run as a child process 
   assert.equal(startedCli.code, 0, startedCli.err)
   const cliChildId = JSON.parse(startedCli.out).id
   const cliChildProc = children[1]
-  cliChildProc.send({ type: 'item.completed', item: { type: 'agent_message', text: 'CLI done' } })
+  cliChildProc.say('CLI done')
+  cliChildProc.complete()
   cliChildProc.finish(0)
 
   const waitedCli = await runCli(['wait_for_subagents'], JSON.stringify({ ids: [cliChildId] }))
@@ -435,7 +434,8 @@ test('real round trip through the pipe with subagents.js run as a child process 
   const mcpChildId = JSON.parse(callStart.result.content[0].text).id
   const mcpChildProc = children[2]
   setTimeout(() => {
-    mcpChildProc.stdout.write('MCP done\n')
+    mcpChildProc.say('MCP done')
+    mcpChildProc.complete()
     mcpChildProc.finish(0)
   }, 50)
   send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'wait_for_subagents', arguments: { ids: [mcpChildId] } } })
@@ -588,7 +588,8 @@ test('Allow everything for one agent reaches only that agent, and never a read-o
   list.finish(0)
   await new Promise(done => setTimeout(done, 20))
   const childOf = id => children.findLast(c => c.options.env.MISSION_CONTROL_JOB === id)
-  const line = id => /agy/.test(childOf(id).file) ? childOf(id).args.join(' ') : expanded(childOf(id))
+  const line = id => (/agy/.test(childOf(id).file) ? childOf(id).args.join(' ') : expanded(childOf(id)))
+    + ' ' + (childOf(id).params?.('thread/start')?.sandbox || '')
   const flag = { claude: /bypassPermissions/, codex: /danger-full-access/, gemini: /--dangerously-skip-permissions/, copilot: /--allow-all(?![-\w])/ }
   const model = { claude: 'opus', codex: 'default', gemini: 'gemini-test', copilot: 'auto' }
   const key = { claude: 'claudeMode', codex: 'codexMode', gemini: 'geminiMode', copilot: 'copilotEdits' }
@@ -630,14 +631,14 @@ test('Allow everything for one agent reaches only that agent, and never a read-o
     return result
   }
   let [normal, readOnly] = await parent({ claudeMode: 'everything' })
-  assert.match(normal, /-s workspace-write/)
-  assert.match(readOnly, /-s read-only/)
+  assert.match(normal, / workspace-write$/)
+  assert.match(readOnly, / read-only$/)
   ;[normal, readOnly] = await parent({ codexMode: 'everything' })
-  assert.match(normal, /-s danger-full-access/)
-  assert.match(readOnly, /-s read-only/)
+  assert.match(normal, / danger-full-access$/)
+  assert.match(readOnly, / read-only$/)
   ;[normal, readOnly] = await parent({ claudeMode: 'plan', codexMode: 'everything' })
   assert.match(normal, /read-only/)
-  assert.match(readOnly, /-s read-only/)
+  assert.match(readOnly, / read-only$/)
 })
 
 test('subagents never use a model that is off, such as one that charges credits', async t => {
@@ -682,7 +683,7 @@ test('a tool that takes too long is ended with everything it started', async () 
   assert.deepEqual(spawned[1].args, ['/PID', '77', '/T', '/F'])
 })
 
-test('read-only Gemini is told that commands are off, because asking for one ends it without an answer', async t => {
+test('read-only Gemini is told that commands are off, and can still use subagents', async t => {
   const { api, start, project, children } = fixture(t)
   start()
   const list = children.find(c => c.args.includes('models'))
@@ -693,12 +694,13 @@ test('read-only Gemini is told that commands are off, because asking for one end
   const run = mode => {
     api.saveSettings({ geminiMode: mode })
     assert.ok(api.start({ project, agent: 'gemini', model: 'gemini-test', prompt: 'look', subagents: true }).id)
-    const child = children.findLast(c => c.args.includes('stream-json') && /agy/.test(c.file))
-    return { text: child.stdin.read().toString(), token: child.options.env.MC_SUBAGENT_TOKEN }
+    const child = children.findLast(c => c.args[0] === 'acp')
+    return { text: child.prompts[0], mode: child.params('session/set_mode').modeId, token: child.options.env.MC_SUBAGENT_TOKEN }
   }
   const plan = run('plan'), auto = run('auto')
   assert.match(plan.text, /Commands are turned off/)
-  assert.equal(plan.token, undefined)
+  assert.ok(plan.token)
+  assert.deepEqual([plan.mode, auto.mode], ['plan', 'auto'])
   assert.doesNotMatch(auto.text, /Commands are turned off/)
   assert.ok(auto.token)
 })

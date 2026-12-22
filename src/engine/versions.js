@@ -1,6 +1,6 @@
 'use strict'
 
-const { cleanEnv, names } = require('./agents')
+const { cleanEnv, names, wingetIds, cliName } = require('./agents')
 
 const defaultTimeoutMs = 15000
 
@@ -10,10 +10,20 @@ const tools = [
   { id: 'codex', name: names.codex, binary: 'codex', source: 'npm',
     pkg: '@openai/codex', updateCommand: 'npm install -g @openai/codex@latest' },
   { id: 'gemini', name: names.gemini, binary: 'agy', source: 'winget',
-    wingetId: 'Google.AntigravityCLI', updateCommand: 'winget upgrade --id Google.AntigravityCLI --exact' },
+    updateCommand: 'winget upgrade --id Google.AntigravityCLI --exact' },
   { id: 'copilot', name: names.copilot, binary: 'copilot', source: 'npm',
     pkg: '@github/copilot', updateCommand: 'npm install -g @github/copilot@latest' }
 ]
+
+const wingetId = id => wingetIds[cliName(id)]
+// A tool has to be updated by whatever installed it.
+function toolFor(id, file) {
+  const tool = tools.find(t => t.id === id)
+  return tool && /[\\/]WinGet[\\/]/i.test(file || '')
+    ? { ...tool, source: 'winget', updateCommand: 'winget upgrade --id ' + wingetId(id) + ' --exact' } : tool
+}
+// winget comes with Windows, so this works without Node.js.
+const installCommand = id => ['install', '--id', wingetId(id), '--exact', '--source', 'winget']
 
 function parseVersion(text) {
   if (typeof text !== 'string') return null
@@ -82,7 +92,7 @@ async function checkLatest(tool, { execFile, env, files, timeoutMs, claudeLatest
   }
   if (tool.source === 'winget') {
     const out = await runCommand(execFile, files.winget || 'winget',
-      ['show', '--id', tool.wingetId, '--exact', '--accept-source-agreements'], env, timeoutMs)
+      ['show', '--id', wingetId(tool.id), '--exact', '--accept-source-agreements'], env, timeoutMs)
     return parseWingetVersion(out) || 'Unknown'
   }
   const out = await runCommand(execFile, files.npm || 'npm', ['view', tool.pkg, 'version'], env, timeoutMs)
@@ -90,7 +100,8 @@ async function checkLatest(tool, { execFile, env, files, timeoutMs, claudeLatest
 }
 
 function checkVersions({ execFile, env = {}, files = {}, timeoutMs = defaultTimeoutMs, claudeLatest } = {}) {
-  return Promise.all(tools.map(async tool => {
+  return Promise.all(tools.map(async ({ id }) => {
+    const tool = toolFor(id, files[id])
     const [installedOut, latest] = await Promise.all([
       runCommand(execFile, files[tool.id] || tool.binary, ['--version'], env, timeoutMs),
       checkLatest(tool, { execFile, env, files, timeoutMs, claudeLatest })
@@ -108,4 +119,4 @@ function checkVersions({ execFile, env = {}, files = {}, timeoutMs = defaultTime
   }))
 }
 
-module.exports = { tools, parseVersion, parseWingetVersion, compareVersions, checkVersions }
+module.exports = { tools, toolFor, installCommand, parseVersion, parseWingetVersion, compareVersions, checkVersions }

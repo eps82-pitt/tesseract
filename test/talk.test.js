@@ -1,0 +1,191 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const fs = require('node:fs')
+const { EventEmitter } = require('node:events')
+const { PassThrough } = require('node:stream')
+const { createEngine } = require('../src/engine/jobs')
+const play = require('./fixtures/agent')
+
+const modelOf = { codex: 'default', copilot: 'auto', gemini: 'gemini-x' }
+
+function setup(t, settings = {}) {
+  const home = fs.mkdtempSync(path.join(__dirname, 'talk-'))
+  const project = path.join(home, 'dev', 'demo')
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+  for (const name of ['codex.cmd', 'copilot.cmd', 'agy.exe']) fs.writeFileSync(path.join(home, name), '')
+  fs.mkdirSync(path.join(home, 'data'))
+  fs.writeFileSync(path.join(home, 'data', 'models.json'), JSON.stringify({ 'gemini/default': [{ id: 'gemini-x', name: 'Gemini X', efforts: ['low', 'high'] }] }))
+  const children = [], notices = []
+  const spawn = (file, args, options) => {
+    const child = Object.assign(new EventEmitter(), { file, args, options, pid: 900 + children.length,
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} })
+    children.push(play(child))
+    return child
+  }
+  const engine = createEngine({ data: path.join(home, 'data'), home, env: { Path: home, LOCALAPPDATA: home }, windows: true, spawn,
+    notify: notice => notices.push(notice) })
+  t.after(() => {
+    engine.close()
+    if (path.dirname(home) === __dirname) fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  })
+  const { api } = engine
+  api.saveSettings(settings)
+  const start = agent => {
+    const { id, error } = api.start({ project, agent, model: modelOf[agent], prompt: 'work' })
+    assert.ok(id, error)
+    return { id, child: children.at(-1), job: () => api.job(id) }
+  }
+  return { api, project, children, notices, start }
+}
+
+const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }]
+// The same request as each agent sends it.
+function request(agent, child, command, more = {}) {
+  if (agent === 'codex') {
+    return child.ask('item/commandExecution/requestApproval', { kind: 'command', itemId: 'c', command: 'shell ' + command,
+      commandActions: [{ type: 'unknown', command }], reason: 'Needs access', ...more })
+  }
+  const toolCall = { toolCallId: 'c', kind: 'execute', name: 'run_command', title: command,
+    rawInput: agent === 'gemini' ? { CommandLine: command } : { command }, ...more }
+  child.update({ sessionUpdate: 'tool_call', status: 'pending', ...toolCall })
+  return child.ask('session/request_permission', { sessionId: 'session', toolCall, options })
+}
+const accepted = answer => (answer.decision || answer.outcome.optionId)
+
+for (const agent of ['codex', 'gemini', 'copilot']) {
+  const [yes, no] = agent === 'codex' ? ['accept', 'decline'] : ['yes', 'no']
+
+  test(agent + ' asks the user, and Always allow holds for exactly that command in that project', t => {
+    const { api, project, notices, start } = setup(t)
+    const { id, child, job } = start(agent)
+    const first = request(agent, child, 'npm run build')
+    assert.deepEqual([job().need.kind, job().need.tool, job().need.command, job().need.rule], ['approval', 'Command', 'npm run build', 'npm run build'])
+    assert.deepEqual(notices.map(n => n.status), ['needs-you'])
+    assert.equal(api.answerPermission({ id, request: first, choice: 'always' }).ok, true)
+    assert.equal(accepted(child.answers.get(first)), yes)
+    assert.equal(job().need, null)
+    assert.deepEqual(api.rules(project).rules, [{ agent, rule: 'npm run build' }])
+
+    const next = start(agent)
+    assert.equal(accepted(next.child.answers.get(request(agent, next.child, 'npm run build'))), yes)
+    const other = request(agent, next.child, 'npm run build -- --force')
+    assert.equal(next.child.answers.has(other), false)
+    assert.equal(api.answerPermission({ id: next.id, request: other, choice: 'deny' }).ok, true)
+    assert.equal(accepted(next.child.answers.get(other)), no)
+
+    assert.equal(api.removeRule({ project, agent, rule: 'npm run build' }).ok, true)
+    assert.deepEqual(api.rules(project).rules, [])
+    const last = start(agent)
+    assert.equal(last.child.answers.has(request(agent, last.child, 'npm run build')), false)
+  })
+
+  test(agent + ' in a read-only task is refused without asking, with full access it is never asked', t => {
+    const { api, project, start } = setup(t, { codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false })
+    const strict = start(agent)
+    assert.equal(accepted(strict.child.answers.get(request(agent, strict.child, 'npm run build'))), no)
+    assert.equal(strict.job().need, null)
+    api.projectSettings({ project, values: { allowEverything: true } })
+    const open = start(agent)
+    assert.equal(accepted(open.child.answers.get(request(agent, open.child, 'npm run build'))), yes)
+  })
+
+  test(agent + ' gets a message while it works, and only finishes after its answer', async t => {
+    const { api, start } = setup(t)
+    const { id, child, job } = start(agent)
+    assert.equal((await api.reply({ id, text: ' ' })).ok, false)
+    assert.equal((await api.reply({ id, text: 'Also check the docs' })).ok, true)
+    assert.deepEqual(child.prompts.slice(-1), ['Also check the docs'])
+    assert.deepEqual(job().steps.map(s => [s.text, s.detail]), [['You replied', 'Also check the docs']])
+    assert.equal(job().status, 'running')
+    child.say('All done')
+    child.complete()
+    assert.equal(child.stdin.writableEnded, agent !== 'gemini')
+    // Gemini answers each message by itself.
+    if (agent === 'gemini') child.stdout.write(JSON.stringify({ id: child.sent.find(r => r.method === 'session/prompt').id, result: {} }) + '\n')
+    assert.equal(child.stdin.writableEnded, true)
+    assert.equal((await api.reply({ id, text: 'too late' })).ok, false)
+    child.emit('close', 1)
+    assert.deepEqual([job().status, job().result, job().canReply], ['done', 'All done', true])
+
+    assert.equal((await api.reply({ id, text: 'more' })).ok, true)
+    assert.equal(job().status, 'running')
+  })
+
+  test(agent + ' that quits before finishing has failed, even with exit code 0', t => {
+    const { start } = setup(t)
+    const { child, job } = start(agent)
+    child.say('Half way')
+    child.emit('close', 0)
+    assert.equal(job().status, 'failed')
+  })
+}
+
+for (const agent of ['gemini', 'copilot']) {
+  test(agent + ' goes on after a refusal, which would otherwise end its turn', t => {
+    const { api, start } = setup(t)
+    const { id, child, job } = start(agent)
+    const asked = request(agent, child, 'npm publish')
+    api.answerPermission({ id, request: asked, choice: 'deny' })
+    child.update({ sessionUpdate: 'tool_call_update', toolCallId: 'c', status: 'failed', content: [] })
+    if (agent === 'copilot') child.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Info: Operation cancelled by user' } })
+    child.complete({ stopReason: 'cancelled' })
+    assert.match(child.prompts.at(-1), /^The user denied this/)
+    assert.equal(job().status, 'running')
+    child.say('Skipped publishing')
+    child.complete()
+    child.emit('close', 0)
+    assert.deepEqual([job().status, job().result], ['done', 'Skipped publishing'])
+    assert.deepEqual([job().steps[0].blocked, job().steps[0].ok], [true, false])
+  })
+}
+
+test('Gemini may use Tesseract\'s own subagent tools, but no other server under that call', t => {
+  const { api, project, children } = setup(t)
+  api.start({ project, agent: 'gemini', model: 'gemini-x', prompt: 'work', subagents: true })
+  const child = children.at(-1)
+  const ask = (ServerName, ToolName) => child.ask('session/request_permission', { sessionId: 'session', options,
+    toolCall: { toolCallId: 'm', kind: 'execute', name: 'call_mcp_tool', title: 'MCP Tool', rawInput: { ServerName, ToolName } } })
+  assert.equal(child.answers.get(ask('tesseract', 'start_subagent')).outcome.optionId, 'yes')
+  assert.equal(child.answers.has(ask('other', 'start_subagent')), false)
+  assert.equal(child.answers.has(ask('tesseract', 'delete_all')), false)
+})
+
+test('Codex never saves a rule for another folder, a website or typed input, and shows the changes it wants to make', t => {
+  const { start } = setup(t)
+  const cases = [{ cwd: 'C:\\elsewhere' }, { networkApprovalContext: { host: 'example.com', protocol: 'https' } }, { kind: 'stdin' }]
+  for (const more of cases) {
+    const { child, job } = start('codex')
+    request('codex', child, 'npm run build', more)
+    assert.equal(job().need.rule, '')
+    child.emit('close', 1)
+  }
+  const { child, job } = start('codex')
+  child.notify('item/started', { item: { type: 'fileChange', id: 'f', status: 'inProgress', changes: [{ path: 'C:\\out\\a.txt', kind: { type: 'add' }, diff: 'hello' }] } })
+  child.ask('item/fileChange/requestApproval', { itemId: 'f', reason: null })
+  assert.equal(job().need.command, 'C:\\out\\a.txt\nhello')
+})
+
+test('Codex counts each answer once when a session continues', t => {
+  const { api, children, start } = setup(t)
+  const { id, child, job } = start('codex')
+  const usage = { inputTokens: 100, cachedInputTokens: 60, outputTokens: 5 }
+  child.complete({ usage })
+  child.emit('close', 0)
+  assert.deepEqual(job().usage, { input: 40, output: 5, costUsd: null })
+  api.reply({ id, text: 'more' })
+  children.at(-1).notify('thread/tokenUsage/updated', { turnId: 'older', tokenUsage: { last: usage } })
+  children.at(-1).complete({ usage })
+  children.at(-1).emit('close', 0)
+  assert.deepEqual(job().usage, { input: 80, output: 10, costUsd: null })
+})
+
+test('Copilot out of credits waits at its limit', t => {
+  const { start } = setup(t)
+  const { child, job } = start('copilot')
+  child.stdout.write(JSON.stringify({ id: child.sent.at(-1).id, error: { code: -32603, message: 'You are out of credits' } }) + '\n')
+  child.emit('close', 0)
+  assert.equal(job().need.kind, 'limit')
+})

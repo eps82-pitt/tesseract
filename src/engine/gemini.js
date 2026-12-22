@@ -4,7 +4,6 @@ const path = require('node:path')
 const { validId } = require('./agents')
 const { short, limit } = require('./parse')
 
-const modes = ['plan', 'accept-edits', 'auto']
 const safeValue = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
 const effortOrder = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 const knownEfforts = /(?:^|-)(?:low|medium|high|xhigh|max)$/i
@@ -20,23 +19,6 @@ function modelId(id, effort) {
     return id + '-' + level
   }
   return knownEfforts.test(id) ? id : id + '-high'
-}
-
-function args({ mode = 'auto', model, effort, session, attachmentsDir, folders = [], everything = false } = {}) {
-  if (!modes.includes(mode)) throw Error('Invalid Gemini permission mode')
-  if (session != null && session !== '' && !validId(session)) throw Error('Invalid session ID')
-  if (effort != null && effort !== '' && !model) throw Error('Gemini effort requires a model')
-  if (attachmentsDir != null && attachmentsDir !== ''
-    && (typeof attachmentsDir !== 'string' || /[\x00-\x1f]/.test(attachmentsDir))) {
-    throw Error('Invalid attachments folder')
-  }
-  return [
-    '--output-format', 'stream-json',
-    ...(everything ? ['--dangerously-skip-permissions'] : ['--mode', mode]),
-    ...(model ? ['--model', modelId(model, effort)] : []),
-    ...(session ? ['--conversation', session] : []),
-    ...[...(attachmentsDir ? [attachmentsDir] : []), ...folders].flatMap(folder => ['--add-dir', folder])
-  ]
 }
 
 function parseModels(text) {
@@ -196,4 +178,4 @@ function createStream(callbacks = {}) {
   return { push }
 }
 
-module.exports = { modes, args, parseModels, modelId, parseUsage, createStream }
+module.exports = { parseModels, modelId, parseUsage, createStream, describeTool }

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs')
 const { createStore } = require('../src/engine/store')
-const { command } = require('../src/engine/agents')
+const { command, talkSettings } = require('../src/engine/agents')
 const { settings } = require('../src/engine/settings')
 const { createJob, parser } = require('../src/engine/parse')
 
@@ -28,13 +28,17 @@ test('other folders reach every agent, also when a Codex or free session continu
 })
 
 test('allow everything reaches every agent, and nothing gets it by default', () => {
-  const flags = { claude: /--permission-mode bypassPermissions/, codex: /-s danger-full-access/, free: /-s danger-full-access/,
-    gemini: /--dangerously-skip-permissions/, copilot: /--allow-all(?= |$)/ }
+  const flags = { claude: /--permission-mode bypassPermissions/, gemini: /--dangerously-skip-permissions/, copilot: /--allow-all(?= |$)/ }
   for (const [agent, flag] of Object.entries(flags)) {
     assert.match(line(agent, { everything: true }), flag)
     assert.doesNotMatch(line(agent, {}), flag)
   }
-  assert.match(line('codex', { everything: true }, 'abc'), /sandbox_mode='danger-full-access'/)
+  for (const agent of ['codex', 'free']) {
+    const access = options => { const { sandbox, ask } = talkSettings(agent, { ...base, ...options }); return [sandbox, ask] }
+    assert.deepEqual(access({ everything: true }), ['danger-full-access', false])
+    assert.deepEqual(access({}), ['workspace-write', true])
+    assert.deepEqual(access({ codexMode: 'read-only' }), ['read-only', false])
+  }
 })
 
 test('project access is off at first, checked when saved and kept after a restart', t => {

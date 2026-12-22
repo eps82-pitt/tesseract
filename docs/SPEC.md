@@ -8,16 +8,20 @@ A Windows desktop app (Electron, plain JavaScript, no UI framework; the only run
 
 ## Files and owners
 - Engine: `src/main.js`, `src/preload.js`, `src/engine/*.js`, `test/*.test.js`
-- Interface: `ui/index.html`, `ui/style.css`, `ui/app.js`, `ui/sample.js`
+- Interface: `ui/index.html`, `ui/style.css`, `ui/app.js`, `ui/composer.js`, `ui/job.js`, `ui/controls.js`, `ui/sample.js`
 
 ## Agents
 Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot. It comes from `names` in `agents.js`; the interface keeps the order it receives.
 Each runs through its own official CLI, signed in by the user. Never read, copy or forward login tokens. Prompts always go through stdin, never the command line. Strip env vars starting with `CLAUDECODE` or `CLAUDE_CODE_` from children.
 - claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Only "Allow everything" skips the permission checks, see Project access (asked for by the user on 2026-12-21). Except in `plan`, common test commands (`claudeTestTools` in `agents.js`) are allowed in advance with `--allowedTools`. Other permission requests go to the user, see Permission requests.
-- codex: `codex exec --json -s workspace-write --skip-git-repo-check -`; follow-ups `codex exec resume <sessionId> --json --skip-git-repo-check -`.
-- copilot: `copilot -s --no-ask-user --no-color --no-auto-update --disable-builtin-mcps --allow-tool=write`. Plain text output. No follow-ups.
-- gemini: Antigravity CLI `agy`. If it is not on PATH, `available:false` with `note:"Not set up yet"`. Do not guess its flags; starting it returns a clear error for now.
-On Windows npm CLIs are `.cmd` files in `%APPDATA%\npm`; prefer those (VS Code puts a Copilot stub on PATH). `claude` may be an `.exe`.
+- codex and Free models: `codex app-server`, JSON lines over stdin (`thread/start` or `thread/resume`, then `turn/start`).
+- copilot: `copilot --acp --stdio --no-ask-user --no-auto-update --disable-builtin-mcps --allow-tool=write`, the Agent Client Protocol.
+- gemini: Antigravity CLI `agy acp`, the same protocol. If it is not found, `available:false` with `note:"Not set up yet"`.
+- `talk.js` holds both conversations and gives `parse.js` the same rows for each. The task has finished only when the agent says so; quitting before that is a failure, whatever the exit code.
+- **Messages while it works**: `reply` on a running task sends the message into the current run (Claude: another user message, Codex: `turn/steer`, Copilot: `_session/steering`, Gemini: a second prompt). Not while a permission request is open.
+- Every agent can be replied to afterwards.
+On Windows npm CLIs are `.cmd` files in `%APPDATA%\npm`; prefer those (VS Code puts a Copilot stub on PATH). Also look where winget and the Claude installer put them, because PATH is stale after an install.
+**Setup.** With no agent ready, or on a first start without projects, the task list shows each agent with Install (`winget install --id …`, in the app terminal), Sign in or Ready. When the window gets the focus, at most every 30 seconds, `recheck` looks for new tools and asks again about accounts that are not connected.
 
 ## Handoffs
 Claude hands work to helpers through a script that writes `~/.claude/mission-control/jobs/<id>.json`: `{id, helper, mode, folder, title, status: running|done|failed, started, ended?, result?, parent?}` and `<id>.log`. The engine sets env `MISSION_CONTROL_JOB=<job id>` on every agent it starts, and the script copies it to `parent`. Watch that folder and show these as jobs with `parentId`. A `running` file not updated for 2 hours counts as failed ("Stopped without finishing"). Claude sessions started in a terminal are read from `~/.claude/projects/*/*.jsonl` changed in the last 24 h (read-only, skip ones the app started, tolerate unknown lines, read only the tail of large files).
@@ -35,13 +39,20 @@ Job:
 Step: `{ id, at, kind:'read'|'edit'|'run'|'search'|'handoff'|'say'|'error', text, detail, ok:boolean|null }`. `text` is plain English: "Edited feed.js", "Ran the tests", "Searched for login". `detail` holds the command, diff or output, capped at 20 KB.
 A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as blocked steps (`blocked:true`), apart from ones that ran and failed, and the task finishes normally. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
 
-## Permission requests (Claude)
+## Permission requests
+For Claude, `approvals.js`:
 Claude runs with `--input-format stream-json --permission-prompt-tool stdio`, the channel its Agent SDK uses, so the user's and project's own rules, hooks and the permission mode decide first and only what is left is asked. `approvals.js` handles it.
 - The job stays `running` with `need:{kind:'approval', id, tool, command, reason, rule, text}`; the call waits. Several requests are shown one at a time.
 - Allow once, Always allow, Deny. "Always" saves the rule Claude suggests in the project's `.claude/settings.local.json`, but only a narrow one: never a whole tool, nor a `*` rule for something that runs other code (python, node, npx, npm run). Then it falls back to that exact command, or is not offered.
 - A branch copy lacks that file, so Tesseract saves the rule in the project itself and passes the file with `--settings`.
 - No answer in 15 minutes: denied with a message, and Claude continues. Read-only tasks never get to edit or leave plan mode.
 - stdin stays open until Claude has answered and has no background work left, because later requests need it.
+
+For the others, `talk.js`, with the same card and choices:
+- Codex asks when a command needs to leave its sandbox (`approvalPolicy: on-request`), Gemini and Copilot when their own rules do not already allow it. Read-only tasks are refused without asking, Allow everything never asks.
+- These agents cannot remember a choice for one project, so Tesseract does: "Always" saves that exact command for that agent in `projects[path].allowedCommands`, never taken from an imported file. It is not offered for another folder, a website or typed input.
+- Gemini and Copilot end their turn after a refusal, so Tesseract tells them to go on without it.
+- Settings > Projects lists everything always allowed in a project, Claude's own rules included, each with a remove button (`rules(project)`, `removeRule({project, agent, rule})`).
 
 ## Project access
 Two settings per project, both off at first and never taken from an imported file. They apply to every agent and to subagents; read-only tasks and subagents stay read-only.
@@ -53,7 +64,7 @@ Two settings per project, both off at first and never taken from an imported fil
 ```
 state() -> { projects:[{path,name,isGit}], jobs:[Job], agents:[{id,name,available,note}], settings, usage }
 start({project, agent, prompt}) -> {ok, id?, error?}
-reply({id, text}) -> {ok, error?}      // continues the same job
+reply({id, text}) -> {ok, error?}      // continues the same job, or reaches it while it runs
 answerPermission({id, request, choice:'once'|'always'|'deny'}) -> {ok, error?}
 stop(id) -> {ok}                       // ends the whole process tree of that job only
 remove(id) -> {ok}                     // finished jobs only; never touches project files
@@ -92,7 +103,7 @@ The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini,
 - Agents that are not installed or signed out are not in the menu or the sidebar. With none ready, the menu offers "Set up agents".
 - claude: the `initialize` answer of Claude Code's stream-json channel, passed as `--model`, efforts via `--effort`. Until it has answered: `opus`, `sonnet`, `fable`, `haiku`. Fable and Mythos start off because Claude Code charges usage credits for them without asking when the plan does not include them. Names carry the version ("Opus 5.6"), and a run that reports a newer model id updates it.
 - codex: read `models_cache.json` in `~/.codex` or the chosen account's folder, entries with `visibility:"list"`, in file order, with only the newest version of each type on at first (6.2 Sol, not 6 Sol) and naming them that way, number first: slug, display_name, description, supported_reasoning_levels[].effort. Pass `-m <slug>` and `-c model_reasoning_effort=<effort>`. Read the file again when it changes. If missing, offer only "Default".
-- copilot: "Auto", plus the models its ACP server (`copilot --acp --stdio`, `session/new`) lists on plans that let the user choose. Asking leaves an empty chat in Copilot's history.
+- copilot: "Auto", plus the models its ACP server (`copilot --acp --stdio`, `session/new`) lists on plans that let the user choose. The empty chat this leaves in Copilot's history is removed again, only that one and only while it has no messages.
 - gemini: `agy models`, efforts from low to high.
 Handoffs that Claude makes on its own use the helper's default model.
 
@@ -143,7 +154,7 @@ In the Files view, a box above the tree: typing filters file names; Enter or Ctr
 ### Images and files in prompts
 In the composer and the reply box: paste an image, drop files, or press the paperclip. Each shows as a small chip with thumbnail or name and a remove button. Typing `@` lists the project's files to pick from and inserts `@path`.
 - `attach({name, data:Uint8Array}) -> {ok, file?}` for pasted or dropped content; `pickFiles() -> {ok, files}` native picker. Both copy into `<userData>/attachments/<uuid><safe ext>`, at most 20 MB each and 10 per message, and return `{id, name, image:boolean}`. Copies older than 30 days are removed at start.
-- `start` and `reply` accept `files:[id]`. The prompt gets a closing "Attached files:" list of `original name: full path`. claude: `--add-dir <attachments>`. codex: images through `-i`, placed before other options because it takes several values. copilot: `--add-dir <attachments>` and `--attachment` for images. When launching a `.cmd`, pass such paths through environment variables like `MC_LAUNCHER`, never as raw text on the command line. Queued jobs keep their files.
+- `start` and `reply` accept `files:[id]`. The prompt gets a closing "Attached files:" list of `original name: full path`. claude: `--add-dir <attachments>`. codex: images as `localImage` input. gemini and copilot: `--add-dir <attachments>` and images inside the message. When launching a `.cmd`, pass such paths through environment variables like `MC_LAUNCHER`, never as raw text on the command line. Queued jobs keep their files.
 
 ### Commit and push
 The Changes view: branch name, a checkbox per changed file (all on), click a file for its diff, a message box, **Commit**, and **Push** with the number of commits waiting. "New branch" asks for a name. After a push to a GitHub remote on a branch other than the default, show "Open pull request" linking to `https://github.com/<owner>/<repo>/compare/<branch>?expand=1`.
@@ -160,13 +171,14 @@ The Changes view: branch name, a checkbox per changed file (all on), click a fil
 **Switch.** `start({..., subagents:boolean})`, stored as `job.subagents`, kept for replies and automatic continuations. The composer starts from the project's last choice, then from the "Allow subagents by default" setting (stored in the existing `handoffs.enabled`). Remove `handoffs.first` from the interface; old files still load. It works for all four main agents. Free models can't be a main agent with subagents, or a subagent.
 
 **Tool.** One small file, `src/engine/subagents.js`, no dependency, run with Tesseract's own executable and `ELECTRON_RUN_AS_NODE=1` (must also work inside the packaged app). Two faces over the same three calls:
-- MCP over stdio for Claude (`--mcp-config`, allowed with `--allowedTools`), Codex (`-c mcp_servers...`, forwarding only the needed variables; Codex runs MCP servers outside its sandbox) and Copilot (`--additional-mcp-config`, `--allow-tool`).
-- A plain command for Gemini, because `agy mcp add` changes the user's global setup, which is not allowed.
+- MCP over stdio for Claude (`--mcp-config`, allowed with `--allowedTools`), Codex (`-c mcp_servers...`, forwarding only the needed variables; Codex runs MCP servers outside its sandbox), Gemini and Copilot (`mcpServers` in `session/new`).
+- A plain command, for use by hand and in tests.
 Calls: `list_subagents()` gives each enabled, installed agent with its models, one line on what it is best at and how much of its 5-hour and weekly limit is left. `start_subagent({agent, model?, effort?, title, task, readOnly?})` returns an id at once. `wait_for_subagents({ids})` returns finished results (status, last message, changed files) or, after at most 45 seconds, what is still running.
 
 **Connection.** The tool talks to the running app over a named pipe with a random name, using a random token made for each job and passed only by environment. The token dies with the job. The app, not the tool, starts the subagent through the normal job path, so profiles, limits, permissions, logs and Stop all apply. Never put the token in arguments, logs, job files or errors. Validate every field and cap message size.
 
 **Rules enforced by the app, not only by the prompt.**
+- Any main agent may start any agent and model that is on, its own included. Which one is its choice, by what suits the part and what usage is left.
 - One level: a subagent gets no subagent tool and `MISSION_CONTROL_HANDOFF=off`. App jobs always get `off`, so the older delegate script can't be used around the switch.
 - At most 3 subagents at once and 10 in total per task. They don't count towards `maxRunning`, otherwise parents waiting for children could block each other for ever.
 - A subagent works in its parent's folder (`job.folder` for a branch copy) and uses its own agent's permission setting, not its parent's. A read-only or plan parent only gets read-only subagents.

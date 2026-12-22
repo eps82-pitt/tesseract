@@ -1,9 +1,12 @@
 'use strict'
 
-const { launch, killTree } = require('./agents')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { launch, killTree, validId } = require('./agents')
 
 // Starts a tool, talks to it over JSON lines and ends it. No model runs and nothing is charged.
-function ask({ spawn, file, data, env, windows }, args, first, next) {
+function ask({ spawn, file, data, env, windows }, args, first, next, closed = () => {}) {
   return new Promise(resolve => {
     let buffer = '', ended = false, settled = false
     let child
@@ -22,7 +25,7 @@ function ask({ spawn, file, data, env, windows }, args, first, next) {
     child.stdin.on('error', () => {})
     child.stderr.resume()
     child.once('error', () => { ended = true; finish() })
-    child.once('close', () => { ended = true; finish() })
+    child.once('close', () => { ended = true; finish(); closed() })
     child.stdout.setEncoding('utf8').on('data', chunk => {
       if (settled) return
       buffer += chunk
@@ -60,8 +63,18 @@ async function askClaude(options) {
   })) }
 }
 
-// Copilot lists models only for plans that let the user choose. It keeps an empty chat each time, so ask rarely.
+// Copilot keeps every chat, also one without a message. This removes only that empty one.
+function removeEmptyChat(id, env) {
+  if (!validId(id)) return
+  const folder = path.join(env.COPILOT_HOME || path.join(env.USERPROFILE || os.homedir(), '.copilot'), 'session-state', id)
+  try {
+    if (fs.lstatSync(folder).isDirectory() && !fs.existsSync(path.join(folder, 'events.jsonl'))) fs.rmSync(folder, { recursive: true, maxRetries: 3 })
+  } catch { /* An empty chat stays in Copilot's list. */ }
+}
+
+// Copilot lists models only for plans that let the user choose.
 async function askCopilot(options) {
+  let chat
   const result = await ask(options, ['--acp', '--stdio', '--no-auto-update', '--disable-builtin-mcps'],
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } },
     (row, send) => {
@@ -69,8 +82,9 @@ async function askCopilot(options) {
         if (row.error) return { failed: true }
         send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: options.data, mcpServers: [] } })
       }
+      if (row.id === 2) chat = row.result?.sessionId
       return row.id === 2 && row
-    })
+    }, () => removeEmptyChat(chat, options.env))
   // -32000 is "sign in first" in this protocol.
   if (result?.error?.code === -32000) return { models: [], signedOut: true }
   if (!result?.result) return { models: [] }

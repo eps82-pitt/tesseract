@@ -1,12 +1,10 @@
 'use strict'
 
 const fs = require('node:fs')
-const net = require('node:net')
-const os = require('node:os')
 const path = require('node:path')
-const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto')
+const { randomUUID } = require('node:crypto')
 const { StringDecoder } = require('node:string_decoder')
-const { names, validId, discover, command, launch, cleanEnv, killTree } = require('./agents')
+const { names, discover, command, talkSettings, launch, cleanEnv, killTree } = require('./agents')
 const { parser, createJob, now, short, limit, finish, addStep } = require('./parse')
 const { createStore, usage } = require('./store')
 const { createGit } = require('./git')
@@ -22,50 +20,13 @@ const { detect, createDesktop } = require('./desktop')
 const { createUpdater } = require('./update')
 const { createServices } = require('./services')
 const { createCopies } = require('./copies')
-const { createApprovals, localSettings } = require('./approvals')
+const { createApprovals, localSettings, listRules, removeRule } = require('./approvals')
+const { createTalk } = require('./talk')
+const { createBroker, subagentPrompt } = require('./broker')
 const { continueAfterReset, isContinuationDue } = require('./rules')
 
 const fail = error => ({ ok: false, error })
 const message = text => typeof text === 'string' && !!text.trim() && !text.includes('\0')
-const SUBAGENT_AGENTS = ['claude', 'codex', 'gemini', 'copilot']
-const MAX_SUBAGENTS_ACTIVE = 3
-const MAX_SUBAGENTS_TOTAL = 10
-const MAX_PIPE_BYTES = 1024 * 1024
-const SUBAGENT_WAIT_MS = 45000
-const BEST_FOR = {
-  claude: 'Complex architecture, careful refactoring, and multi-file reasoning',
-  codex: 'Fast, focused coding, writing tests, and running commands',
-  gemini: 'Research, large codebase reading, and alternative perspectives',
-  copilot: 'Quick edits, reviews, and lightweight self-contained tasks'
-}
-
-function subagentPrompt(agent, exec, tool) {
-  const rules = [
-    '- The user turned this on so you hand out work without being asked. Decide yourself; never ask whether to use subagents.',
-    '- Unless the task is a quick question or small change, call list_subagents before you start and split the work into self-contained parts.',
-    '- Give each part to the agent and model best at it. Between good fits, choose the one with more of its limits left, and spare any that run low, yourself included. Never use one at its limit.',
-    '- Keep only planning, small or tangled parts, and the final check for yourself.',
-    '- Run independent parts at the same time, up to 3, but never two that edit the same files.',
-    '- Give full context because subagents know nothing of this conversation.',
-    '- Call wait_for_subagents to collect results, then review and check their work before finishing.'
-  ]
-  if (agent === 'gemini') {
-    const q = s => "'" + s.replace(/'/g, "''") + "'"
-    return [
-      'Subagents are enabled for this task. MC_SUBAGENT_PIPE and MC_SUBAGENT_TOKEN are already set in your environment (never print or log them).',
-      'Run the subagent tool with PowerShell:',
-      `- List: $env:ELECTRON_RUN_AS_NODE='1'; & ${q(exec)} ${q(tool)} list_subagents`,
-      `- Start: '{"agent":"...","model":"...","title":"...","task":"..."}' | & { $env:ELECTRON_RUN_AS_NODE='1'; $input | & ${q(exec)} ${q(tool)} start_subagent }`,
-      `- Wait: '{"ids":["..."]}' | & { $env:ELECTRON_RUN_AS_NODE='1'; $input | & ${q(exec)} ${q(tool)} wait_for_subagents }`,
-      ...rules
-    ].join('\n')
-  }
-  return [
-    'Subagents are enabled for this task. You have three tools: list_subagents, start_subagent, and wait_for_subagents.',
-    ...rules
-  ].join('\n')
-}
-
 function createEngine({ data, home, spawn, execFile, env = process.env, windows = process.platform === 'win32',
   agents = discover(env, windows), update = () => {}, notify = () => {}, pickFolder, openFolder,
   windowOpen = () => true, pickFiles, closeNow, pty, safeStorage, fetch = globalThis.fetch, isLocalOnly,
@@ -88,14 +49,32 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   const notices = createNotifications(data, values, jobs, notify)
   const enabled = id => values.enabledAgents.includes(id)
   const services = createServices({ data, home, agents, env, windows, spawn, execFile, desktop, safeStorage,
-    fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, loadModels,
-    switched(agent) {
-      limits.switched(agent)
-      loadModels(agent, true)
-    },
+    fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, loadModels, switched, recheck: () => recheck(true),
     credits: id => limits.state(() => id).copilot.windows.length > 0 })
   const { profile, profileEnv, omni, askGemini } = services
   models.connect({ chosen: () => values.models, profile, codexHome: () => profileEnv('codex').CODEX_HOME })
+  function switched(agent) {
+    limits.switched(agent)
+    loadModels(agent, true)
+  }
+  // Notices tools installed and accounts signed in outside Tesseract. Runs when the window gets the focus.
+  let checked = 0
+  async function recheck(force) {
+    if (diagnostic || closed || !force && Date.now() - checked < 30000) return
+    checked = Date.now()
+    const found = services.findMissing()
+    if (found.length) refresh()
+    await Promise.all(agents.filter(a => a.file && a.id !== 'free').map(async ({ id }) => {
+      const before = accountState(id)
+      if (before === 'connected') return
+      if (id === 'copilot') return before === 'signed-out' || found.includes(id) ? loadModels(id, true) : undefined
+      const row = await services.checkAccount(id)
+      services.rememberState(row)
+      if (closed || row.state !== 'connected' && !found.includes(id)) return
+      switched(id)
+      refresh()
+    }))
+  }
   async function loadModels(agent, force) {
     if (diagnostic) return
     try {
@@ -119,8 +98,6 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   const workspace = createFiles(env)
   const attachments = createAttachments(data, pickFiles)
   const active = new Map(), queued = new Map(), pending = new Map()
-  const subagentTokens = new Map(), subagentTotals = new Map(), waiters = new Set()
-  let pipeServer = null, pipePath = null
   const slotCount = () => {
     let count = 0
     for (const proc of active.values()) if (!proc.subagent) count++
@@ -149,256 +126,9 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     // Copies the modes too, so nothing below treats the task as read-only.
     return allowsEverything(job) ? { ...shared, everything: true, claudeMode: 'auto', codexMode: 'workspace-write', geminiMode: 'auto', copilotEdits: true } : shared
   }
-  for (const job of jobs.values()) {
-    if (job.subagent && job.parentId) {
-      subagentTotals.set(job.parentId, (subagentTotals.get(job.parentId) || 0) + 1)
-    }
-  }
-  function resolveToolPath() {
-    const bundled = path.join(__dirname, 'subagents.js')
-    if (!bundled.includes('.asar' + path.sep)) return bundled
-    const target = path.join(data, 'subagents.js')
-    try {
-      const source = fs.readFileSync(bundled)
-      const current = fs.existsSync(target) ? fs.readFileSync(target) : null
-      if (!current || !source.equals(current)) {
-        fs.mkdirSync(data, { recursive: true })
-        fs.writeFileSync(target, source, { mode: 0o600 })
-      }
-      return target
-    } catch { return bundled }
-  }
-  function mcpConfigFile(agent, exec, tool) {
-    const file = path.join(data, 'subagents-' + agent + '.json')
-    const server = agent === 'copilot'
-      ? { type: 'local', command: exec, args: [tool], env: { ELECTRON_RUN_AS_NODE: '1' },
-          tools: ['list_subagents', 'start_subagent', 'wait_for_subagents'] }
-      : { command: exec, args: [tool], env: { ELECTRON_RUN_AS_NODE: '1' } }
-    const next = JSON.stringify({ mcpServers: { tesseract: server } }, null, 2)
-    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
-    if (current !== next) {
-      fs.mkdirSync(data, { recursive: true })
-      fs.writeFileSync(file, next, { mode: 0o600 })
-    }
-    return file
-  }
-  function ensurePipe() {
-    if (pipeServer) return pipePath
-    const suffix = randomBytes(16).toString('hex')
-    pipePath = windows ? '\\\\.\\pipe\\tesseract-subagents-' + suffix
-      : path.join(os.tmpdir(), 'tesseract-subagents-' + suffix + '.sock')
-    pipeServer = net.createServer(socket => {
-      let buf = ''
-      let bytes = 0
-      let handled = false
-      const reply = obj => {
-        if (socket.destroyed) return
-        try { socket.end(JSON.stringify(obj) + '\n') } catch { socket.destroy() }
-      }
-      socket.setEncoding('utf8')
-      socket.on('error', () => {})
-      socket.on('data', chunk => {
-        if (handled) return
-        bytes += Buffer.byteLength(chunk)
-        if (bytes > MAX_PIPE_BYTES) {
-          handled = true
-          return reply({ ok: false, error: 'Subagent request exceeded size limit.' })
-        }
-        buf += chunk
-        const nl = buf.indexOf('\n')
-        if (nl === -1) return
-        handled = true
-        let req
-        try { req = JSON.parse(buf.slice(0, nl).trim()) }
-        catch { return reply({ ok: false, error: 'Malformed subagent request.' }) }
-        const parentId = verifySubagentToken(req?.token)
-        if (!parentId) return reply({ ok: false, error: 'Unauthorized or expired subagent token.' })
-        Promise.resolve(handleSubagentCall(parentId, req.call, req.args))
-          .then(reply)
-          .catch(() => reply({ ok: false, error: 'Could not complete the subagent request.' }))
-      })
-    })
-    pipeServer.on('error', () => {})
-    pipeServer.listen(pipePath)
-    pipeServer.unref()
-    return pipePath
-  }
-  function mintSubagentToken(jobId) {
-    const raw = randomBytes(32).toString('hex')
-    subagentTokens.set(jobId, Buffer.from(raw, 'utf8'))
-    return { token: raw, pipe: ensurePipe() }
-  }
-  function revokeSubagentToken(jobId) {
-    subagentTokens.delete(jobId)
-    for (const waiter of waiters) {
-      if (waiter.parentId === jobId) waiter.cancel()
-    }
-  }
-  function verifySubagentToken(raw) {
-    if (typeof raw !== 'string' || raw.length !== 64) return null
-    const candidate = Buffer.from(raw, 'utf8')
-    if (candidate.length !== 64) return null
-    let matched = null
-    for (const [jobId, expected] of subagentTokens) {
-      if (expected.length === candidate.length && timingSafeEqual(expected, candidate)) matched = jobId
-    }
-    if (!matched || !active.has(matched)) return null
-    const job = jobs.get(matched)
-    if (!job || job.subagent || (job.parentId && !job.retry)) return null
-    return matched
-  }
-  function notifyWaiters(childId) {
-    for (const waiter of [...waiters]) {
-      if (waiter.ids.includes(childId)) waiter.check()
-    }
-  }
-  function subagentResult(id) {
-    const summary = jobs.get(id)
-    const full = store.full(id) || summary
-    if (!full) return null
-    const isRunning = active.has(id) || ['running', 'queued'].includes(full.status)
-    return {
-      id: full.id, agent: full.agent, model: full.model, title: full.title,
-      status: full.status, done: !isRunning,
-      result: limit(full.result || ''),
-      filesChanged: Array.isArray(full.filesChanged) ? full.filesChanged : [],
-      now: full.now || ''
-    }
-  }
-  function handleSubagentCall(parentId, call, args) {
-    const parent = jobs.get(parentId)
-    if (!parent || !active.has(parentId)) return fail('Parent task is no longer running.')
-    if (parent.subagent || (parent.parentId && !parent.retry)) return fail('Subagents cannot start their own subagents.')
-    if (call === 'list_subagents') {
-      const list = []
-      for (const id of SUBAGENT_AGENTS) {
-        if (!enabled(id)) continue
-        const info = agents.find(a => a.id === id)
-        if (!info?.available || !info.file) continue
-        if (accountState(id) === 'signed-out') continue
-        const limitInfo = limits.state(() => profile(id))[id]
-        const winList = limitInfo?.windows || []
-        const leftFor = pred => {
-          const w = winList.find(pred)
-          return w && Number.isFinite(w.usedPercent) ? Number(Math.max(0, 100 - w.usedPercent).toFixed(1)) : null
-        }
-        const atLimit = winList.some(w => Number.isFinite(w.usedPercent) && w.usedPercent >= 100)
-        list.push({
-          id, name: names[id], bestFor: BEST_FOR[id],
-          models: models.list(id).map(({ id: mId, name, efforts }) => ({ id: mId, name, efforts })),
-          limits: {
-            fiveHourLeftPercent: leftFor(w => w.name === '5-hour limit'),
-            weeklyLeftPercent: leftFor(w => w.name === 'Weekly limit'),
-            ...(id === 'copilot' ? { monthlyLeftPercent: leftFor(w => w.name === 'Monthly credits') } : {}),
-            atLimit, note: limitInfo?.note || ''
-          }
-        })
-      }
-      return { ok: true, result: { agents: list, readOnlyOnly: isReadOnlyJob(parent) } }
-    }
-    if (call === 'start_subagent') {
-      if (!args || typeof args !== 'object' || Array.isArray(args)) return fail('Provide subagent arguments as an object.')
-      if (args.agent === 'free') return fail('Free models cannot be used as a subagent.')
-      if (typeof args.agent !== 'string' || !SUBAGENT_AGENTS.includes(args.agent)) {
-        return fail('Choose an agent: claude, codex, gemini, or copilot.')
-      }
-      if (typeof args.title !== 'string' || !args.title.trim() || args.title.includes('\0') || args.title.length > 200) {
-        return fail('Provide a short subagent title (up to 200 characters).')
-      }
-      if (typeof args.task !== 'string' || !args.task.trim() || args.task.includes('\0') || args.task.length > 100 * 1024) {
-        return fail('Provide full subagent task instructions (up to 100 KB).')
-      }
-      if (args.readOnly !== undefined && typeof args.readOnly !== 'boolean') return fail('readOnly must be true or false.')
-      if (args.model !== undefined && typeof args.model !== 'string') return fail('model must be a string.')
-      if (args.effort !== undefined && typeof args.effort !== 'string') return fail('effort must be a string.')
-      const agentId = args.agent
-      if (!enabled(agentId)) return fail(names[agentId] + ' is disabled in Settings. Choose another agent.')
-      const info = agents.find(a => a.id === agentId)
-      if (!info?.available || !info.file) return fail(names[agentId] + ' is not installed on this computer. Choose another agent.')
-      if (accountState(agentId) === 'signed-out') {
-        return fail(names[agentId] + ' is signed out. Sign in under Settings > Accounts or choose another agent.')
-      }
-      const limitInfo = limits.state(() => profile(agentId))[agentId]
-      const maxed = limitInfo?.windows?.find(w => Number.isFinite(w.usedPercent) && w.usedPercent >= 100)
-      if (maxed) {
-        return fail(names[agentId] + ' has reached 100% of its ' + maxed.name + '. Choose another agent.')
-      }
-      let runningChildren = 0
-      for (const proc of active.values()) if (proc.parentId === parentId && proc.subagent) runningChildren++
-      if (runningChildren >= MAX_SUBAGENTS_ACTIVE) {
-        return fail('At most 3 subagents can run at once for this task. Wait for one to finish first.')
-      }
-      const total = subagentTotals.get(parentId) || 0
-      if (total >= MAX_SUBAGENTS_TOTAL) {
-        return fail('This task has already started the maximum of 10 subagents.')
-      }
-      const parentRO = isReadOnlyJob(parent)
-      if (parentRO && args.readOnly === false) {
-        return fail('This task is read-only, so it can only start read-only subagents.')
-      }
-      const readOnly = parentRO || args.readOnly === true
-      const catalog = models.list(agentId)
-      // Never one that may charge extra, unless nothing else is on.
-      const model = args.model || (models.options(agentId).find(m => m.on && !m.paid) || catalog[0])?.id
-      const effort = args.effort || ''
-      if (!models.shown({ agent: agentId, model }) || !models.valid({ agent: agentId, model, effort })) {
-        return fail('Choose a valid model and effort for ' + names[agentId] + '.')
-      }
-      const child = createJob(randomUUID(), 'app', agentId, parent.project, args.task)
-      Object.assign(child, {
-        parentId, subagent: true, subagents: false, title: short(args.title),
-        model, effort, readOnly, profile: profile(agentId)
-      })
-      if (parent.worktree && parent.folder) {
-        child.folder = parent.folder
-        child.worktree = { ...parent.worktree, owner: parent.worktree.owner || parent.id }
-      }
-      subagentTotals.set(parentId, total + 1)
-      const res = run(child, null, [])
-      if (!res.ok) {
-        subagentTotals.set(parentId, total)
-        return res
-      }
-      return { ok: true, result: { id: child.id, agent: agentId, model, effort, title: child.title, status: child.status, readOnly } }
-    }
-    if (call === 'wait_for_subagents') {
-      if (!args || typeof args !== 'object' || Array.isArray(args) || !Array.isArray(args.ids)
-        || !args.ids.length || args.ids.length > MAX_SUBAGENTS_TOTAL) {
-        return fail('Provide 1 to 10 subagent IDs.')
-      }
-      const ids = [...new Set(args.ids)]
-      for (const id of ids) {
-        const child = jobs.get(id)
-        if (!validId(id) || !child || child.parentId !== parentId || !child.subagent) {
-          return fail('All IDs must belong to subagents started by this task.')
-        }
-      }
-      const build = () => {
-        const results = ids.map(subagentResult).filter(Boolean)
-        return { ok: true, result: { allDone: results.every(r => r.done), results } }
-      }
-      const current = build()
-      if (current.result.allDone) return current
-      return new Promise(resolve => {
-        let done = false
-        const finishWait = () => {
-          if (done) return
-          done = true
-          clearTimeout(timer)
-          waiters.delete(waiter)
-          resolve(build())
-        }
-        const waiter = {
-          parentId, ids,
-          check() { if (build().result.allDone) finishWait() },
-          cancel: finishWait
-        }
-        const timer = setTimeout(finishWait, SUBAGENT_WAIT_MS)
-        waiters.add(waiter)
-      })
-    }
-    return fail('Unknown subagent call.')
-  }
+  const broker = createBroker({ data, windows, agents, store, active, models, limits, enabled, accountState, profile, isReadOnlyJob,
+    run: (job, reply, ids) => run(job, reply, ids) })
+  const { resolveToolPath, mcpConfigFile, mintSubagentToken, revokeSubagentToken, notifyWaiters } = broker
   const known = project => config.projects.has(project) || copies.known(project)
   function available(project) {
     try { return known(project) && fs.lstatSync(project).isDirectory() }
@@ -409,7 +139,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   const continuation = 'Continue the previous task from where you stopped.'
   for (const job of jobs.values()) {
     if (job.source === 'app' && job.status === 'queued' && job.notBefore) {
-      queued.set(job.id, { reply: job.agent === 'copilot' ? null : continuation, files: [] })
+      queued.set(job.id, { reply: sessions.has(job.id) ? continuation : null, files: [] })
     }
   }
   store.prune(values.historySize)
@@ -534,9 +264,10 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   function waitForReset(job, automatic) {
     const next = continueAfterReset({ resetsAt: job.need.resetsAt, continuations: automatic ? job.continuations : 0 })
     if (!next.ok) return fail('There is no automatic continuation available.')
-    if (job.agent !== 'copilot' && !sessions.has(job.id)) return fail('There is no session to resume.')
     let target = job
-    if (job.agent === 'copilot') {
+    // Copilot tasks from before replies existed have no session, so they start over.
+    if (!sessions.has(job.id)) {
+      if (job.agent !== 'copilot') return fail('There is no session to resume.')
       target = createJob(randomUUID(), 'app', job.agent, job.project, job.prompt)
       Object.assign(target, { profile: job.profile, model: job.model, effort: job.effort, parentId: job.id, retry: true, subagents: !!job.subagents })
       if (job.worktree) {
@@ -630,13 +361,12 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     const agent = agents.find(a => a.id === job.agent)
     const project = values.projects[job.project]
     const instructions = [values.instructions, project?.instructions].filter(t => t?.trim()).join('\n\n')
-    // Gemini starts subagents with commands, which its read-only mode refuses.
-    const noCommands = job.agent === 'gemini' && effectiveOptions(job).geminiMode === 'plan'
-    const allowSubagents = !!(!noCommands && job.subagents && !job.subagent && (!job.parentId || job.retry) && job.agent !== 'free')
+    const options = effectiveOptions(job)
+    const allowSubagents = !!(job.subagents && !job.subagent && (!job.parentId || job.retry) && job.agent !== 'free')
     let prompt = reply || job.prompt
     let environment = { ...env, ...profileEnv(job.agent, job.profile), MISSION_CONTROL_JOB: job.id, MISSION_CONTROL_HANDOFF: 'off' }
     // Built-in subagents would work out of sight, so they are off with the switch on or off.
-    let subagentOpts = { disableBuiltin: true }
+    let subagentOpts = { disableBuiltin: true }, server
     if (allowSubagents) {
       const toolPath = resolveToolPath()
       const { token, pipe } = mintSubagentToken(job.id)
@@ -644,22 +374,24 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       environment.MC_SUBAGENT_TOKEN = token
       subagentOpts = {
         enabled: true, execPath, toolPath,
-        mcpConfig: (job.agent === 'claude' || job.agent === 'copilot') ? mcpConfigFile(job.agent, execPath, toolPath) : ''
+        mcpConfig: job.agent === 'claude' ? mcpConfigFile(execPath, toolPath) : ''
       }
-      if (!reply || job.agent === 'gemini') {
-        prompt = subagentPrompt(job.agent, execPath, toolPath) + '\n\n' + prompt
+      server = { name: 'tesseract', command: execPath, args: [toolPath], env: Object.entries({
+        ELECTRON_RUN_AS_NODE: '1', MC_SUBAGENT_PIPE: pipe, MC_SUBAGENT_TOKEN: token }).map(([name, value]) => ({ name, value })) }
+      if (!reply) {
+        prompt = subagentPrompt() + '\n\n' + prompt
       } else {
         prompt = 'Subagents are still on: hand out suitable parts of this message too, after checking the remaining limits again.\n\n' + prompt
       }
     }
     // Gemini has no setting for one run that turns these off.
     if (!reply && job.agent === 'gemini') {
-      prompt = (allowSubagents ? 'Start other agents only with the commands below, never with your built-in tools or in any other way.'
+      prompt = (allowSubagents ? 'Start other agents only with the three tools named below, never with your built-in tools or in any other way.'
         : 'Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off.')
         + '\n\n' + prompt
     }
-    // Without this Gemini stops with no answer as soon as it wants to run a command.
-    if (noCommands) {
+    // Each refused command would end Gemini's turn.
+    if (job.agent === 'gemini' && options.geminiMode === 'plan') {
       prompt = 'Commands are turned off for this task. Use only your tools for reading, listing and searching files, and never try to run a command.\n\n' + prompt
     }
     if (!reply && instructions) prompt = 'Standing instructions from the user:\n' + instructions + '\n\n' + prompt
@@ -669,16 +401,17 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     const files = attachments.move(selected, reply ? randomUUID() : job.id)
     // A branch copy does not contain the project's own Claude rules, because git leaves that file out.
     const claudeSettings = job.agent === 'claude' && job.worktree && fs.existsSync(localSettings(job.project)) && localSettings(job.project)
-    const args = command(job.agent, { ...effectiveOptions(job), ownCodexHome: !!environment.CODEX_HOME, claudeSettings }, sessions.get(job.id), legacy ? null : job, models, files, subagentOpts)
-    if (files.length) prompt += '\n\nAttached files:\n' + files.map(file => file.name + ': ' + file.path).join('\n')
-    const child = launch(spawn, agent.file, args, job.worktree ? job.folder : job.project, environment, windows)
+    const args = command(job.agent, { ...options, ownCodexHome: !!environment.CODEX_HOME, claudeSettings }, sessions.get(job.id), legacy ? null : job, models, files, subagentOpts)
+    prompt += attachedFiles(files)
+    const cwd = job.worktree ? job.folder : job.project
+    const child = launch(spawn, agent.file, args, cwd, environment, windows)
     attachments.sent(files)
     delete job.notBefore
     const readOnly = isReadOnlyJob(job)
     const proc = { child, readOnly, stopping: false, subagent: !!job.subagent, parentId: job.parentId || null }
     active.set(job.id, proc)
     if (reply) {
-      addStep(job, { at: now(), kind: 'say', text: 'You replied', detail: limit(reply), ok: true })
+      youReplied(job, reply)
     }
     Object.assign(job, { status: 'running', lastActivity: now(), now: 'Starting', need: null,
       result: '', ended: null, canReply: false })
@@ -691,16 +424,23 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       if (tokenValue) next = next.replaceAll(tokenValue, '[redacted]')
       return next
     } : undefined
+    function show(need) {
+      const asked = need && job.need?.id !== need.id
+      job.need = need
+      job.lastActivity = now()
+      changed(job)
+      if (asked) notices.deliver(job)
+    }
+    proc.job = job
     proc.host = job.agent === 'claude' ? createApprovals({
-      stdin: child.stdin, readOnly, copyOf: job.worktree ? job.project : '', blocked: id => stream.blocked(id),
-      show(need) {
-        const asked = need && job.need?.id !== need.id
-        job.need = need
-        job.lastActivity = now()
-        changed(job)
-        if (asked) notices.deliver(job)
-      }
-    }) : null
+      stdin: child.stdin, readOnly, copyOf: job.worktree ? job.project : '', blocked: id => stream.blocked(id), show
+    }) : createTalk({
+      agent: job.agent, name: names[job.agent], stdin: child.stdin, cwd, session: sessions.get(job.id), server, readOnly, show,
+      settings: talkSettings(job.agent, options, legacy ? null : job), everything: !!options.everything,
+      rules: savedCommands(job.project).filter(rule => rule.agent === job.agent).map(rule => rule.command),
+      saveRule: command => saveCommand(job.project, job.agent, command),
+      stop: () => killTree(spawn, child, env, windows)
+    })
     const stream = parser(job, () => changed(job), id => {
       if (sessions.get(job.id) === id) return
       sessions.set(job.id, id)
@@ -716,11 +456,11 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     function finish(code, error) {
       if (active.get(job.id) !== proc) return
       active.delete(job.id)
-      proc.host?.close()
+      proc.host.close()
       revokeSubagentToken(job.id)
       if (job.agent === 'free') omni.release()
       const reason = error || stderr + decoder.end()
-      stream.end(code, sanitize ? sanitize('', reason) : reason, proc.stopping)
+      stream.end(job.agent === 'claude' ? code : proc.host.over ? 0 : code || 1, sanitize ? sanitize('', reason) : reason, proc.stopping)
       if (tokenValue) {
         job.result = job.result.replaceAll(tokenValue, '[redacted]')
         job.now = job.now.replaceAll(tokenValue, '[redacted]')
@@ -755,9 +495,38 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     child.once('error', err => finish(1, err.message))
     child.once('close', code => finish(code))
     child.stdin.on('error', err => { stderr = err.message })
-    if (proc.host) child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } }) + '\n')
-    else child.stdin.end(prompt, 'utf8')
+    proc.host.start(prompt, files)
     return { ok: true, id: job.id }
+  }
+
+  const attachedFiles = files => files.length ? '\n\nAttached files:\n' + files.map(file => file.name + ': ' + file.path).join('\n') : ''
+  const youReplied = (job, text) => addStep(job, { at: now(), kind: 'say', text: 'You replied', detail: limit(text), ok: true })
+
+  // Adds a message to a task that is still working.
+  function sayTo(proc, text, ids) {
+    let files
+    try { files = attachments.move(attachments.resolve(ids), randomUUID()) }
+    catch (err) { return fail(err.code ? 'Could not send the attachments.' : err.message) }
+    return new Promise(resolve => proc.host.say(text + attachedFiles(files), files, result => {
+      if (result.ok) {
+        attachments.sent(files)
+        youReplied(proc.job, text)
+        changed(proc.job)
+      }
+      resolve(result)
+    }))
+  }
+
+  // Commands the user always allows for the agents that cannot remember this for one project themselves.
+  const savedCommands = project => values.projects[project]?.allowedCommands || []
+  function saveCommand(project, agent, command) {
+    const others = savedCommands(project).filter(rule => rule.agent !== agent || rule.command !== command)
+    if (others.length >= 200) return fail('Allowed for this task only. This project already has 200 saved commands.')
+    try {
+      config.save({ projects: { [project]: { allowedCommands: [...others, { agent, command }] } } })
+      refresh()
+      return { ok: true }
+    } catch { return fail('Allowed for this task, but the rule could not be saved.') }
   }
 
   function childIdsOf(parentId) {
@@ -907,6 +676,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       for (const entry of Object.values(input.projects || {})) {
         delete entry?.allowEverything
         delete entry?.folders
+        delete entry?.allowedCommands
       }
       return { ok: true, settings: saveSettings(input) }
     } catch { return fail('Could not import settings. Choose a valid settings JSON file.') }
@@ -935,7 +705,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
         agents: agents.map(({ id, name, available, note }) => ({
           id, name, ...(id === 'free' && available && !omni.hasKey()
             ? { available: false, note: 'Not set up yet' } : { available, note }), enabled: enabled(id), models: models.list(id),
-          signedOut: accountState(id) === 'signed-out',
+          signedOut: accountState(id) === 'signed-out', connected: accountState(id) === 'connected',
           options: models.options(id).map(({ id, name, on, older, paid }) => ({ id, name, on, older, paid }))
         }))
       }
@@ -946,6 +716,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     },
     reply(input) {
       const job = jobs.get(input?.id)
+      const proc = active.get(input?.id)
+      if (proc?.host && !proc.stopping) return message(input.text) ? sayTo(proc, input.text, input.files) : fail('Enter a reply')
       if (!job?.canReply || job.source !== 'app' || !sessions.has(job.id) || active.has(job.id)
         || !known(job.project)) return fail('This job cannot accept replies')
       if (!message(input.text)) return fail('Enter a reply')
@@ -955,6 +727,22 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     stop,
     answerPermission(input) {
       return active.get(input?.id)?.host?.answer(input.request, input.choice) || fail('This request was already answered.')
+    },
+    // Everything that no longer asks in one project, Claude's own rules included.
+    rules(project) {
+      if (!config.projects.has(project)) return chooseProject()
+      return { ok: true, rules: [...listRules(project).map(rule => ({ agent: 'claude', rule })),
+        ...savedCommands(project).map(({ agent, command }) => ({ agent, rule: command }))] }
+    },
+    removeRule(input) {
+      const { project, agent, rule } = input || {}
+      if (!config.projects.has(project)) return chooseProject()
+      if (typeof rule !== 'string') return fail('Choose a rule.')
+      try {
+        if (agent === 'claude') return removeRule(project, rule) ? { ok: true } : fail('This rule was already removed.')
+        saveSettings({ projects: { [project]: { allowedCommands: savedCommands(project).filter(r => r.agent !== agent || r.command !== rule) } } })
+        return { ok: true }
+      } catch { return fail('Could not remove the rule.') }
     },
     remove(id) {
       if (!jobs.has(id) || jobs.get(id).status === 'running' || queued.has(id) || active.has(id)) return { ok: false }
@@ -1004,6 +792,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       return { ok: true, path: project }
     },
     async refreshModels() {
+      services.findMissing()
       await services.api.accounts()
       await Promise.all(['claude', 'gemini', 'copilot'].map(agent => loadModels(agent, true)))
       return { ok: true }
@@ -1049,7 +838,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   }
 
   return {
-    api, watcher, settings: values,
+    api, watcher, settings: values, recheck: () => recheck().catch(() => {}),
     async start() {
       attachments.clean()
       models.start()
@@ -1076,12 +865,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       closed = true
       updater?.close()
       clearTimeout(wake)
-      for (const jobId of [...subagentTokens.keys()]) revokeSubagentToken(jobId)
-      for (const waiter of [...waiters]) waiter.cancel()
-      if (pipeServer) {
-        pipeServer.close()
-        pipeServer = null
-      }
+      broker.close()
       notices.close()
       desktop.close()
       omni.close()

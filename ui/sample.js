@@ -28,7 +28,7 @@
   const agents = Object.entries(models).map(([name,models]) => {
     const id = agentIds[name] || name.toLowerCase();
     return {
-      id, name, signedOut:false, options:models.map(m => ({id:m.id,name:m.name,on:true,older:false,paid:false})), models: id === 'gemini' ? [] : models, available: id !== 'gemini', enabled: true,
+      id, name, signedOut:false, connected:id !== 'gemini', options:models.map(m => ({id:m.id,name:m.name,on:true,older:false,paid:false})), models: id === 'gemini' ? [] : models, available: id !== 'gemini', enabled: true,
       note: id === 'gemini' ? 'Not set up yet' : id === 'free' ? 'Free limits vary by service' : ''
     };
   });
@@ -302,6 +302,7 @@
       return file.name + ': C:\\Users\\Alex\\AppData\\Tesseract\\attachments\\' + id + '-' + file.name;
     }).join('\n');
   }
+  const allowed = [{project:well,agent:'claude',rule:'Bash(npm view *)'},{project:well,agent:'codex',rule:'npm run build'}];
   const sample = {
     selected: empty || preview || variant.includes('-home') ? null : lead.id,
     preview,
@@ -352,9 +353,10 @@
       return schedule(j);
     },
     async reply({id,text,files = []}) {
-      const j = find(id);
-      if (!j?.canReply || !text.trim()) return {ok:false};
+      const j = find(id), running = j?.status === 'running' && j.source === 'app' && !j.need;
+      if (!(running || j?.canReply) || !text.trim()) return {ok:false};
       j.steps.push(step(0,'say','You replied',attached(text,files)));
+      if (running) { emit(j); return {ok:true,id}; }
       return schedule(j);
     },
     async stop(id) {
@@ -564,6 +566,7 @@
         echo(entry,title + '\r\n' + message + '\r\n(Type "exit" to finish)\r\n');
         return {ok:true,id,title};
       };
+      if (action === 'install') return openSampleTerm('Install ' + agent, 'Sample install command started for ' + agent + '.');
       if (action === 'update') return openSampleTerm('Update ' + agent, 'Sample update command started for ' + agent + '.');
       const row = accountState[agent];
       if (!row) return fail('Choose a known service.');
@@ -620,6 +623,13 @@
         freeState.models = [{id:'auto',name:'Auto',note:'',efforts:[]},{id:'nvidia/nemotron-3.5-super',name:'nvidia/nemotron-3.5-super',note:'',efforts:[]}];
       }
       return {ok:true,...structuredClone(freeState)};
+    },
+    async rules(project) { return {ok:true,rules:structuredClone(allowed.filter(r => r.project === project))}; },
+    async removeRule({project,agent,rule}) {
+      const i = allowed.findIndex(r => r.project === project && r.agent === agent && r.rule === rule);
+      if (i < 0) return fail('This rule was already removed.');
+      allowed.splice(i,1);
+      return {ok:true};
     },
     async answerPermission({id,request,choice}) {
       const j = find(id);

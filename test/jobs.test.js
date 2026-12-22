@@ -13,6 +13,7 @@ const { createModels } = require('../src/engine/models')
 const { command, discover, launch } = require('../src/engine/agents')
 const { createJob, finish, now } = require('../src/engine/parse')
 const { createStore } = require('../src/engine/store')
+const play = require('./fixtures/agent')
 
 function expanded(child) {
   return child.args.at(-1).replace(/"%(MC_ARG_\d+)%"/g, (part, key) => {
@@ -40,7 +41,7 @@ function fixture(t, { onSpawn } = {}) {
     const child = Object.assign(new EventEmitter(), { file, args, options, pid: 1200 + children.length,
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
     child.send = row => child.stdout.write(JSON.stringify(row) + '\n')
-    children.push(child)
+    children.push(play(child))
     queueMicrotask(() => child.emit('spawn'))
     return child
   }
@@ -85,7 +86,6 @@ test('known projects only, strict settings, job ID checks and no shell injection
   assert.throws(() => command('claude', 'auto', 'abc & whoami'))
   assert.throws(() => command('codex', 'auto', '-x'))
   assert.throws(() => command('claude', 'manual'))
-  assert.throws(() => command('copilot', 'auto', 'id'))
   assert.deepEqual(await api.addProject(), { ok: true, path: other })
   assert.equal(api.removeProject(other).ok, true)
   assert.ok(fs.existsSync(other))
@@ -150,8 +150,8 @@ test('Codex cache order, safe choices, reload, queued revalidation and resume fl
   assert.equal(children.length, 0)
   api.saveSettings({ maxRunning: 1 })
   const { id } = api.start(input)
-  assert.match(expanded(children[0]), /-m gpt-5\.4 -c model_reasoning_effort=high -c agents.enabled=false --skip-git-repo-check -"/)
-  children[0].send({ type: 'thread.started', thread_id: 'first' })
+  assert.equal(children[0].params('thread/start').model, 'gpt-5.4')
+  assert.equal(children[0].params('turn/start').effort, 'high')
   const queued = api.start(input)
   save([{ slug: 'different', visibility: 'list' }])
   children[0].emit('close', 0)
@@ -160,7 +160,9 @@ test('Codex cache order, safe choices, reload, queued revalidation and resume fl
   assert.equal(children.length, 1)
   save([item])
   assert.equal(api.reply({ id, text: 'again' }).ok, true)
-  assert.match(expanded(children[1]), /resume first .* -m gpt-5\.4 -c model_reasoning_effort=high /)
+  assert.equal(children[1].params('thread/resume').threadId, 'thread')
+  assert.equal(children[1].params('thread/resume').model, 'gpt-5.4')
+  assert.equal(children[1].params('turn/start').effort, 'high')
 })
 
 test('prompt only on stdin, constrained environment, same-job resume, throttling and usage', async t => {
@@ -197,7 +199,6 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   api.saveSettings({ notify: false, claudeMode: 'plan' })
   assert.equal(api.reply({ id, text: prompt }).ok, true)
   assert.equal(api.state().jobs[0].steps.length, 51)
-  assert.equal(api.reply({ id, text: 'again' }).ok, false)
   assert.match(expanded(children[1]), /plan --model opus --resume abc-123 --disallowedTools Agent,Task,AskUserQuestion"$/)
   assert.equal(JSON.parse(children[1].stdin.read()).message.content, prompt)
   children[1].send({ type: 'result', result: 'OK', usage: { input_tokens: 3, output_tokens: 2 } })
@@ -213,12 +214,12 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
 test('Codex resume, recovery after restart, stop only the chosen Windows process tree', async t => {
   const { api, project, children, open } = fixture(t)
   const { id } = api.start({ project, agent: 'codex', model: 'default', prompt: 'test' })
-  assert.match(expanded(children[0]), /exec --json -s workspace-write -c agents.enabled=false --skip-git-repo-check -"/)
-  children[0].send({ type: 'thread.started', thread_id: 'abc-xyz' })
+  assert.match(expanded(children[0]), /app-server -c agents.enabled=false"/)
+  assert.deepEqual(children[0].params('thread/start'), { cwd: project, sandbox: 'workspace-write', approvalPolicy: 'on-request' })
   const restarted = open().api
   assert.equal(restarted.state().jobs[0].status, 'stopped')
   assert.equal(restarted.reply({ id, text: 'more' }).ok, true)
-  assert.match(expanded(children[1]), /exec resume abc-xyz --json -c sandbox_mode='workspace-write' -c agents.enabled=false --skip-git-repo-check -"/)
+  assert.deepEqual(children[1].params('thread/resume'), { threadId: 'thread', excludeTurns: true, cwd: project, sandbox: 'workspace-write', approvalPolicy: 'on-request' })
   const other = restarted.start({ project, agent: 'copilot', model: 'auto', prompt: 'work' })
   assert.match(expanded(children[2]), /--model auto"$/)
   const result = restarted.stop(id)
@@ -304,26 +305,26 @@ test('attachments survive queued starts and replies, with paths outside the cmd 
   const folder = path.join(dir, id)
   const notePath = path.join(folder, note.id + '.txt')
   const suffix = '\n\nAttached files:\n' + image.name + ': ' + path.join(folder, image.id + '.PNG') + '\nsummary.txt: ' + notePath
-  assert.equal(children[1].stdin.read().toString(), task.prompt + suffix)
-  assert.match(expanded(children[1]), /exec -i "%MC_ARG_\d+%" --json/)
-  children[1].send({ type: 'thread.started', thread_id: 'abc' })
+  assert.deepEqual(children[1].prompts, [task.prompt + suffix])
+  assert.deepEqual(children[1].params('turn/start').input[1], { type: 'localImage', path: path.join(folder, image.id + '.PNG') })
+  children[1].complete()
   children[1].emit('close', 0)
   api.start({ ...task, agent: 'copilot', model: 'auto', files: fresh() })
-  assert.match(expanded(children[2]), /--add-dir "%MC_ARG_\d+%" --attachment "%MC_ARG_\d+%"/)
+  assert.match(expanded(children[2]), /--add-dir "%MC_ARG_\d+%"/)
+  assert.deepEqual(children[2].params('session/prompt').prompt[1], { type: 'image', mimeType: 'image/png', data: Buffer.from('ok').toString('base64') })
   assert.equal(api.reply({ id, text: 'again', files: ['unknown'] }).ok, false)
   assert.equal(api.reply({ id, text: 'again', files }).ok, false)
   const next = fresh()
   assert.equal(api.reply({ id, text: 'again', files: next }).ok, true)
   children[2].emit('close', 0)
-  assert.match(expanded(children[3]), /exec resume abc -i "%MC_ARG_\d+%" --json/)
-  const replyPath = Object.values(children[3].options.env).find(v => v.endsWith(next[0] + '.PNG'))
+  const replyPath = children[3].params('turn/start').input[1].path
+  assert.ok(replyPath.endsWith(next[0] + '.PNG'))
   assert.notEqual(path.dirname(replyPath), folder)
-  assert.equal(children[3].stdin.read().toString(), 'again\n\nAttached files:\n' + image.name + ': ' + replyPath +
+  assert.equal(children[3].prompts[0], 'again\n\nAttached files:\n' + image.name + ': ' + replyPath +
     '\nsummary.txt: ' + path.join(path.dirname(replyPath), next[1] + '.txt'))
   for (const child of children) {
     assert.ok(!expanded(child).includes(dir))
     assert.ok(!expanded(child).includes(image.name))
-    if (child !== children[0]) assert.ok(Object.values(child.options.env).some(v => v.endsWith('.PNG') && fs.existsSync(v)))
   }
 })
 
@@ -335,7 +336,7 @@ test('attachments can be sent again when the agent could not be started', t => {
   assert.equal(api.start(task).ok, false)
   broken = false
   assert.ok(api.start(task).id)
-  assert.match(children.at(-1).stdin.read().toString(), /note\.txt: /)
+  assert.match(children.at(-1).prompts[0], /note\.txt: /)
 })
 
 test('failed app and handoff jobs use the limit message in full records and row previews', async t => {
@@ -343,8 +344,8 @@ test('failed app and handoff jobs use the limit message in full records and row 
   const message = "You've hit your usage limit. Upgrade your plan or try again at 5:12 PM."
   const row = { type: 'turn.failed', error: { message } }
   const { id } = api.start({ project, agent: 'codex', model: 'default', prompt: 'go' })
-  children[0].send(row)
-  children[0].send({ type: 'item.completed', item: { type: 'agent_message', text: 'stray' } })
+  children[0].say('stray')
+  children[0].complete({ error: message })
   children[0].emit('close', 1)
   for (const [key, log] of [['json', JSON.stringify(row)], ['plain', message]]) {
     write(jobsDir, key + '.json', JSON.stringify({ id: key, helper: 'codex', folder: project, title: 'p',
@@ -468,8 +469,8 @@ test('queued replies restore history and sandbox, queued jobs restart stopped', 
   api.saveSettings({ maxRunning: 1 })
   const start = () => api.start({ agent: 'codex', model: 'default', project, prompt: 'go' }).id
   const id = start()
-  children[0].send({ type: 'thread.started', thread_id: 'thread' })
-  children[0].send({ type: 'item.completed', item: { type: 'agent_message', text: 'answer' } })
+  children[0].say('answer')
+  children[0].complete()
   children[0].emit('close', 0)
   start()
   assert.equal(api.reply({ id, text: 'next' }).ok, true)
@@ -478,8 +479,8 @@ test('queued replies restore history and sandbox, queued jobs restart stopped', 
   assert.equal(api.reply({ id, text: 'duplicate' }).ok, false)
   const queued = start()
   children[1].emit('close', 0)
-  assert.equal(children[2].stdin.read().toString(), 'next')
-  assert.match(expanded(children[2]), /resume thread --json -c sandbox_mode='workspace-write'/)
+  assert.deepEqual(children[2].prompts, ['next'])
+  assert.equal(children[2].params('thread/resume').sandbox, 'workspace-write')
   assert.deepEqual(api.job(id).steps.map(s => s.detail), ['answer', 'next'])
   assert.equal(api.job(queued).status, 'queued')
   const restart = open()
@@ -502,7 +503,7 @@ test('stopAll cancels queued work before closing active children can free a slot
   assert.ok(ids.every(id => api.job(id).status === 'stopped'))
 })
 
-test('cmd shim passes the exact Codex resume configuration, model and effort to the executable',
+test('cmd shim passes folders with special characters to Codex exactly',
   { skip: process.platform !== 'win32' }, async t => {
     const { home, project, write } = fixture(t)
     fs.mkdirSync(path.join(home, '.codex'))
@@ -510,10 +511,9 @@ test('cmd shim passes the exact Codex resume configuration, model and effort to 
       { slug: 'gpt-5.4', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }] }
     ] }))
     write(project, 'codex.cmd', '@echo off\r\n@"%MC_NODE%" -e "console.log(JSON.stringify(process.argv.slice(1)))" -- %*\r\n')
-    const choice = { agent: 'codex', model: 'gpt-5.4', effort: 'high' }
-    const image = path.join(project, '100% ! ^ %PATH% & (notes).png')
-    const args = command('codex', null, 'session-id', choice, createModels(home, new Map(), () => {}),
-      [{ path: image, image: true }])
+    const folder = 'C:\\100% ! ^ %PATH% & (notes)'
+    const args = command('codex', { folders: [folder] }, 'session-id', { agent: 'codex', model: 'gpt-5.4', effort: 'high' },
+      createModels(home, new Map(), () => {}))
     const child = launch(spawn, path.join(project, 'codex.cmd'), args, project,
       { ...process.env, MC_NODE: process.execPath }, true)
     let output = ''
@@ -521,7 +521,6 @@ test('cmd shim passes the exact Codex resume configuration, model and effort to 
     child.stdin.end()
     const [code] = await once(child, 'close')
     assert.equal(code, 0)
-    assert.deepEqual(JSON.parse(output), ['exec', 'resume', 'session-id', '-i', image, '--json', '-c',
-      "sandbox_mode='workspace-write'", '-m', 'gpt-5.4', '-c', 'model_reasoning_effort=high',
-      '--skip-git-repo-check', '-'])
+    assert.deepEqual(JSON.parse(output), ['app-server', '-c',
+      "sandbox_workspace_write.writable_roots=['''C:/100% ! ^ %PATH% & (notes)''']"])
   })

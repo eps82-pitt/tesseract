@@ -15,16 +15,16 @@ The app never reads, copies, stores or shows login tokens or credential files. I
 - copilot: `copilot login`; there is no status command, so show "Connected" after a successful credits reading or job, else "Unknown".
 - github: `gh auth status --json hosts` if supported, else its text without the token line; `gh auth login --web`, `gh auth logout`, `gh auth switch --user <name>`.
 - gemini: `agy login`, `agy logout`; state from `agy login --status` (exit 0 is signed in).
-- Sign in opens the app's own terminal running that command, because these tools are interactive. The row refreshes when the command ends. Status checks: 15 s limit, run when the section opens, not on a timer.
+- Sign in opens the app's own terminal running that command, because these tools are interactive. The row refreshes when the command ends. A tool that is not installed shows Install instead. Status checks: 15 s limit, run when the section opens and, for accounts that are not connected, when the window gets the focus.
 
 **Switching.** Extra accounts are named profiles, each with its own config folder under `<userData>/accounts/<agent>/<uuid>`, passed by environment: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`. "Default" sets nothing and uses the normal login. GitHub uses `gh auth switch`. Add (name it, then sign in), rename, choose, remove (asks; signs out first, then deletes only that profile folder after checking it is directly inside `accounts/<agent>`; never the default). A job records its profile, and replies use the same one. Switching is always manual: never rotate accounts automatically or suggest it when a limit is reached. Limits and samples are kept per profile. Terminal-session watching stays on the default Claude folder.
 
 ## Gemini
 Replace the "not set up" stub. CLI `agy` 1.6 (installed by winget as `Google.AntigravityCLI`; also look in `%LOCALAPPDATA%\Microsoft\WinGet\Links` and its package folder, since PATH may be stale).
 Verified with a real signed-in run (samples: `docs/samples/gemini-run.jsonl`, `docs/samples/gemini-usage.json`; copy what tests need into `test/`):
-- Run: `agy --output-format stream-json --mode <plan|accept-edits|auto> --model <id> [--conversation <id>] [--add-dir <attachments>]` with the plain prompt on stdin. Do NOT pass `--print` or `-p`: they demand the prompt as an argument. `--dangerously-skip-permissions` replaces `--mode` only for Allow everything.
-- Lines: `init` (has `conversation_id`), `step_update` (`step_type` user_input, tool, agent_response; `state` ACTIVE or DONE; join `text_delta` by `step_index`, one Step per `step_index`), `result` (`status` SUCCESS or ERROR, `response`, `error`, `usage`). Input tokens in the samples do not include `cache_read_tokens`; count new input, output and thinking.
-- Follow-ups: the same command with `--conversation <conversation_id>`.
+- Run: `agy acp`, see SPEC.md. `session/set_mode` takes `plan`, `accept-edits` or `auto`, `session/set_model` the full model id with its effort. `--dangerously-skip-permissions` only for Allow everything.
+- The older `stream-json` lines (`init`, `step_update`, `result`) are still read for helper logs.
+- Follow-ups: `session/resume`, also for conversations started before.
 - Signed in: `agy login --status` exits 0. Sign in: `agy login`.
 - Models: `agy models` prints `id<TAB>name (Effort)`, for example `gemini-4-hydrogen-high<TAB>Gemini Hydrogen (High)`. The effort is the last part of the id. Show one model per name ("Gemini Helium", "Gemini Hydrogen") with its efforts in the effort control; "Default" means high.
 - Limits: `agy usage --json` gives `command.data.groups[].buckets[]` with `window` (`5h`, `weekly`), `remaining_fraction` and `reset_time`. It uses no tokens. Poll like Claude's `/usage`.
@@ -70,7 +70,7 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 ## History and updates
 - Keep tasks: 100, 300 (default) or 1,000, and "Clear finished tasks" (asks; app records only, never project files or the agents' own histories). A search box over past tasks (title, prompt, result) above Earlier.
 - Export and import settings as JSON, without keys, accounts or project paths unless ticked.
-- About: app version and each agent tool's version with "Check for updates": show the installed and newest version of each tool and offer its own update command in the terminal. The app itself has no update server yet, so say "Updates are installed by hand for now".
+- About: app version and each agent tool's version with "Check for updates": show the installed and newest version of each tool and offer its own update command in the terminal (winget's for a tool winget installed). The app itself has no update server yet, so say "Updates are installed by hand for now".
 
 ## Bridge additions
 `accounts()`, `accountAction({agent, action, profile?, name?})`, `freeModels({action, key?})`, `projectSettings({project, values})`, `limitChoice({id, choice})`, `worktree({id, action})`, `clearHistory()`, `searchJobs(text)`, `exportSettings(options)`, `importSettings()`, `versions()`. Exact parameters, validated in main, plain-English errors.

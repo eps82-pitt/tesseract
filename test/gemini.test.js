@@ -8,27 +8,6 @@ const gemini = require('../src/engine/gemini')
 
 const fixtures = path.join(__dirname, 'fixtures')
 
-test('args builds safe agy arguments without print or skip-permission flags', () => {
-  assert.deepEqual(
-    gemini.args({ mode: 'accept-edits', model: 'gemini-4-hydrogen', effort: 'low',
-      session: 'be3d12eb-fde9-4ce0-82f5-9ba9e0ac6750', attachmentsDir: 'C:\\data\\attachments' }),
-    ['--output-format', 'stream-json', '--mode', 'accept-edits',
-      '--model', 'gemini-4-hydrogen-low',
-      '--conversation', 'be3d12eb-fde9-4ce0-82f5-9ba9e0ac6750',
-      '--add-dir', 'C:\\data\\attachments']
-  )
-  const plain = gemini.args({ mode: 'plan', model: 'gemini-4-helium' })
-  assert.deepEqual(plain, ['--output-format', 'stream-json', '--mode', 'plan', '--model', 'gemini-4-helium-high'])
-  for (const forbidden of ['--print', '-p', '--dangerously-skip-permissions']) {
-    assert.equal(plain.includes(forbidden), false)
-  }
-  assert.throws(() => gemini.args({ mode: 'danger' }), /permission mode/)
-  assert.throws(() => gemini.args({ mode: 'auto', session: '../bad' }), /session ID/)
-  assert.throws(() => gemini.args({ mode: 'auto', effort: 'low' }), /requires a model/)
-  assert.throws(() => gemini.args({ mode: 'auto', model: 'bad;cmd' }), /model/)
-  assert.throws(() => gemini.args({ mode: 'auto', attachmentsDir: 'bad\0dir' }), /attachments/)
-})
-
 test('efforts go from low to high, with unknown ones last', () => {
   const text = ['high', 'new', 'xhigh', 'medium', 'low'].map(e => 'gemini-x-' + e + '\tGemini X (' + e + ')').join('\n')
   assert.deepEqual(gemini.parseModels(text)[0].efforts, ['low', 'medium', 'high', 'xhigh', 'new'])

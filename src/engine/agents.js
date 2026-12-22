@@ -8,6 +8,9 @@ const names = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Co
 const modes = ['auto', 'acceptEdits', 'plan']
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)
 
+const wingetIds = { claude: 'Anthropic.ClaudeCode', codex: 'OpenAI.Codex', agy: 'Google.AntigravityCLI', copilot: 'GitHub.Copilot' }
+const cliName = id => id === 'gemini' ? 'agy' : id === 'free' ? 'codex' : id
+
 function findCli(name, env, windows) {
   const dirs = (env.PATH || env.Path || '').split(windows ? ';' : ':')
   const files = windows ? [name + '.exe', name + '.cmd'] : [name]
@@ -17,13 +20,17 @@ function findCli(name, env, windows) {
     const folder = dir.replace(/^"|"$/g, '')
     if (path.isAbsolute(folder)) for (const file of files) candidates.push(path.join(folder, file))
   }
-  if (windows && name === 'agy' && env.LOCALAPPDATA) {
+  // A tool installed while Tesseract runs is not on its PATH yet.
+  if (windows && name === 'claude' && env.USERPROFILE) candidates.push(path.join(env.USERPROFILE, '.local', 'bin', 'claude.exe'))
+  if (windows && Object.hasOwn(wingetIds, name) && env.LOCALAPPDATA) {
     const root = path.join(env.LOCALAPPDATA, 'Microsoft', 'WinGet')
-    candidates.push(path.join(root, 'Links', 'agy.exe'))
+    candidates.push(path.join(root, 'Links', name + '.exe'))
     const packages = path.join(root, 'Packages')
+    const main = new RegExp('^' + name + '(-(x86_64|aarch64)-pc-windows-msvc)?\\.exe$', 'i')
     try {
       for (const dir of fs.readdirSync(packages)) {
-        if (/^Google\.AntigravityCLI_/i.test(dir)) candidates.push(path.join(packages, dir, 'agy.exe'))
+        if (!dir.toLowerCase().startsWith(wingetIds[name].toLowerCase() + '_')) continue
+        candidates.push(...fs.readdirSync(path.join(packages, dir)).filter(file => main.test(file)).map(file => path.join(packages, dir, file)))
       }
     } catch { /* WinGet may not be installed. */ }
   }
@@ -37,7 +44,7 @@ function findCli(name, env, windows) {
 
 function discover(env, windows) {
   return Object.keys(names).map(id => {
-    const file = findCli(id === 'gemini' ? 'agy' : id === 'free' ? 'codex' : id, env, windows)
+    const file = findCli(cliName(id), env, windows)
     const note = id === 'gemini' && !file ? 'Not set up yet' : file ? '' : 'Not installed'
     return { id, name: names[id], available: !!file, note, file }
   })
@@ -64,13 +71,12 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
   if (session != null && !validId(session)) throw Error('Invalid session ID')
   if (choice && (choice.agent !== agent || !models.valid(choice))) throw Error('Invalid model or effort')
   if (subagent?.enabled && agent === 'free') throw Error('Free models cannot use subagents')
+  // Except for Claude, the session, model and message follow over stdin, see talk.js.
   const options = typeof mode === 'object' && mode ? mode : { claudeMode: mode }
   const { everything = false, folders = [] } = options
-  const sandbox = everything ? 'danger-full-access' : options.codexMode === 'read-only' ? 'read-only' : 'workspace-write'
   const { model, effort } = choice || {}
   const attached = files.length ? [path.dirname(files[0].path)] : []
   const directory = [...attached, ...folders].flatMap(folder => ['--add-dir', folder])
-  const images = files.filter(file => file.image)
   switch (agent) {
     case 'claude': {
       if (!modes.includes(options.claudeMode)) throw Error('Invalid Claude permission mode')
@@ -91,41 +97,43 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
           '-c', "mcp_servers.tesseract.args=[" + tomlPath(subagent.toolPath) + "]",
           '-c', "mcp_servers.tesseract.env_vars=['MC_SUBAGENT_PIPE','MC_SUBAGENT_TOKEN']",
           '-c', "mcp_servers.tesseract.env.ELECTRON_RUN_AS_NODE='1'",
-          // Runs without prompts would otherwise refuse these three tools.
+          // Otherwise Codex would ask for each use of these three tools.
           '-c', "mcp_servers.tesseract.default_tools_approval_mode='approve'",
           '-c', 'agents.enabled=false']
         : subagent?.disableBuiltin ? ['-c', 'agents.enabled=false'] : []
       // TOML literal strings keep their quotes through cmd.exe and npm's %* shim.
-      return ['exec', ...(session ? ['resume', session] : []),
-        ...images.flatMap(file => ['-i', file.path]),
-        ...(session ? ['--json', '-c', "sandbox_mode='" + sandbox + "'"]
-          : ['--json', '-s', sandbox]),
-        // Resuming has no --add-dir.
-        ...(folders.length && sandbox === 'workspace-write'
-          ? ['-c', 'sandbox_workspace_write.writable_roots=[' + folders.map(tomlPath).join(',') + ']'] : []),
-        ...(model && (agent === 'free' || model !== 'default') ? ['-m', model] : []),
-        ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), ...extra,
+      return ['app-server',
+        ...(folders.length && codexSandbox(options) === 'workspace-write'
+          ? ['-c', 'sandbox_workspace_write.writable_roots=[' + folders.map(tomlPath).join(',') + ']'] : []), ...extra,
         // Every separate Codex folder would ask for administrator rights and reset the others' sandbox password.
-        ...(options.ownCodexHome ? ['-c', "windows.sandbox='unelevated'"] : []), '--skip-git-repo-check', '-']
+        ...(options.ownCodexHome ? ['-c', "windows.sandbox='unelevated'"] : [])]
     }
     case 'copilot': {
-      if (session) throw Error('Copilot does not support replies')
       const extra = subagent?.enabled
-        ? ['--additional-mcp-config', '@' + subagent.mcpConfig,
-          '--allow-tool=tesseract(list_subagents)',
+        ? ['--allow-tool=tesseract(list_subagents)',
           '--allow-tool=tesseract(start_subagent)',
           '--allow-tool=tesseract(wait_for_subagents)']
         : []
-      return ['-s', '--no-ask-user', '--no-color', '--no-auto-update', '--disable-builtin-mcps',
+      return ['--acp', '--stdio', '--no-ask-user', '--no-auto-update', '--disable-builtin-mcps',
         everything ? '--allow-all' : options.copilotEdits === false ? '--deny-tool=write' : '--allow-tool=write',
         ...(subagent ? ['task', 'search_code_subagent', 'run_dynamic_workflow'].map(name => '--excluded-tools=' + name) : []),
-        '--model', model || 'auto', ...directory, ...images.flatMap(file => ['--attachment', file.path]), ...extra]
+        '--model', model || 'auto', ...directory, ...extra]
     }
     case 'gemini':
-      return require('./gemini').args({ mode: options.geminiMode, model, effort, session,
-        attachmentsDir: attached[0], folders, everything })
+      return ['acp', ...(everything ? ['--dangerously-skip-permissions'] : []), ...directory]
     default: throw Error('Unknown agent')
   }
+}
+
+const codexSandbox = options => options.everything ? 'danger-full-access' : options.codexMode === 'read-only' ? 'read-only' : 'workspace-write'
+
+// What talk.js tells the agent after it has started.
+function talkSettings(agent, options, choice) {
+  const { model = '', effort = '' } = choice || {}
+  if (agent === 'gemini') return { mode: options.geminiMode, model, effort }
+  if (agent === 'copilot') return {}
+  const sandbox = codexSandbox(options)
+  return { sandbox, ask: sandbox === 'workspace-write', model: agent === 'codex' && model === 'default' ? '' : model, effort }
 }
 
 function launch(spawn, file, args, cwd, env, windows) {
@@ -133,8 +141,7 @@ function launch(spawn, file, args, cwd, env, windows) {
   if (windows && /\.cmd$/i.test(file)) {
     // Expand quoted paths once, with delayed expansion disabled even for names containing !.
     const parts = args.map((arg, i) => {
-      const dynamic = ['--model', '-m', '--effort', '--resume', 'resume', '--conversation', '--user'].includes(args[i - 1])
-        || arg.startsWith('model_reasoning_effort=')
+      const dynamic = ['--model', '-m', '--effort', '--resume', '--user'].includes(args[i - 1])
       if (!dynamic && /^[\w.='-]+$/.test(arg)) return arg
       if (/["\r\n\0]/.test(arg)) throw Error('Invalid command argument')
       const key = 'MC_ARG_' + i
@@ -189,4 +196,4 @@ function toolRunner({ spawn, execFile, data, windows }) {
   }
 }
 
-module.exports = { toolRunner, killTree, names, modes, validId, findCli, discover, cleanEnv, command, launch }
+module.exports = { toolRunner, killTree, names, modes, validId, wingetIds, cliName, findCli, discover, cleanEnv, command, talkSettings, launch }

@@ -106,6 +106,10 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
     if (Array.isArray(input.folders)) {
       entry.folders = [...new Set(input.folders.filter(localFolder).map(folder => path.resolve(folder)))].slice(0, 20)
     }
+    if (Array.isArray(input.allowedCommands)) {
+      entry.allowedCommands = input.allowedCommands.filter(rule => object(rule) && Object.hasOwn(names, rule.agent)
+        && text(rule.command, 2000) && rule.command.trim()).map(({ agent, command }) => ({ agent, command })).slice(0, 200)
+    }
     const next = choice(input.defaultChoice, loading)
     if (next && (next.agent !== 'free' || entry.allowFreeModels)) entry.defaultChoice = next
     if (input.defaultChoice === null || (entry.defaultChoice?.agent === 'free' && !entry.allowFreeModels)) {

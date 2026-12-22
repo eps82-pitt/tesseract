@@ -127,6 +127,7 @@ async function createWindow() {
   secure(contents)
   win.on('page-title-updated', event => event.preventDefault())
   win.on('closed', closed)
+  win.on('focus', () => engine.recheck())
   win.on('close', event => {
     if (diagnostic || exiting || (action && !blocked)) return
     blocked = false

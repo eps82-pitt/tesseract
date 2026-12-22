@@ -174,8 +174,9 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     if (data) item.detail = limit(item.detail + '\n' + data)
   }
   function usage(u, cost) {
-    if (Number.isFinite(u?.input_tokens)) job.usage.input = previous.input + newInput(u)
-    if (Number.isFinite(u?.output_tokens)) job.usage.output = previous.output + u.output_tokens
+    if (Number.isFinite(u?.input_tokens)) job.usage.input = previous.input += newInput(u)
+    if (Number.isFinite(u?.output_tokens)) job.usage.output = previous.output += u.output_tokens
+    // Tokens are counted per answer, the cost for the whole run.
     if (Number.isFinite(cost)) job.usage.costUsd = (previous.costUsd || 0) + cost
   }
   function claude(row) {
@@ -251,15 +252,31 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
       }
     }
   }
-  const gemini = job.agent === 'gemini' && require('./gemini').createStream({
+  function live({ key, kind, text, detail, ok, done, blocked, file }) {
+    text = short((blocked ? 'Blocked: ' : '') + text)
+    const item = calls.get(key) || step(kind, text, detail)
+    Object.assign(item, { text, detail: limit(detail), ok, ...(blocked ? { blocked } : {}) })
+    job.now = text
+    if (done) calls.delete(key)
+    else calls.set(key, item)
+    if (file && !job.filesChanged.includes(file)) job.filesChanged.push(file)
+  }
+  // Gemini and Copilot, already put into this shape by talk.js.
+  function talk(row) {
+    if (row.type === 'session') return validId(row.id) && session(row.id)
+    if (row.type === 'step') return live(row)
+    if (row.type === 'usage') {
+      job.usage.input += row.usage.input
+      job.usage.output += row.usage.output
+    }
+    if (row.type !== 'result') return
+    if (row.ok) job.result = row.text
+    else error(row.error)
+  }
+  // The rows of a Gemini helper's log.
+  const gemini = job.agent === 'gemini' && !events.host && require('./gemini').createStream({
     session,
-    step({ key, kind, text, detail, ok, done }) {
-      const item = calls.get(key) || step(kind, text, detail)
-      Object.assign(item, { text, detail, ok })
-      job.now = text
-      if (done) calls.delete(key)
-      else calls.set(key, item)
-    },
+    step: live,
     result({ text, ok, error: reason, usage: counts }) {
       job.usage.input = previous.input + counts.input
       job.usage.output = previous.output + counts.output
@@ -268,6 +285,13 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     }
   })
   function record(row) {
+    if (events.host && job.agent !== 'claude') {
+      if (!row || typeof row !== 'object') return
+      job.lastActivity = now()
+      const add = ['codex', 'free'].includes(job.agent) ? codex : talk
+      for (const next of events.host.row(row)) add(next)
+      return changed()
+    }
     if (!row || (!gemini && typeof row.type !== 'string')) return
     job.lastActivity = job.source === 'terminal' && Number.isFinite(Date.parse(row.timestamp))
       ? new Date(row.timestamp).toISOString() : now()
@@ -284,11 +308,9 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
     changed()
   }
   const stream = lines(line => {
-    if (job.agent === 'copilot') {
-      if (events.sanitize) line = events.sanitize('', line)
+    if (job.agent === 'copilot' && !events.host) {
       checkLimit(line)
       job.lastActivity = now()
-      if (job.source === 'app') job.result = limit(job.result + (job.result ? '\n' : '') + line, 200 * 1024)
       if (line.trim()) step('say', line, line, true)
       changed()
       return
@@ -313,4 +335,4 @@ function parser(job, changed = () => {}, session = () => {}, events = {}) {
   }
 }
 
-module.exports = { newInput, parser, createJob, lines, short, limit, now, finish, addStep, capSteps }
+module.exports = { describe, newInput, parser, createJob, lines, short, limit, now, finish, addStep, capSteps }

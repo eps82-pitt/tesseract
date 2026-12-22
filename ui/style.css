@@ -295,6 +295,10 @@ option:not(:checked)::checkmark {display:none}
 #empty>.glyph,#empty>i .glyph {color:var(--muted); width:38px; height:38px}
 #empty h2 {font-size:1.35rem}
 #empty p {font-size:1rem}
+#setup {width:min(420px,100%); margin-top:14px; text-align:left}
+#setup .account-top {padding:10px 14px}
+#setup .account-top+.account-top {border-top:1px solid var(--line)}
+#setup .error:empty {display:none}
 #first {margin-top:10px}
 @container (max-width:460px) {
   #feed {--pad:12px; --indent:32px; --inset:8px}
@@ -833,7 +837,8 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 /* Other folders in the project settings */
 .folder-list { display:grid; gap:6px; justify-items:start }
 .folder-list>div { display:flex; align-items:center; gap:8px; max-width:100% }
-.folder-list span { overflow-wrap:anywhere }
+.folder-list span, .folder-list code { overflow-wrap:anywhere }
+.folder-list .mark { width:16px; height:16px; flex:none }
 
 /* Models of each account */
 .model-list { display:grid; gap:8px; justify-items:start }

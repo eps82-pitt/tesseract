@@ -612,6 +612,26 @@ const settingsView = (() => {
     drawFolders();
     target.append(foldersRow);
 
+    const ruleWrap = create('div', 'folder-list');
+    const rulesRow = makeRow('Always allowed', 'Commands agents run in this project without asking.', ruleWrap, { full: true });
+    rulesRow.hidden = true;
+    const drawRules = async () => {
+      const res = await attempt(() => bridge.rules(project), true, rulesRow.errorBox);
+      if (!res?.ok) return;
+      rulesRow.hidden = !res.rules.length;
+      ruleWrap.replaceChildren(...res.rules.map(({ agent, rule }) => {
+        const line = create('div');
+        const remove = iconButton('close', 'Remove ' + rule);
+        remove.onclick = async () => {
+          if ((await attempt(() => bridge.removeRule({ project, agent, rule }), false, rulesRow.errorBox))?.ok) drawRules();
+        };
+        line.append(mark(agent), create('code', '', rule), remove);
+        return line;
+      }));
+    };
+    drawRules();
+    target.append(rulesRow);
+
     const freeRow = makeRow('Allow free models', 'Prompts and code go to outside companies that may keep them.', null);
     const { label: freeCheck } = makeCheckbox(!!entry.allowFreeModels, 'Allowed', async on => {
       await saveProject(project, { allowFreeModels: on }, freeRow.errorBox);

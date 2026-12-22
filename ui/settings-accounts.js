@@ -152,13 +152,15 @@ const accountsSection = (() => {
     const info = create('div', 'account-id');
     const nameLine = create('div', 'account-name-line');
     nameLine.append(create('strong', '', row.name));
-    const pill = create('span', 'state-pill ' + (row.state || 'unknown'), STATE_LABELS[row.state] || 'Unknown');
+    const pill = create('span', 'state-pill ' + (row.state || 'unknown'),
+      row.installed === false ? 'Not installed' : STATE_LABELS[row.state] || 'Unknown');
     nameLine.append(pill);
     if (row.plan) nameLine.append(create('span', 'state-pill', row.plan));
     info.append(nameLine);
 
     const metaParts = [];
-    if (row.account) metaParts.push(row.account);
+    if (row.installed === false) { /* The label says it. */ }
+    else if (row.account) metaParts.push(row.account);
     else if (row.state === 'signed-out') metaParts.push('Not signed in');
     else if (row.agent === 'copilot' && row.state === 'unknown') metaParts.push('Shows as connected after a successful credits check or job');
     if (metaParts.length) info.append(create('span', 'account-meta', metaParts.join(' · ')));
@@ -176,6 +178,13 @@ const accountsSection = (() => {
       }
       return res;
     };
+
+    if (row.installed === false) {
+      if (row.agent !== 'github') actions.append(makeButton('Install', 'primary', () => runAccount({ agent: row.agent, action: 'install' })));
+      top.append(actions);
+      cardEl.append(top, errorBox);
+      return cardEl;
+    }
 
     const signIn = makeButton(row.state === 'connected' ? 'Sign in again' : 'Sign in',
       row.state === 'connected' ? '' : 'primary',
@@ -294,6 +303,30 @@ const accountsSection = (() => {
     return cardEl;
   }
 
+  // The start page lists what is still missing until one agent works.
+  function setup(host) {
+    const agents = data.agents.filter(a => a.id !== 'free' && a.enabled !== false);
+    const key = JSON.stringify(agents.map(a => [a.id, a.available, a.signedOut, a.connected]));
+    if (host.dataset.key === key) return;
+    host.dataset.key = key;
+    const errorBox = create('p', 'error');
+    errorBox.setAttribute('role', 'alert');
+    host.replaceChildren(...agents.map(agent => {
+      const row = create('div', 'account-top');
+      const info = create('div', 'account-id');
+      info.append(create('strong', '', agent.name));
+      row.append(serviceLogo(agent.id), info);
+      const action = !agent.available ? 'install' : agent.signedOut ? 'signin' : '';
+      if (!action) row.append(create('span', 'state-pill' + (agent.connected ? ' connected' : ''), agent.connected ? 'Ready' : 'Installed'));
+      else row.append(makeButton(action === 'install' ? 'Install' : 'Sign in', '', async () => {
+        write(errorBox, '');
+        const res = await attempt(() => bridge.accountAction({ agent: agent.id, action }), false, errorBox);
+        if (res?.ok && res.id) terminalPanel.attach(res);
+      }));
+      return row;
+    }), errorBox);
+  }
+
   function render(container) {
     const section = create('div', 'settings-section');
     const head = create('div', 'settings-group-head');
@@ -349,5 +382,5 @@ const accountsSection = (() => {
     draw(list, rows, () => load(list, errorBox, true));
   }
 
-  return { render };
+  return { render, setup };
 })();
