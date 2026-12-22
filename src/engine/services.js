@@ -2,7 +2,7 @@
 
 const { createAccounts, order } = require('./accounts')
 const { createOmniRoute } = require('./omniroute')
-const { checkVersions, appUpdateNote, tools } = require('./versions')
+const { checkVersions, tools } = require('./versions')
 const { findCli, toolRunner, cleanEnv } = require('./agents')
 
 const fail = error => ({ ok: false, error })
@@ -141,7 +141,7 @@ function createServices({ data, home, agents, env, windows, spawn, execFile, des
 
   async function versions() {
     const tools = await checkVersions({ files, execFile: run, env })
-    return { ok: true, appVersion, note: appUpdateNote, tools }
+    return { ok: true, appVersion, tools }
   }
 
   async function rows() {

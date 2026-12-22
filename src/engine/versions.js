@@ -3,7 +3,6 @@
 const { cleanEnv, names } = require('./agents')
 
 const defaultTimeoutMs = 15000
-const appUpdateNote = 'Updates are installed by hand for now'
 
 const tools = [
   { id: 'claude', name: names.claude, binary: 'claude', source: 'claude',
@@ -109,4 +108,4 @@ function checkVersions({ execFile, env = {}, files = {}, timeoutMs = defaultTime
   }))
 }
 
-module.exports = { tools, appUpdateNote, parseVersion, parseWingetVersion, compareVersions, checkVersions }
+module.exports = { tools, parseVersion, parseWingetVersion, compareVersions, checkVersions }

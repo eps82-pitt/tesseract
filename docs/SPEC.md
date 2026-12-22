@@ -4,7 +4,7 @@ The app is called **Tesseract** everywhere the user can see it (window, tray, no
 
 Its logo is a tesseract: a small square inside a larger one, corners joined, in even strokes that stay clear at 16 px.
 
-A Windows desktop app (Electron, plain JavaScript, no UI framework; the only runtime npm dependency is `node-pty`, and xterm.js is vendored in `ui/vendor`). The user is not a programmer by habit: they open a project, type a task, watch AI agents work by themselves, and review the result. It covers the everyday parts of an editor (see Workspace); debugging and language features stay in VS Code. See `research.md` for why.
+A Windows desktop app (Electron, plain JavaScript, no UI framework; the only runtime npm dependency is `node-pty`, and xterm.js is vendored in `ui/vendor`). The user is not a programmer by habit: they open a project, type a task, watch AI agents work by themselves, and review the result. It covers the everyday parts of an editor (see Workspace); debugging and language features stay in VS Code.
 
 ## Files and owners
 - Engine: `src/main.js`, `src/preload.js`, `src/engine/*.js`, `test/*.test.js`

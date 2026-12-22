@@ -77,7 +77,7 @@ test('bridge arity, validated defaults, shortcuts, startup and filtered JSON rou
     saveExport(text) { exported = JSON.parse(text); return true }, readImport: () => imported })
   await api.addProject()
   for (const [name, argc] of Object.entries({ accounts: 0, accountAction: 1, freeModels: 1, projectSettings: 1,
-    limitChoice: 1, worktree: 1, clearHistory: 0, searchJobs: 1, exportSettings: 1, importSettings: 0, versions: 0 })) {
+    limitChoice: 1, worktree: 1, clearHistory: 0, searchJobs: 1, exportSettings: 1, importSettings: 0, versions: 0, restartToUpdate: 0 })) {
     assert.equal(api[name].length, argc, name)
     if (argc) assert.equal((await api[name](null)).ok, false)
   }

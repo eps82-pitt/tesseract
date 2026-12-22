@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { checkVersions, compareVersions, parseVersion, parseWingetVersion, appUpdateNote } = require('../src/engine/versions')
+const { checkVersions, compareVersions, parseVersion, parseWingetVersion } = require('../src/engine/versions')
 
 test('version parsers and comparator handle CLI formats and prereleases', () => {
   assert.equal(parseVersion('2.1.4 (Claude Code)\n'), '2.1.4')
@@ -14,7 +14,6 @@ test('version parsers and comparator handle CLI formats and prereleases', () => 
   assert.equal(compareVersions('1.10.0', '1.2.9'), 1)
   assert.equal(compareVersions('1.2.3', '1.2.3-beta.1'), 1)
   assert.equal(compareVersions('1.2.3-beta.1', '1.2.3'), -1)
-  assert.equal(appUpdateNote, 'Updates are installed by hand for now')
 })
 
 test('checkVersions runs all checks in parallel with 15s limit and returns update commands', async () => {

@@ -3,13 +3,18 @@
   "productName": "Tesseract",
   "version": "0.1.0",
   "description": "Run and watch Claude, Codex, Copilot and Gemini across your projects",
-  "author": "Tesseract",
+  "author": "Ethan",
+  "homepage": "https://github.com/eps82-pitt/tesseract",
+  "repository": { "type": "git", "url": "git+https://github.com/eps82-pitt/tesseract.git" },
+  "license": "MIT",
+  "engines": { "node": ">=22" },
   "private": true,
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "dist": "electron-builder --win nsis"
+    "dist": "electron-builder --win nsis --publish never",
+    "release": "node release.js"
   },
   "build": {
     "appId": "local.tesseract.app",
@@ -25,6 +30,7 @@
       "icon": "build/icon.png"
     },
     "nsis": {
+      "artifactName": "Tesseract-Setup-${version}.${ext}",
       "oneClick": false,
       "perMachine": false,
       "createDesktopShortcut": true

@@ -19,6 +19,7 @@ const { createWatcher } = require('./watch')
 
 const { createNotifications } = require('./notifications')
 const { detect, createDesktop } = require('./desktop')
+const { createUpdater } = require('./update')
 const { createServices } = require('./services')
 const { createCopies } = require('./copies')
 const { continueAfterReset, isContinuationDue } = require('./rules')
@@ -66,7 +67,7 @@ function subagentPrompt(agent, exec, tool) {
 function createEngine({ data, home, spawn, execFile, env = process.env, windows = process.platform === 'win32',
   agents = discover(env, windows), update = () => {}, notify = () => {}, pickFolder, openFolder,
   windowOpen = () => true, pickFiles, closeNow, pty, safeStorage, fetch = globalThis.fetch, isLocalOnly,
-  openDashboard, appVersion = '', packaged = false, loginItem, saveExport, readImport, diagnostic = false,
+  openDashboard, appVersion = '', packaged = false, installed = false, restart, loginItem, saveExport, readImport, diagnostic = false,
   execPath = process.execPath, accountState: accountStateOverride }) {
   const privateEnv = /TOKEN|PASSWORD|SECRET|API_?KEY|^(?:CODEX_HOME|CLAUDE_CONFIG_DIR|COPILOT_HOME)$/i
   const gitOverrides = /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|CONFIG_COUNT|CONFIG_PARAMETERS)$/i
@@ -88,6 +89,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, switched: agent => limits.switched(agent),
     credits: id => limits.state(() => id).copilot.windows.length > 0 })
   const { profile, profileEnv, omni, askGemini } = services
+  // Only the installed app can replace itself.
+  const updater = installed ? createUpdater({ data, fetch, version: appVersion, changed: refresh }) : null
   const limits = createLimits({ data, home, env, execFile: services.run, windowOpen, askClaude, askGemini,
     profile, profileEnv, github: services.files.github, enabled,
     refresh() { notices.check(limits.state()); refresh() } })
@@ -866,6 +869,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       return {
         projects: config.list(), jobs: [...jobs.values()].sort((a, b) => b.lastActivity.localeCompare(a.lastActivity)).map(outline),
         settings: structuredClone(values), usage: { ...usage(jobs.values()), limits: limits.state() },
+        appUpdate: updater?.state() || { ready: false, text: 'Updates work in the installed app.' },
         shells: detected.shells.map(describe), editors: detected.editors.map(describe), packaged,
         agents: agents.map(({ id, name, available, note }) => ({
           id, name, ...(id === 'free' && available && !omni.hasKey()
@@ -944,6 +948,17 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       refresh()
       return { ok: true, path: project }
     },
+    // Checking tools and Tesseract itself is one button.
+    async versions() {
+      const [tools] = await Promise.all([services.api.versions(), updater?.check()])
+      return tools
+    },
+    restartToUpdate() {
+      if (active.size + desktop.working()) return fail('Tasks are still running. The update installs when you quit.')
+      if (!updater?.state().ready) return fail('There is no update to install.')
+      restart()
+      return { ok: true }
+    },
     removeProject(project) {
       if (!config.projects.delete(project)) return { ok: false }
       delete values.projects[project]
@@ -963,6 +978,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     async start() {
       attachments.clean()
       models.start()
+      updater?.start()
       const gemini = diagnostic ? null : models.loadGemini(services.files.gemini, services.run, env)
       notices.check(limits.state())
       await Promise.all([watcher.start(), limits.start(), gemini])
@@ -975,8 +991,10 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       for (const id of queued.keys()) if (!jobs.get(id).notBefore) endWaiting(id)
       return (await Promise.all([...active.keys()].map(stop))).every(r => r.ok)
     },
+    updateFile: () => updater?.installer(),
     close() {
       closed = true
+      updater?.close()
       clearTimeout(wake)
       for (const jobId of [...subagentTokens.keys()]) revokeSubagentToken(jobId)
       for (const waiter of [...waiters]) waiter.cancel()

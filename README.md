@@ -1,0 +1,91 @@
+# Tesseract
+
+A small Windows desktop app for running Claude, Codex, Gemini and Copilot on your projects and seeing what each one is doing.
+
+Open a folder, type a task, pick a model and press **Start**. The agent works by itself, and Tesseract tells you when it is done or needs an answer.
+
+![Tasks from several agents, with subagents branching out below the task that started them](docs/images/tasks.png)
+
+## What it does
+
+- **All your agents in one window.** Tesseract runs each company's own command-line tool, so it uses the plans you already have.
+- **Subagents you can see.** Let an agent hand parts of a task to other agents, and follow the branches below it.
+- **Usage at a glance.** See how much of your 5-hour and weekly limits is left.
+- **Review and commit.** Read the changes, choose files, commit and push.
+- **Editor basics.** File tree, search, quick edits and a terminal.
+- **Light on memory.** Around 160 MB when idle.
+- **Updates itself** when you quit.
+
+| Review changes | Check your limits |
+| --- | --- |
+| ![Changes view with file differences and a commit box](docs/images/changes.png) | ![Usage card in the light theme](docs/images/usage.png) |
+
+## Set it up
+
+You need Windows 10 or 11 (64-bit), [Git](https://git-scm.com/download/win), and at least one of the agents below.
+
+### 1. Install Tesseract
+
+Download `Tesseract-Setup-….exe` from the [latest release](https://github.com/eps82-pitt/tesseract/releases/latest) and run it.
+
+The installer is not signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+### 2. Install the agents you want
+
+Claude, Codex and Copilot need [Node.js](https://nodejs.org) 22 or newer. Run the lines you want in PowerShell:
+
+| Agent | Command | You need |
+| --- | --- | --- |
+| Claude | `npm install -g @anthropic-ai/claude-code` | A paid Claude plan or API account |
+| Codex | `npm install -g @openai/codex` | A ChatGPT account |
+| Gemini | `winget install --id Google.AntigravityCLI --exact` | A Google account |
+| Copilot | `npm install -g @github/copilot` | GitHub Copilot |
+
+Restart Tesseract afterwards so it finds them.
+
+### 3. Sign in
+
+Open **Settings > Accounts** and choose **Sign in** next to each agent. Tesseract opens that tool's own sign-in and never sees your password.
+
+For Copilot credits and GitHub account switching, also install the [GitHub CLI](https://cli.github.com).
+
+### 4. Start your first task
+
+Choose **Open folder**, type what you want done, choose a model and press **Start**.
+
+## Good to know
+
+- **Agents can change files and run commands** in the project you choose. Use Git, and review the changes before you commit. **Settings > Agents** sets what each one may do, including read-only.
+- **Branch per task** (Settings > Projects and Git) gives each task its own copy, so tasks running side by side cannot overwrite each other.
+- **Your data stays on your computer**, in `%APPDATA%\Tesseract`. Your prompts and code go only to the agents you use. Tesseract itself only looks for updates, on GitHub, npm and winget.
+- **Free models** are optional and use [OmniRoute](https://github.com/cheaper-inference/OmniRoute) with your own free NVIDIA key. Setup is under **Settings > Accounts**. They are off for every project until you allow them, because prompts and code go to outside companies that may keep them.
+
+## If something is wrong
+
+| Problem | Try |
+| --- | --- |
+| An agent says "Not installed" | Run its command in PowerShell (`claude`, `codex`, `agy` or `copilot`). If that works, restart Tesseract. |
+| An agent is signed out | **Settings > Accounts > Sign in** |
+| No usage is shown | It appears after the first task or within a few minutes. |
+| Tesseract does not update | **Settings > History and updates > Check for updates**, or install the latest release over the old one. |
+
+Still stuck? [Open an issue](https://github.com/eps82-pitt/tesseract/issues) with what you did and what you saw.
+
+## Build it yourself
+
+```powershell
+git clone https://github.com/eps82-pitt/tesseract.git
+cd tesseract
+npm install
+npm start          # run it
+npm test           # run the tests
+npm run dist       # build the installer into dist\
+```
+
+Plain JavaScript in Electron, with no interface framework. `src/engine` runs the agents, `ui` is the page. Opening `ui/index.html` in a browser shows the interface with made-up data. How it all works is in [docs/SPEC.md](docs/SPEC.md) and [docs/SETTINGS.md](docs/SETTINGS.md).
+
+## License
+
+[MIT](LICENSE). The bundled terminal, [xterm.js](ui/vendor/LICENSE), is also MIT.
+
+Tesseract is not made or endorsed by Anthropic, OpenAI, Google, GitHub or Microsoft. Their names and logos belong to them.

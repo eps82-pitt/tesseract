@@ -4,7 +4,7 @@ const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, shell, na
 const { spawn, execFile } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs/promises')
-const { mkdtempSync, rmSync } = require('node:fs')
+const { existsSync, mkdtempSync, rmSync } = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { setTimeout: wait } = require('node:timers/promises')
 const { setFlagsFromString } = require('node:v8')
@@ -16,7 +16,7 @@ const shot = process.env.MC_SHOT
 const mem = process.env.MC_MEM
 const diagnostic = shot || mem
 const icon = path.join(__dirname, 'icon.png')
-let win, tray, engine, exiting = false, asking = false, blocked = false, action = ''
+let win, tray, engine, relaunch = false, exiting = false, asking = false, blocked = false, action = ''
 
 // Memory: small V8 heaps, and plain drawing, which this quiet interface does not need the graphics card for.
 const heap = '--optimize-for-size --max-semi-space-size=1'
@@ -105,6 +105,7 @@ async function closed() {
       return show()
     }
   }
+  relaunch = choice === 'restart'
   exiting = true
   app.quit()
 }
@@ -182,6 +183,11 @@ async function start() {
   const data = app.getPath('userData')
   engine = createEngine({
     data, safeStorage, diagnostic, isLocalOnly, appVersion: app.getVersion?.(), packaged: !!app.isPackaged,
+    installed: !!app.isPackaged && existsSync(path.join(path.dirname(process.execPath), 'Uninstall Tesseract.exe')),
+    restart() {
+      action = 'restart'
+      win.close()
+    },
     loginItem: openAtLogin => app.setLoginItemSettings({ openAtLogin }),
     openDashboard: () => shell.openExternal('http://127.0.0.1:20128/'),
     async saveExport(text) {
@@ -231,7 +237,13 @@ async function start() {
       return method(...args)
     })
   }
-  app.on('will-quit', () => { engine.close(); tray?.destroy() })
+  app.on('will-quit', () => {
+    const update = engine.updateFile()
+    engine.close()
+    tray?.destroy()
+    // Windows does not send this event while shutting down, so an install is never cut off by that.
+    if (update) spawn(update, ['/S', '/currentuser', '--updated', ...(relaunch ? ['--force-run'] : [])], { detached: true, stdio: 'ignore' }).unref()
+  })
   await engine.start()
   if (!diagnostic) {
     if (nativeTheme) nativeTheme.themeSource = engine.settings.theme

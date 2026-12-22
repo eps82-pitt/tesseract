@@ -548,6 +548,7 @@ $('#subagents-toggle').onclick = () => {
   showPicks();
   attempt(() => bridge.saveSettings({subagentsByProject:{[path]:next}}));
 };
+$('#app-update').onclick = () => attempt(() => bridge.restartToUpdate());
 $('#run-command').onclick = () => terminalPanel.runCommand(filter || currentProject);
 projectSelect.onchange = async () => {
   const path = projectSelect.value;
@@ -1668,6 +1669,7 @@ function render() {
   document.documentElement.dataset.accent = data.settings.accent || 'blue';
   document.documentElement.dataset.density = data.settings.density || 'comfortable';
   document.documentElement.dataset.size = data.settings.textSize;
+  $('#app-update').hidden = !data.appUpdate?.ready;
   updateShortcutLabels();
   if (filter && !data.projects.some(p => p.path === filter)) filter = '';
   if (!jobs.has(selected)) closeTask(false);

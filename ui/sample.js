@@ -3,7 +3,7 @@
   if (window.mc && !variant.startsWith('#sample')) return;
 
   const empty = variant.startsWith('#sample-empty');
-  const paths = ['WellCast', 'in-this-town', 'Reservation-Bot'].map(name => 'C:\\Users\\Alex\\dev\\' + name);
+  const paths = ['Weather-App', 'Story-Maker', 'Booking-Bot'].map(name => 'C:\\Users\\Alex\\dev\\' + name);
   const [well, town, bot] = paths;
   const folder = path => ({ path, name: path.split('\\').pop(), isGit: true });
   const projects = empty ? [] : paths.map(folder);
@@ -151,10 +151,10 @@
       steps:[step(27,'read','Read src/api.js'),step(18,'edit','Updated cache helper'),step(9,'error','Usage limit reached','Resets in ~95 min')]
     }),
     job('wt-task',well,'claude','Add keyboard shortcuts to Explorer',95,62,'Added arrow navigation and Enter handling to the Explore search list.',{
-      folder:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\WellCast-wt-task1',
+      folder:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\Weather-App-wt-task1',
       worktree:{
-        path:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\WellCast-wt-task1',
-        folder:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\WellCast-wt-task1',
+        path:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\Weather-App-wt-task1',
+        folder:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\Weather-App-wt-task1',
         branch:'claude/add-keyboard-shortcuts',
         baseBranch:'saved-searches'
       },
@@ -274,8 +274,8 @@
       'tests/searches.test.js':"test('shows saved searches', async () => {\n  const saved = await loadSearches('alex');\n  expect(saved).toHaveLength(1);\n  expect(saved[0].title).toBe('Morning');\n});",
       'assets/forecast.svg':{kind:'image',url:'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="220" height="140"><circle cx="97" cy="67" r="52" fill="#f2c14e"/><rect x="72" y="72" width="133" height="46" rx="23" fill="#b2afaa"/></svg>')},
       'assets/archive.zip':{kind:'binary'}, 'assets/observations.csv':{kind:'large'},
-      'README.md':'# WellCast\n\nFind local forecasts and keep saved searches in sync across devices.\n',
-      'package.json':'{\n  "name": "wellcast",\n  "version": "1.0.0"\n}\n'
+      'README.md':'# Weather-App\n\nFind local forecasts and keep saved searches in sync across devices.\n',
+      'package.json':'{\n  "name": "weather-app",\n  "version": "1.0.0"\n}\n'
     } : project === town ? {'src/diner.lua':'local tables = 6\n','README.md':'# In this town\n'} :
       project === bot ? {'client.py':'SESSION_TTL = 3600\n','README.md':'# Reservation Bot\n'} : {};
     const name = project.split('\\').pop();
@@ -678,7 +678,7 @@
     },
     async versions() {
       return {
-        ok:true, appVersion:'0.1.0', note:'Updates are installed by hand for now',
+        ok:true, appVersion:'0.1.0',
         tools:[
           {id:'claude',name:'Claude',installed:'2.1.12',latest:'2.1.15',updateAvailable:true,updateCommand:'claude update'},
           {id:'codex',name:'Codex',installed:'0.42.0',latest:'0.42.0',updateAvailable:false,updateCommand:'npm install -g @openai/codex@latest'},

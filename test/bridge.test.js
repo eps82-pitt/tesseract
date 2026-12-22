@@ -11,7 +11,7 @@ const vm = require('node:vm')
 function load(file, modules, env) {
   const dir = path.resolve(__dirname, '../src')
   vm.runInNewContext(fs.readFileSync(path.join(dir, file), 'utf8'), {
-    __dirname: dir, process: { env }, URL, console,
+    __dirname: dir, process: { env, execPath: 'Tesseract.exe' }, URL, console,
     require(name) {
       if (Object.hasOwn(modules, name)) return modules[name]
       if (name === 'node:v8') return { setFlagsFromString() {} }
@@ -31,7 +31,7 @@ test('isolated preload forwards only bridge methods and unsubscribes its listene
     'removeProject', 'reply', 'saveSettings', 'start', 'state', 'stop', 'termOpen', 'termInput', 'termResize',
     'termClose', 'terminals', 'files', 'readFile', 'writeFile', 'search', 'attach', 'pickFiles', 'gitState',
     'commit', 'push', 'newBranch', 'closeNow', 'accounts', 'accountAction', 'freeModels', 'projectSettings',
-    'limitChoice', 'worktree', 'clearHistory', 'searchJobs', 'exportSettings', 'importSettings', 'versions'].sort())
+    'limitChoice', 'worktree', 'clearHistory', 'searchJobs', 'exportSettings', 'importSettings', 'versions', 'restartToUpdate'].sort())
   assert.deepEqual(mc.diff('project', 'file'), ['mc:diff', 'project', 'file'])
   assert.deepEqual(mc.job('one'), ['mc:job', 'one'])
   assert.deepEqual(mc.newProject('demo'), ['mc:newProject', 'demo'])
@@ -184,7 +184,7 @@ test('tray destroys and reopens one window with the same engine and fresh IPC se
       update = options.update
       notify = options.notify
       closeNow = options.closeNow
-      return { start: async () => { starts++ }, running: () => running, api: { state: () => 42 } }
+      return { start: async () => { starts++ }, updateFile() {}, running: () => running, api: { state: () => 42 } }
     } }
   }, {})
   await ready.promise
@@ -257,10 +257,10 @@ test('hidden startup, packaged login, native theme, quiet sound and both automat
         show() {}
       } },
     'node:child_process': {}, 'node:path': path, 'node:url': { pathToFileURL },
-    'node:fs': {}, 'node:fs/promises': {}, 'node:timers/promises': {},
+    'node:fs': { existsSync: () => false }, 'node:fs/promises': {}, 'node:timers/promises': {},
     './engine/jobs': { createEngine(value) {
       options = value
-      return { api: {}, settings, start: async () => {}, running: () => 1, stopAll: async () => { stops++; return true } }
+      return { api: {}, settings, start: async () => {}, updateFile() {}, running: () => 1, stopAll: async () => { stops++; return true } }
     } }
   }, {})
   const tick = () => new Promise(resolve => setImmediate(resolve))

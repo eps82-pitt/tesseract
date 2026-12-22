@@ -903,7 +903,7 @@ const settingsView = (() => {
     aboutGroup.append(aboutHead);
 
     const appVer = create('div', 'settings-row');
-    appVer.append(create('strong', '', 'Tesseract'), create('small', 'muted', 'Updates are installed by hand for now'));
+    appVer.append(create('strong', '', 'Tesseract'), create('small', 'muted', data.appUpdate?.text || ''));
     aboutGroup.append(appVer);
 
     const verList = create('div', 'version-list');
@@ -920,7 +920,7 @@ const settingsView = (() => {
     const onUpdated = () => loadVersions(list, appVer, errorBox, btn);
     appVer.replaceChildren(
       create('strong', '', 'Tesseract' + (info.appVersion ? ' ' + info.appVersion : '')),
-      create('small', 'muted', info.note || 'Updates are installed by hand for now')
+      create('small', 'muted', data.appUpdate?.text || '')
     );
     list.replaceChildren();
     const header = create('div', 'version-row header');
