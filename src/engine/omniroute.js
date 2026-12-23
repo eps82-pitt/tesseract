@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { cleanEnv, findCli, launch } = require('./agents')
-const { replaceFile } = require('./store')
+const { createKey, writeAtomic } = require('./keys')
 
 const defaultPort = 20128
 const defaultHost = '127.0.0.1'
@@ -14,7 +14,6 @@ const idleMs = 10 * 60 * 1000
 const freeModels = [
   { id: 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super' }
 ]
-const maxKeyLen = 512
 
 const validModelId = id =>
   typeof id === 'string' && !id.includes('..') && /^[a-zA-Z0-9][a-zA-Z0-9._/:+-]{0,127}$/.test(id)
@@ -74,13 +73,6 @@ function modelCatalog() {
   })) })
 }
 
-function writeAtomic(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = file + '.tmp'
-  fs.writeFileSync(tmp, data, { mode: 0o600 })
-  replaceFile(tmp, file)
-}
-
 function createOmniRoute({
   data,
   home,
@@ -112,7 +104,7 @@ function createOmniRoute({
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid OmniRoute port.')
   const baseUrl = `http://${defaultHost}:${port}/v1`
   const codexHome = path.join(data, 'omniroute-codex')
-  const keyFile = path.join(data, 'omniroute-key.bin')
+  const { hasKey, saveKey, removeKey, readKey } = createKey({ file: path.join(data, 'omniroute-key.bin'), name: 'OmniRoute', safeStorage })
 
   let owned = null
   let users = 0
@@ -140,52 +132,6 @@ function createOmniRoute({
 
   function findCommand() {
     return findCli('omniroute', env, windows) || null
-  }
-
-  function hasKey() {
-    const stat = fs.statSync(keyFile, { throwIfNoEntry: false })
-    return Boolean(stat?.isFile() && stat.size > 0)
-  }
-
-  function saveKey(key) {
-    if (typeof key !== 'string' || !key.trim() || key.length > maxKeyLen || /[\r\n\0]/.test(key)) {
-      return { ok: false, error: 'Enter a valid OmniRoute API key.' }
-    }
-    const trimmed = key.trim()
-    if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function'
-      || !safeStorage.isEncryptionAvailable()) {
-      return { ok: false, error: 'Encryption is not available on this computer, so the key was not saved.' }
-    }
-    try {
-      const encrypted = safeStorage.encryptString(trimmed)
-      if (!encrypted || !(encrypted instanceof Uint8Array || Buffer.isBuffer(encrypted))) {
-        return { ok: false, error: 'Could not encrypt the API key.' }
-      }
-      writeAtomic(keyFile, encrypted)
-      return { ok: true, saved: true }
-    } catch (err) {
-      return { ok: false, error: redact(err?.message || 'Could not save the API key.', trimmed) }
-    }
-  }
-
-  function removeKey() {
-    fs.rmSync(keyFile, { force: true })
-    return { ok: true, saved: false }
-  }
-
-  function readKey() {
-    if (!hasKey()) return null
-    if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function'
-      || !safeStorage.isEncryptionAvailable()) {
-      throw Error('Encryption is not available on this computer.')
-    }
-    try {
-      const decrypted = safeStorage.decryptString(fs.readFileSync(keyFile))
-      if (typeof decrypted !== 'string' || !decrypted) throw Error('empty')
-      return decrypted
-    } catch {
-      throw Error('Could not decrypt the saved OmniRoute key.')
-    }
   }
 
   function childEnv(baseEnv = env) {

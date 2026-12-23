@@ -366,7 +366,7 @@ function showApproval(j,need) {
   }));
 }
 function review(j, loading = false) {
-  write($('#by'),modelName(j));
+  write($('#by'),modelName(j) + (j.effort ? ' · ' + j.effort[0].toUpperCase() + j.effort.slice(1) : ''));
   write($('#where'),projectName(j.project));
   updateHeading(j,loading);
   stateLabel($('#status'),j);
@@ -520,6 +520,7 @@ function clearPanel() {
 function openTask(id) {
   const j = jobs.get(id);
   if (!j) return;
+  welcomeView.hide();
   if (selected !== id) {
     rows.get(selected)?.setAttribute('aria-pressed',false);
     clearPanel();
@@ -572,7 +573,7 @@ $('#retry').onclick = async () => {
   if (!await chooseProject(job.project,'tasks')) return;
   // The same agent tries again, not whichever was picked last.
   const agent = visibleAgents(job.project).find(a => a.id === job.agent && a.available);
-  if (agent?.models.some(m => m.id === job.model)) remember(job.agent,job.model,job.effort || '');
+  if (agent?.models.some(m => m.id === job.model)) remember(job.agent,job.model,job.autoEffort ? '' : job.effort || '');
   attachments.composer.sent(attachments.composer.ids());
   promptBox.value = job.prompt;
   promptBox.focus();

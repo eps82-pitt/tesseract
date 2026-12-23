@@ -1,6 +1,6 @@
 # Tesseract
 
-A small Windows desktop app for running Claude, Codex, Gemini and Copilot on your projects and seeing what each one is doing.
+A small Windows desktop app for running Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi and OpenCode on your projects and seeing what each one is doing.
 
 Open a folder, type a task, pick a model and press **Start**. The agent works by itself, and Tesseract tells you when it is done or needs an answer.
 
@@ -35,7 +35,7 @@ The installer is not signed, so Windows may say "Windows protected your PC". Cho
 
 ### 2. Install the agents you want
 
-Choose **Install** next to an agent on the start page, or in **Settings > Accounts**.
+The setup guide opens the first time you start Tesseract. Choose **Install**, then **Sign in**, next to each agent you use. You can open the guide again, or add agents later, in **Settings > Accounts**.
 
 To do it yourself instead, run the lines you want in PowerShell. These commands for Claude, Codex and Copilot need [Node.js](https://nodejs.org) 22 or newer:
 
@@ -45,12 +45,16 @@ To do it yourself instead, run the lines you want in PowerShell. These commands 
 | Codex | `npm install -g @openai/codex` | A ChatGPT account |
 | Gemini | `winget install --id Google.AntigravityCLI --exact` | A Google account |
 | Copilot | `npm install -g @github/copilot` | GitHub Copilot |
+| Grok | `winget install --id xAI.GrokBuild --exact` | A Grok account |
+| Perplexity | `winget install --id Anomaly.OpenCode --exact` | A Perplexity API key, paid per use |
+| Kimi | `winget install --id MoonshotAI.KimiCodeCLI --exact` | A Kimi account |
+| OpenCode | `winget install --id Anomaly.OpenCode --exact` | An account or key for DeepSeek, Qwen, Mistral or another provider |
 
 If you installed one yourself, restart Tesseract so it finds it.
 
 ### 3. Sign in
 
-Open **Settings > Accounts** and choose **Sign in** next to each agent. Tesseract opens that tool's own sign-in and never sees your password.
+If you skipped the guide, open **Settings > Accounts** and choose **Sign in** next to each agent. For Perplexity, paste your API key there. Tesseract opens that tool's own sign-in and never sees your password.
 
 For Copilot credits and GitHub account switching, also install the [GitHub CLI](https://cli.github.com).
 
@@ -69,7 +73,7 @@ Choose **Open folder**, type what you want done, choose a model and press **Star
 
 | Problem | Try |
 | --- | --- |
-| An agent says "Not installed" | Run its command in PowerShell (`claude`, `codex`, `agy` or `copilot`). If that works, restart Tesseract. |
+| An agent says "Not installed" | Run its command in PowerShell (`claude`, `codex`, `agy`, `copilot`, `grok`, `kimi` or `opencode`). If that works, restart Tesseract. |
 | An agent is signed out | **Settings > Accounts > Sign in** |
 | No usage is shown | It appears after the first task or within a few minutes. |
 | Tesseract does not update | **Settings > History and updates > Check for updates**, or install the latest release over the old one. |

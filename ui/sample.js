@@ -22,6 +22,10 @@
       {id:'gemini-4-hydrogen',name:'Gemini Hydrogen',note:'',efforts:['low','medium','high']}
     ],
     Copilot: [{id:'auto',name:'Auto',note:'',efforts:[]}],
+    Grok: [{id:'grok-4.6',name:'Grok 4.6',note:'',efforts:levels}],
+    Perplexity: [{id:'perplexity-agent/perplexity/sonar',name:'Sonar',note:'',efforts:[]}],
+    Kimi: [{id:'kimi-k3',name:'Kimi K3',note:'',efforts:[]}],
+    OpenCode: [{id:'deepseek/deepseek-v4',name:'DeepSeek V4',note:'',efforts:[]}],
     'Free models': [{id:'nvidia/nemotron-3.5-super',name:'nvidia/nemotron-3.5-super',note:'',efforts:[]}]
   };
   const agentIds = {'Free models':'free'};
@@ -32,6 +36,11 @@
       note: id === 'free' ? 'Free limits vary by service' : ''
     };
   });
+  // A new computer has Claude at most. The demo has the four agents most people know.
+  const fresh = variant.startsWith('#sample-empty-welcome');
+  for (const a of agents) if (a.id !== 'free' && !(fresh ? ['claude'] : ['claude','codex','gemini','copilot']).includes(a.id)) {
+    Object.assign(a,{available:false,connected:false,note:'Not installed'});
+  }
   const defaultShortcuts = {
     newTask:'Ctrl+N', settings:'Ctrl+,', terminal:'Ctrl+`', file:'Ctrl+P', search:'Ctrl+Shift+F', save:'Ctrl+S'
   };
@@ -48,9 +57,10 @@
   ];
   const settings = {
     projectsFolder:'C:\\Users\\Alex\\dev', projects:{}, modelByProject:{}, subagentsByProject:{}, defaultChoice:null, models:{},
-    enabledAgents:['claude','codex','gemini','copilot'], instructions:'',
+    enabledAgents:agents.map(a => a.id).filter(id => id !== 'free'), welcomed:!fresh, instructions:'',
     handoffs:{enabled:true, first:'codex'},
     claudeMode:'auto', codexMode:'workspace-write', copilotEdits:true, geminiMode:'auto',
+    grokMode:'edits', perplexityMode:'edits', kimiMode:'edits', opencodeMode:'edits',
     warnAt:80, onLimit:'ask',
     branchPerTask:false, branchName:'{agent}/{title}',
     notifications:{finished:true, failed:true, needsYou:true, limitWarning:true, sound:true},
@@ -65,7 +75,8 @@
     settings.projects[well] = { runCommand:'npm test' };
   }
   const today = { claude: { tokens: 128420, jobs: 4 }, codex: { tokens: 42810, jobs: 3 },
-    gemini: { tokens: 31560, jobs: 2 }, copilot: { jobs: 2 }, free: { tokens: 126992, jobs: 1, week: { tokens: 251384, jobs: 2 } } };
+    gemini: { tokens: 31560, jobs: 2 }, copilot: { jobs: 2 },
+    grok: { tokens: 0, jobs: 0 }, perplexity: { tokens: 0, jobs: 0 }, kimi: { tokens: 0, jobs: 0 }, opencode: { tokens: 0, jobs: 0 }, free: { tokens: 126992, jobs: 1, week: { tokens: 251384, jobs: 2 } } };
   if (empty) for (const count of [...Object.values(today), today.free.week]) count.jobs = count.tokens = 0;
 
   const listeners = new Set();
@@ -560,6 +571,11 @@
     async accounts() {
       const order = ['claude','codex','gemini','copilot'];
       const rows = order.map(id => ({agent:id, ...structuredClone(accountState[id])}));
+      for (const id of ['grok','perplexity','kimi','opencode']) {
+        const a = agents.find(a => a.id === id);
+        rows.push({agent:id,name:a.name,installed:a.available,state:a.connected ? 'connected' : 'signed-out',account:'',plan:'',active:'default',profiles:[{id:'default',name:'Default'}]});
+      }
+      for (const row of rows) row.installed = agents.find(a => a.id === row.agent).available;
       rows.push({agent:'free', name:'Free models', ...structuredClone(freeState)});
       rows.push({agent:'github', ...structuredClone(accountState.github)});
       return rows;
@@ -572,6 +588,17 @@
         echo(entry,title + '\r\n' + message + '\r\n(Type "exit" to finish)\r\n');
         return {ok:true,id,title};
       };
+      const found = agents.find(a => a.id === agent);
+      if (action === 'install' && found) {
+        Object.assign(found,{available:true,signedOut:true,note:''});
+        setTimeout(emit);
+      }
+      if (found && ['signin','saveKey','removeKey'].includes(action)) {
+        Object.assign(found,{signedOut:action === 'removeKey',connected:action !== 'removeKey'});
+        setTimeout(emit);
+        if (action !== 'signin') return {ok:true};
+        if (!accountState[agent]) return openSampleTerm(found.name + ' account','Sample signin session.');
+      }
       if (action === 'install') return openSampleTerm('Install ' + agent, 'Sample install command started for ' + agent + '.');
       if (action === 'update') return openSampleTerm('Update ' + agent, 'Sample update command started for ' + agent + '.');
       const row = accountState[agent];

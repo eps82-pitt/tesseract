@@ -11,12 +11,13 @@ A Windows desktop app (Electron, plain JavaScript, no UI framework; the only run
 - Interface: `ui/index.html`, `ui/style.css`, `ui/app.js`, `ui/composer.js`, `ui/job.js`, `ui/controls.js`, `ui/sample.js`
 
 ## Agents
-Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot. It comes from `names` in `agents.js`; the interface keeps the order it receives.
+Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi, OpenCode, then Free models. It comes from `names` in `agents.js`; the interface keeps the order it receives.
 Each runs through its own official CLI, signed in by the user. Never read, copy or forward login tokens. Prompts always go through stdin, never the command line. Strip env vars starting with `CLAUDECODE` or `CLAUDE_CODE_` from children.
 - claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Only "Allow everything" skips the permission checks, see Project access (asked for by the user on 2026-12-21). Except in `plan`, common test commands (`claudeTestTools` in `agents.js`) are allowed in advance with `--allowedTools`. Other permission requests go to the user, see Permission requests.
 - codex and Free models: `codex app-server`, JSON lines over stdin (`thread/start` or `thread/resume`, then `turn/start`).
 - copilot: `copilot --acp --stdio --no-ask-user --no-auto-update --disable-builtin-mcps --allow-tool=write`, the Agent Client Protocol.
 - gemini: Antigravity CLI `agy acp`, the same protocol. If it is not found, `available:false` with `note:"Not set up yet"`.
+- grok, kimi, opencode and perplexity (`extra.js`): the same protocol, through `grok agent stdio`, `kimi acp` and `opencode acp`. Perplexity has no agent for Windows, so its models run in OpenCode with the user's API key, passed as `PERPLEXITY_API_KEY`. One setting each, `grokMode`, `perplexityMode`, `kimiMode`, `opencodeMode`: `edits` (default), `read-only` or `everything`. OpenCode allows everything by itself, so its rules are always passed in `OPENCODE_CONFIG_CONTENT`. OpenCode's free models start off, because they may keep what they are sent.
 - `talk.js` holds both conversations and gives `parse.js` the same rows for each. The task has finished only when the agent says so; quitting before that is a failure, whatever the exit code.
 - **Messages while it works**: `reply` on a running task sends the message into the current run (Claude: another user message, Codex: `turn/steer`, Copilot: `_session/steering`, Gemini: a second prompt). Not while a permission request is open.
 - Every agent can be replied to afterwards.
@@ -29,7 +30,7 @@ Claude hands work to helpers through a script that writes `~/.claude/mission-con
 ## Data
 Job:
 ```
-{ id, parentId|null, source:'app'|'handoff'|'terminal', agent:'claude'|'codex'|'copilot'|'gemini',
+{ id, parentId|null, source:'app'|'handoff'|'terminal', agent:'claude'|'codex'|'copilot'|'gemini'|'grok'|'perplexity'|'kimi'|'opencode'|'free',
   project (folder path), title (up to 80 characters), prompt,
   status:'running'|'needs-you'|'done'|'failed'|'stopped',
   need:null|{kind:'question'|'limit'|'approval', text},
@@ -68,7 +69,7 @@ For the others, `talk.js`, with the same card and choices:
 ## Project access
 Two settings per project, both off at first and never taken from an imported file. They apply to every agent and to subagents; read-only tasks and subagents stay read-only.
 - **Allow everything** (asks first, and the composer shows it): Claude `--permission-mode bypassPermissions` (its deny rules still apply), Codex and Free models `danger-full-access`, Gemini `--dangerously-skip-permissions`, Copilot `--allow-all`.
-- The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode` or `copilotEdits`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.js` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
+- The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode`, `copilotEdits` or the four in `extra.js`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.js` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
 - **Other folders**: `--add-dir` for Claude, Gemini and Copilot, `sandbox_workspace_write.writable_roots` for Codex and Free models. Folders that no longer exist are skipped.
 
 ## Reported problems
@@ -113,7 +114,7 @@ The app itself (all Electron processes, not the agents) stays under 250 MB priva
 Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it.
 
 ## Choosing a model
-The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto" with the effort used while `saveUsage` is on, otherwise "Default" (flag omitted).
+The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto": `autoEffort` in `savings.js` picks Low, Medium or High from the text of the task, without asking a model. A harder reply can raise it, never lower it. The job keeps the level as `effort` and `autoEffort: true`, and the task shows it.
 - `state().agents[].models: [{id, name, note, efforts:[string]}]`; `start({project, agent, model, effort, prompt})`. Validate model and effort against the list. Replies keep the job's model and effort. Job gains `model`, `effort`, and rows and the panel show the model name.
 - Lists come from each signed-in account, never from a fixed plan table, and the last answer is kept in `models.json` (`askmodels.js`, no model runs). They are asked again at startup (Copilot only once), after an account change and with "Check again" in Settings > Agents > Models.
 - Order in Settings, the menu and the subagent list: strongest first, as on the maker's own model page (`strongestFirst` in `models.js`). A subagent without a chosen model gets the first one that cannot charge extra.

@@ -3,6 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { cleanEnv, names } = require('./agents')
+const { isExtra } = require('./extra')
 const { lines } = require('./parse')
 const { readJson, writeJson } = require('./store')
 
@@ -219,7 +220,7 @@ function createLimits({ data, home, env, execFile, refresh, windowOpen, askClaud
     const limits = {}
     for (const agent of Object.keys(names)) {
       const account = select(agent)
-      const note = agent === 'copilot' ? notes.get(account) || '' : agent === 'free' ? 'Free limits vary by service' : ''
+      const note = agent === 'copilot' ? notes.get(account) || '' : agent === 'free' ? 'Free limits vary by service' : isExtra(agent) ? names[agent] + ' does not share its limits with Tesseract' : ''
       const result = limits[agent] = { windows: [], readAt: null, note, profile: account }
       if (note) continue
       for (const id of windows[agent] || []) {

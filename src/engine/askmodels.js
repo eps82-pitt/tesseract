@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { launch, killTree, validId } = require('./agents')
+const { args: extraArgs } = require('./extra')
 
 // Starts a tool, talks to it over JSON lines and ends it. No model runs and nothing is charged.
 function ask({ spawn, file, data, env, windows }, args, first, next, closed = () => {}) {
@@ -100,4 +101,38 @@ async function askCopilot(options) {
   return { models: [{ id: 'auto', name: 'Auto' }, ...listed.filter((m, i) => m.id !== 'auto' && listed.findIndex(o => o.id === m.id) === i)] }
 }
 
-module.exports = { askClaude, askCopilot }
+const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+// The other agents list their models once a session starts, which also shows whether they are signed in.
+async function askExtra(options) {
+  const { agent } = options
+  let first
+  const open = send => send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: options.data, mcpServers: [] } })
+  const result = await ask(options, extraArgs(agent, { mode: 'read-only' }),
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } },
+    (row, send) => {
+      if (row.id === 1) {
+        if (row.error) return row
+        first = row.result
+        if (agent !== 'grok') open(send)
+        else if (!rows(first?.authMethods).some(m => m.id === 'cached_token')) return { error: { code: -32000 } }
+        else send({ jsonrpc: '2.0', id: 3, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } })
+      }
+      if (row.id === 3) {
+        if (row.error) return { error: { code: -32000 } }
+        open(send)
+      }
+      return row.id === 2 && row
+    })
+  if (result?.error?.code === -32000) return { models: [], signedOut: true }
+  if (!result?.result) return { models: [] }
+  const option = rows(result.result.configOptions).find(o => o.category === 'model')
+  const listed = rows(option?.options).flatMap(o => o.options ? rows(o.options) : [o]).map(o => ({ id: o.value, name: o.name }))
+  const native = [result.result.models, first?._meta?.modelState].map(m => rows(m?.availableModels)).find(m => m.length) || []
+  const efforts = id => rows(native.find(m => m.modelId === id)?._meta?.reasoningEfforts).map(e => e.id)
+    .filter(e => levels.includes(e)).sort((a, b) => levels.indexOf(a) - levels.indexOf(b))
+  return { models: (listed.length ? listed : native.map(m => ({ id: m.modelId, name: m.name })))
+    // "Perplexity Agent / Sonar" is under the Perplexity heading already.
+    .map(m => ({ id: m.id, name: agent === 'perplexity' ? String(m.name).split(/\s*\/\s*/).pop() : m.name, efforts: efforts(m.id) })) }
+}
+
+module.exports = { askClaude, askCopilot, askExtra }

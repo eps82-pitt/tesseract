@@ -3,6 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { validId, names } = require('./agents')
+const { extra } = require('./extra')
 const { finish, now, capSteps, short } = require('./parse')
 const { previousTitle, setTitle } = require('./titles')
 const { messagesOf, keepAnswer } = require('./conversation')
@@ -148,7 +149,8 @@ function createStore(data) {
 
 function usage(jobs) {
   const today = { claude: { tokens: 0, jobs: 0 }, codex: { tokens: 0, jobs: 0 },
-    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 0 }, free: { tokens: 0, jobs: 0, week: { tokens: 0, jobs: 0 } } }
+    gemini: { tokens: 0, jobs: 0 }, copilot: { jobs: 0 },
+    ...Object.fromEntries(Object.keys(extra).map(id => [id, { tokens: 0, jobs: 0 }])), free: { tokens: 0, jobs: 0, week: { tokens: 0, jobs: 0 } } }
   const date = new Date().toDateString(), weekAgo = Date.now() - 7 * 24 * 3600000
   for (const job of jobs) {
     if (job.agent === 'free' && Date.parse(job.started) >= weekAgo) {

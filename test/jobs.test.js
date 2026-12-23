@@ -71,7 +71,7 @@ test('saving usage respects explicit effort, opt-out and saved automatic selecti
   assert.ok(JSON.parse(children[0].stdin.read()).message.content.includes(saveContext))
   assert.equal(api.job(start('xhigh').id).effort, 'xhigh')
   api.saveSettings({ saveUsage: false })
-  assert.equal(api.job(start('').id).effort, '')
+  assert.equal(api.job(start('').id).effort, 'medium')
   assert.ok(!JSON.parse(children[2].stdin.read()).message.content.includes(saveContext))
   assert.equal(open().api.state().settings.saveUsage, false)
 })

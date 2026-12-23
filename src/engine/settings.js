@@ -3,6 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { modes, names } = require('./agents')
+const { extra, isExtra, modeKey } = require('./extra')
 const { readJson, writeJson } = require('./store')
 
 const { parseClock } = require('./rules')
@@ -15,12 +16,13 @@ const shortcuts = {
 // 'everything' is not a mode of any tool: effectiveOptions in jobs.js turns it into the launch option.
 const choices = {
   claudeMode: [...modes, 'everything'], codexMode: ['workspace-write', 'read-only', 'everything'],
-  copilotEdits: [true, false, 'everything'], geminiMode: ['auto', 'accept-edits', 'plan', 'everything'], theme: ['dark', 'light', 'system'],
+  copilotEdits: [true, false, 'everything'], geminiMode: ['auto', 'accept-edits', 'plan', 'everything'],
+  ...Object.fromEntries(Object.keys(extra).map(id => [modeKey(id), ['edits', 'read-only', 'everything']])), theme: ['dark', 'light', 'system'],
   accent: ['blue', 'purple', 'green', 'orange', 'pink', 'teal'], density: ['comfortable', 'compact'],
   textSize: ['normal', 'small', 'large'], notify: [true, false], defaultAgent: Object.keys(names),
   maxRunning: [3, 1, 2, 4, 5, 6, 7, 8], onLimit: ['ask', 'wait', 'stop'], branchPerTask: [false, true],
   openAtLogin: [false, true], startHidden: [false, true], closeAction: ['ask', 'tray', 'quit'],
-  historySize: [300, 100, 1000], saveUsage: [true, false]
+  historySize: [300, 100, 1000], saveUsage: [true, false], welcomed: [false, true]
 }
 
 const object = item => item && typeof item === 'object' && !Array.isArray(item)
@@ -85,9 +87,9 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
   function choice(item, loading) {
     if (!object(item)) return
     // The live catalogs are populated after settings load. Launch always checks the live list.
-    const deferred = loading && (item.agent === 'gemini' || item.agent === 'free')
+    const deferred = loading && (item.agent === 'gemini' || item.agent === 'free' || isExtra(item.agent))
       && validModelId(item.model) && (item.effort == null || text(item.effort, 12) && /^[a-z]*$/.test(item.effort))
-      && (!item.effort || item.agent === 'gemini')
+      && (!item.effort || ['gemini', 'grok'].includes(item.agent))
     if (!models.valid(item) && !deferred) return
     return { agent: item.agent, model: item.model, effort: item.effort || '' }
   }
@@ -131,7 +133,7 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
     }
     if (object(input.models)) {
       const picks = Object.entries(input.models).filter(([key, on]) => typeof on === 'boolean'
-        && /^(claude|codex|gemini|copilot|free)\/[a-zA-Z0-9][\w./-]{0,127}$/.test(key))
+        && Object.hasOwn(names, key.split('/')[0]) && validModelId(key.slice(key.indexOf('/') + 1)))
       values.models = Object.fromEntries([...Object.entries(values.models), ...picks].slice(-500))
     }
     if (text(input.instructions, 4000)) values.instructions = input.instructions
@@ -186,6 +188,8 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
     }
   }
   merge(saved?.settings, true)
+  // The tour is for new users, not for everyone who updates.
+  if (saved && !Object.hasOwn(saved.settings || {}, 'welcomed')) values.welcomed = true
   if (!saved && fs.existsSync(file)) {
     // Damaged, for example by a power cut. Keep it, and all finished tasks, before starting over.
     fs.copyFileSync(file, file + '.damaged')

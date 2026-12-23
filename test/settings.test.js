@@ -159,7 +159,8 @@ test('profiles stay with replies, account removal waits for logout, commands use
   assert.equal(work(1).options.env.CLAUDE_CONFIG_DIR, folder)
   work(1).end()
   const rows = await api.accounts()
-  assert.deepEqual(rows.map(row => row.agent), ['claude', 'codex', 'gemini', 'copilot', 'free', 'github'])
+  assert.deepEqual(rows.map(row => row.agent), ['claude', 'codex', 'gemini', 'copilot',
+    'grok', 'perplexity', 'kimi', 'opencode', 'free', 'github'])
   assert.equal(rows[0].account, 'a@example.org')
   assert.doesNotMatch(JSON.stringify(rows), /fake-private/)
   assert.doesNotMatch(JSON.stringify(api.state()), /example\.org/)

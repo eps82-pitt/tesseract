@@ -6,10 +6,12 @@ const { createRequests, denials, tooLate } = require('./approvals')
 const { describe } = require('./parse')
 const { imageType } = require('./files')
 const { modelId, describeTool, onlyLooks } = require('./gemini')
+const { isExtra } = require('./extra')
 
 const fail = error => ({ ok: false, error })
 const string = value => typeof value === 'string' ? value : ''
 const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
+const ownPrefix = /^(?:mcp__)?tesseract[-_.:]+/
 const ownTools = ['list_subagents', 'start_subagent', 'wait_for_subagents']
 const unreadable = 'Could not read an attached image. Attach it again.'
 const notReady = 'The agent is still starting. Send this again in a moment.'
@@ -115,9 +117,10 @@ function codex({ settings, call, send, emit, finish, request, thread: resume, cw
   }
 }
 
-// Agent Client Protocol, spoken by Gemini and Copilot.
+// Agent Client Protocol, spoken by every agent except Claude and Codex.
 function acp({ agent, name, settings, call, send, emit, finish, request, thread: resume, cwd, server, readOnly, canReadInstruction }) {
   const tools = new Map(), refused = new Set()
+  const badKey = 'Perplexity did not accept the API key. Check it under Settings > Accounts.'
   let session = '', live = false, prompts = 0, message = '', text = '', part = 0, unanswered = '', result = '', failed = ''
 
   const kinds = { read: 'read', edit: 'edit', delete: 'edit', move: 'edit', search: 'search', fetch: 'read' }
@@ -128,7 +131,7 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
 
   function describeCall(tool) {
     const input = tool.rawInput || {}
-    const own = input.ServerName === 'tesseract' ? input.ToolName : string(tool.title).replace(/^tesseract-/, '')
+    const own = input.ServerName === 'tesseract' ? input.ToolName : string(tool.title).replace(ownPrefix, '')
     if (ownTools.includes(own)) {
       const [kind, text, detail] = describe(own, input.Arguments || input)
       return { kind, text, detail }
@@ -189,7 +192,7 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
     prompts++
     call('session/prompt', { sessionId: session, prompt: body }, (error, answer) => {
       prompts--
-      if (error) failed = error.message || 'The agent reported an error'
+      if (error) failed = agent === 'perplexity' && error.code === -32000 ? badKey : error.message || 'The agent reported an error'
       const u = answer?.usage
       // Copilot counts cached input as input, Gemini does not.
       if (u) emit({ type: 'usage', usage: { input: Math.max(0, (u.inputTokens || 0) - (agent === 'copilot' ? u.cachedReadTokens || 0 : 0)),
@@ -216,12 +219,13 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
       const stop = error => {
         // -32000 means "sign in first" in this protocol.
         emit({ type: 'result', ok: false, error: error.code === -32000
-          ? name + ' is signed out. Sign in under Settings > Accounts.' : error.message })
+          ? agent === 'perplexity' ? badKey : name + ' is signed out. Sign in under Settings > Accounts.' : error.message })
         finish()
       }
       const setup = [
         settings.mode && ['session/set_mode', { modeId: settings.mode }],
-        settings.model && agent === 'gemini' && ['session/set_model', { modelId: modelId(settings.model, settings.effort) }]
+        settings.model && agent === 'gemini' && ['session/set_model', { modelId: modelId(settings.model, settings.effort) }],
+        ...(settings.config || []).map(([configId, value]) => ['session/set_config_option', { configId, value }])
       ].filter(Boolean)
       const next = () => {
         const step = setup.shift()
@@ -236,12 +240,15 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
         if (error) return stop(error)
         const place = { cwd, mcpServers: server ? [server] : [] }
         const resuming = info.agentCapabilities?.sessionCapabilities?.resume ? 'session/resume' : 'session/load'
-        call(resume ? resuming : 'session/new', resume ? { sessionId: resume, ...place } : place, (error, result) => {
+        const open = () => call(resume ? resuming : 'session/new', resume ? { sessionId: resume, ...place } : place, (error, result) => {
           if (error) return stop(error)
           session = resume || result.sessionId
           emit({ type: 'session', id: session })
           next()
         })
+        if (!settings.signIn) return open()
+        if (!list(info.authMethods).some(method => method.id === 'cached_token')) return stop({ code: -32000 })
+        call('authenticate', { methodId: 'cached_token', _meta: { headless: true } }, error => error ? stop({ code: -32000 }) : open())
       })
     },
     // Loading a session repeats its old messages first.
@@ -261,6 +268,11 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
       }
       if (server && tool.name === 'call_mcp_tool' && input.ServerName === server.name && ownTools.includes(input.ToolName)) return answer(true)
       const command = commandOf(input)
+      if (server && isExtra(agent) && !command && tool.kind !== 'execute' && ownPrefix.test(tool.title)
+        && ownTools.includes(tool.title.replace(ownPrefix, ''))) return answer(true)
+      const places = list(tool.locations).map(place => path.relative(cwd, path.resolve(cwd, clean(place.path))))
+      if (settings.autoEdits && !readOnly && !command && tool.kind === 'edit' && places.length
+        && places.every(place => place && !path.isAbsolute(place) && place.split(path.sep)[0] !== '..')) return answer(true)
       if (agent === 'gemini' && tool.name === 'read_file' && tool.kind === 'read' && !command
         && Object.keys(input).every(key => ['Path', 'StartLine', 'EndLine'].includes(key))
         && canReadInstruction?.(clean(input.Path))) return answer(true)
@@ -275,6 +287,7 @@ function acp({ agent, name, settings, call, send, emit, finish, request, thread:
     },
     say(text, files, done) {
       if (!live) return done(fail(notReady))
+      if (isExtra(agent)) return done(fail(name + ' cannot read messages while it works. Send this when it has finished.'))
       let body
       try { body = content(text, files) } catch { return done(fail(unreadable)) }
       if (agent === 'gemini') {

@@ -28,7 +28,8 @@ const { askForReports, createReports } = require('./reports')
 const { askForTitle } = require('./titles')
 const { appendMessage } = require('./conversation')
 const { detectStall } = require('./stuck')
-const { savedEffort, saveContext, helperContext } = require('./savings')
+const { extra, isExtra, modeKey, environment: extraEnvironment } = require('./extra')
+const { autoEffort, saveContext, helperContext } = require('./savings')
 const { continueAfterReset, isContinuationDue } = require('./rules')
 
 const fail = error => ({ ok: false, error })
@@ -57,6 +58,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   const enabled = id => values.enabledAgents.includes(id)
   const services = createServices({ data, home, agents, env, windows, spawn, execFile, desktop, safeStorage,
     fetch, isLocalOnly, openDashboard, appVersion, jobs, models, refresh, loadModels, switched, recheck: () => recheck(true),
+    // Whoever installs or signs in to an agent wants to use it.
+    enable: id => { if (Object.hasOwn(names, id) && !enabled(id)) config.save({ enabledAgents: [...values.enabledAgents, id] }) },
     credits: id => limits.state(() => id).copilot.windows.length > 0 })
   const { profile, profileEnv, omni, askGemini } = services
   models.connect({ chosen: () => values.models, profile, codexHome: () => profileEnv('codex').CODEX_HOME })
@@ -74,7 +77,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     await Promise.all(agents.filter(a => a.file && a.id !== 'free').map(async ({ id }) => {
       const before = accountState(id)
       if (before === 'connected') return
-      if (id === 'copilot') return before === 'signed-out' || found.includes(id) ? loadModels(id, true) : undefined
+      if (id === 'copilot' || isExtra(id)) return before === 'signed-out' || found.includes(id) ? loadModels(id, true) : isExtra(id) ? loadModels(id) : undefined
       const row = await services.checkAccount(id)
       services.rememberState(row)
       if (closed || row.state !== 'connected' && !found.includes(id)) return
@@ -82,13 +85,14 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       refresh()
     }))
   }
+  const extraEnv = (agent, mode) => extraEnvironment(agent, mode, agent === 'perplexity' && services.perplexityKey())
   async function loadModels(agent, force) {
-    if (diagnostic) return
+    if (diagnostic || agent === 'perplexity' && services.accountState(agent) !== 'connected') return
     try {
       const id = profile(agent)
       const result = await models.load(agent, { file: services.files[agent], run: services.run, spawn, windows,
-        env: { ...env, ...profileEnv(agent), MISSION_CONTROL_JOB: 'usage', MISSION_CONTROL_HANDOFF: 'off' } }, force)
-      if (agent !== 'copilot' || !result) return
+        env: { ...env, ...profileEnv(agent), ...extraEnv(agent, 'read-only'), MISSION_CONTROL_JOB: 'usage', MISSION_CONTROL_HANDOFF: 'off' } }, force)
+      if (agent !== 'copilot' && !isExtra(agent) || !result) return
       // Copilot has no command that says whether it is signed in.
       if (result.signedOut) services.rememberState({ agent, active: id, state: 'signed-out' })
       else if (result.models.length) services.rememberState({ agent, active: id, state: 'connected' })
@@ -111,7 +115,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     return count
   }
   const accountState = id => (accountStateOverride ? accountStateOverride(id) : services.accountState(id))
-  const modeKeys = { claude: 'claudeMode', codex: 'codexMode', gemini: 'geminiMode', copilot: 'copilotEdits' }
+  const modeKeys = { claude: 'claudeMode', codex: 'codexMode', gemini: 'geminiMode', copilot: 'copilotEdits',
+    ...Object.fromEntries(Object.keys(extra).map(id => [id, modeKey(id)])) }
   const allowsEverything = job => !job.readOnly
     && (values.projects[job.project]?.allowEverything === true || values[modeKeys[job.agent]] === 'everything')
   const isReadOnlyJob = job => {
@@ -124,14 +129,16 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     if (job.agent === 'codex') return values.codexMode === 'read-only'
     if (job.agent === 'gemini') return values.geminiMode === 'plan'
     if (job.agent === 'copilot') return values.copilotEdits === false
+    if (isExtra(job.agent)) return values[modeKey(job.agent)] === 'read-only'
     return false
   }
+  const extraModes = mode => Object.fromEntries(Object.keys(extra).map(id => [modeKey(id), mode]))
   const effectiveOptions = job => {
     const { folders = [] } = values.projects[job.project] || {}
     const shared = { ...values, folders: folders.filter(folder => fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) }
-    if (job.readOnly) return { ...shared, claudeMode: 'plan', codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false }
+    if (job.readOnly) return { ...shared, claudeMode: 'plan', codexMode: 'read-only', geminiMode: 'plan', copilotEdits: false, ...extraModes('read-only') }
     // Copies the modes too, so nothing below treats the task as read-only.
-    return allowsEverything(job) ? { ...shared, everything: true, claudeMode: 'auto', codexMode: 'workspace-write', geminiMode: 'auto', copilotEdits: true } : shared
+    return allowsEverything(job) ? { ...shared, everything: true, claudeMode: 'auto', codexMode: 'workspace-write', geminiMode: 'auto', copilotEdits: true, ...extraModes('edits') } : shared
   }
   const broker = createBroker({ data, windows, agents, store, active, models, limits, enabled, accountState, profile, isReadOnlyJob,
     saveUsage: () => values.saveUsage,
@@ -284,7 +291,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     if (!sessions.has(job.id)) {
       if (job.agent !== 'copilot') return fail('There is no session to resume.')
       target = createJob(randomUUID(), 'app', job.agent, job.project, job.prompt)
-      Object.assign(target, { profile: job.profile, model: job.model, effort: job.effort, parentId: job.id, retry: true, subagents: !!job.subagents })
+      Object.assign(target, { profile: job.profile, model: job.model, effort: job.effort, autoEffort: job.autoEffort, parentId: job.id, retry: true, subagents: !!job.subagents })
       if (job.worktree) {
         target.folder = job.folder
         target.worktree = { ...job.worktree, owner: job.worktree.owner || job.id }
@@ -328,6 +335,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     }
     const agent = agents.find(a => a.id === job.agent)
     if (!agent?.available || !agent.file) return fail('This agent is not installed')
+    if (job.agent === 'perplexity' && accountState('perplexity') !== 'connected') return fail('Save a Perplexity API key under Settings > Accounts first.')
   }
 
   function run(job, reply, ids) {
@@ -373,6 +381,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     }
   }
 
+  const effortsOf = ({ agent, model }) => models.options(agent).find(m => m.id === model)?.efforts || []
   function startChild(job, reply, selected, legacy) {
     const agent = agents.find(a => a.id === job.agent)
     const project = values.projects[job.project]
@@ -380,7 +389,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     const options = effectiveOptions(job)
     const allowSubagents = !!(job.subagents && !job.subagent && (!job.parentId || job.retry) && job.agent !== 'free')
     let prompt = reply || job.prompt
-    let environment = { ...env, ...profileEnv(job.agent, job.profile), MISSION_CONTROL_JOB: job.id, MISSION_CONTROL_HANDOFF: 'off' }
+    if (reply && job.autoEffort) job.effort = autoEffort(effortsOf(job), reply, job.effort)
+    let environment = { ...env, ...profileEnv(job.agent, job.profile), ...extraEnv(job.agent, options[modeKey(job.agent)]), MISSION_CONTROL_JOB: job.id, MISSION_CONTROL_HANDOFF: 'off' }
     // Built-in subagents would work out of sight, so they are off with the switch on or off.
     let subagentOpts = { disableBuiltin: true }, server
     if (allowSubagents) {
@@ -445,9 +455,10 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     persist(job)
     taskChanged(job)
     const tokenValue = environment.MC_SUBAGENT_TOKEN
-    const sanitize = (job.agent === 'free' || tokenValue) ? (_key, value) => {
+    const secret = job.agent === 'free' ? environment.OMNIROUTE_API_KEY : environment.PERPLEXITY_API_KEY
+    const sanitize = (secret || tokenValue) ? (_key, value) => {
       if (typeof value !== 'string') return value
-      let next = job.agent === 'free' ? value.replaceAll(environment.OMNIROUTE_API_KEY, '[redacted]') : value
+      let next = secret ? value.replaceAll(secret, '[redacted]') : value
       if (tokenValue) next = next.replaceAll(tokenValue, '[redacted]')
       return next
     } : undefined
@@ -651,9 +662,8 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     if (!models.shown(choice)) return fail('Turn this model on in Settings > Agents first.')
     if (input.subagents === true && choice.agent === 'free') return fail('Free models cannot use subagents.')
     const job = createJob(randomUUID(), 'app', choice.agent, input.project, input.prompt)
-    const levels = models.list(choice.agent).find(m => m.id === choice.model)?.efforts || []
-    const effort = values.saveUsage ? savedEffort(levels, choice.effort) : choice.effort || ''
-    Object.assign(job, { model: choice.model, effort, profile: profile(choice.agent),
+    const effort = choice.effort || autoEffort(effortsOf(choice), input.prompt)
+    Object.assign(job, { model: choice.model, effort, autoEffort: !choice.effort, profile: profile(choice.agent),
       subagents: input.subagents === true })
     const denied = permission(job)
     if (denied) return denied
@@ -758,7 +768,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
           id, name, ...(id === 'free' && available && !omni.hasKey()
             ? { available: false, note: 'Not set up yet' } : { available, note }), enabled: enabled(id), models: models.list(id),
           signedOut: accountState(id) === 'signed-out', connected: accountState(id) === 'connected',
-          options: models.options(id).map(({ id, name, on, older, paid }) => ({ id, name, on, older, paid }))
+          options: models.options(id).map(({ id, name, on, older, paid, free }) => ({ id, name, on, older, paid, ...(free && { free }) }))
         }))
       }
     },
@@ -852,7 +862,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     async refreshModels() {
       services.findMissing()
       await services.api.accounts()
-      await Promise.all(['claude', 'gemini', 'copilot'].map(agent => loadModels(agent, true)))
+      await Promise.all(['claude', 'gemini', 'copilot', ...Object.keys(extra)].map(agent => loadModels(agent, true)))
       return { ok: true }
     },
     async pickFolder() {
@@ -905,6 +915,7 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       if (!diagnostic) {
         loadModels('claude')
         loadModels('copilot')
+        for (const id of Object.keys(extra)) loadModels(id)
         services.api.accounts().then(refresh, () => {})
       }
       notices.check(limits.state())

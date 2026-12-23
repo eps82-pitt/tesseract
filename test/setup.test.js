@@ -29,7 +29,8 @@ test('agents are found where winget and the Claude installer put them, without a
   put(path.join(packages, 'GitHub.CopilotOther_source', 'copilot.exe'))
   const claude = put(path.join(home, '.local', 'bin', 'claude.exe'))
   const files = Object.fromEntries(discover(env, true).map(a => [a.id, a.file]))
-  assert.deepEqual(files, { claude, codex, gemini: undefined, copilot, free: codex })
+  assert.deepEqual(files, { claude, codex, gemini: undefined, copilot,
+    grok: undefined, perplexity: undefined, kimi: undefined, opencode: undefined, free: codex })
   assert.equal(toolFor('codex', codex).updateCommand, 'winget upgrade --id OpenAI.Codex --exact')
   assert.match(toolFor('codex', 'C:\\npm\\codex.cmd').updateCommand, /^npm install/)
   assert.deepEqual(installCommand('gemini'), ['install', '--id', 'Google.AntigravityCLI', '--exact', '--source', 'winget'])

@@ -10,9 +10,11 @@ const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto')
 const { names, validId } = require('./agents')
 const { createJob, short, limit } = require('./parse')
 const { savedEffort } = require('./savings')
+const { isExtra } = require('./extra')
 
 const fail = error => ({ ok: false, error })
-const SUBAGENT_AGENTS = ['claude', 'codex', 'gemini', 'copilot']
+// Not Perplexity, which charges for each use, and not OpenCode, whose providers Tesseract does not know.
+const SUBAGENT_AGENTS = ['claude', 'codex', 'gemini', 'copilot', 'grok', 'kimi']
 const MAX_SUBAGENTS_ACTIVE = 3
 const MAX_SUBAGENTS_TOTAL = 10
 const MAX_PIPE_BYTES = 1024 * 1024
@@ -21,7 +23,9 @@ const BEST_FOR = {
   claude: 'Complex architecture, careful refactoring, and multi-file reasoning',
   codex: 'Fast, focused coding, writing tests, and running commands',
   gemini: 'Research, large codebase reading, and alternative perspectives',
-  copilot: 'Quick edits, reviews, and lightweight self-contained tasks'
+  copilot: 'Quick edits, reviews, and lightweight self-contained tasks',
+  grok: 'Current web and X information, and focused coding',
+  kimi: 'Long coding tasks and reading large projects'
 }
 
 function subagentPrompt() {
@@ -190,7 +194,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
         if (!enabled(id)) continue
         const info = agents.find(a => a.id === id)
         if (!info?.available || !info.file) continue
-        if (accountState(id) === 'signed-out') continue
+        if (accountState(id) === 'signed-out' || isExtra(id) && !models.list(id).length) continue
         const limitInfo = limits.state(() => profile(id))[id]
         const winList = limitInfo?.windows || []
         const leftFor = pred => {
@@ -215,7 +219,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
       if (!args || typeof args !== 'object' || Array.isArray(args)) return fail('Provide subagent arguments as an object.')
       if (args.agent === 'free') return fail('Free models cannot be used as a subagent.')
       if (typeof args.agent !== 'string' || !SUBAGENT_AGENTS.includes(args.agent)) {
-        return fail('Choose an agent: claude, codex, gemini, or copilot.')
+        return fail('Choose an agent: ' + SUBAGENT_AGENTS.join(', ') + '.')
       }
       if (typeof args.title !== 'string' || !args.title.trim() || args.title.includes('\0') || args.title.length > 200) {
         return fail('Provide a short subagent title (up to 200 characters).')

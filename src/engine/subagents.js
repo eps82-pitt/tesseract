@@ -22,7 +22,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        agent: { type: 'string', description: 'Agent ID: claude, codex, gemini, or copilot.' },
+        agent: { type: 'string', description: 'Agent ID from list_subagents, such as claude, codex, gemini, copilot, grok or kimi.' },
         model: { type: 'string', description: 'Optional model ID from list_subagents.' },
         effort: { type: 'string', description: 'Optional reasoning effort supported by the chosen model.' },
         title: { type: 'string', description: 'Short plain-English title for the subtask.' },

@@ -4,11 +4,14 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { cleanEnv, validId } = require('./agents')
+const { extra, isExtra } = require('./extra')
 const { readJson, writeJson } = require('./store')
 
-const order = ['claude', 'codex', 'gemini', 'copilot', 'github']
-const names = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot', github: 'GitHub' }
-const defaultFiles = { claude: 'claude', codex: 'codex', gemini: 'agy', copilot: 'copilot', github: 'gh' }
+const order = ['claude', 'codex', 'gemini', 'copilot', ...Object.keys(extra), 'github']
+const names = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot',
+  ...Object.fromEntries(Object.entries(extra).map(([id, { name }]) => [id, name])), github: 'GitHub' }
+const defaultFiles = { claude: 'claude', codex: 'codex', gemini: 'agy', copilot: 'copilot',
+  ...Object.fromEntries(Object.entries(extra).map(([id, { cli }]) => [id, cli])), github: 'gh' }
 const profileEnvVars = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', copilot: 'COPILOT_HOME' }
 const ghUserRe = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/
 const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/
@@ -34,7 +37,7 @@ function isMissingOrTimeout(err) {
   return !err || err.code === 'ENOENT' || err.code === 'ETIMEDOUT' || err.killed === true
 }
 
-function createAccounts({ data, env = {}, execFile, files = {}, copilotConnected = () => false, uuid = crypto.randomUUID, timeoutMs = statusTimeoutMs }) {
+function createAccounts({ data, env = {}, execFile, files = {}, copilotConnected = () => false, extraState = () => 'unknown', uuid = crypto.randomUUID, timeoutMs = statusTimeoutMs }) {
   const storeFile = path.join(data, 'accounts.json')
   const accountsRoot = path.join(data, 'accounts')
   const store = {}
@@ -220,7 +223,9 @@ function createAccounts({ data, env = {}, execFile, files = {}, copilotConnected
       case 'gemini': return checkGemini()
       case 'copilot': return Promise.resolve(checkCopilot(profileId))
       case 'github': return checkGithub()
-      default: return Promise.reject(Error('Unknown service'))
+      default:
+        if (isExtra(agent)) return Promise.resolve({ ...baseRow(agent), state: extraState(agent) })
+        return Promise.reject(Error('Unknown service'))
     }
   }
 
@@ -256,7 +261,10 @@ function createAccounts({ data, env = {}, execFile, files = {}, copilotConnected
           return { file, args: ['auth', 'switch', '--user', target], env: {} }
         }
         break
-      default: throw Error('Unknown service.')
+      default:
+        if (!isExtra(agent)) throw Error('Unknown service.')
+        if (['signin', 'signout'].includes(action) && extra[agent][action]) return { file, args: extra[agent][action], env: {} }
+        if (action === 'signout') throw Error(names[agent] + ' does not have a sign-out command.')
     }
     throw Error('Unsupported account action.')
   }

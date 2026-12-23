@@ -7,6 +7,7 @@
   --yellow:#f2c14e; --attention:#f2c14e; --tint:#372f1e; --ring:#f1eee9;
   --green:#8bd4a5; --red:#ff9990; --add:#172c21; --del:#351f20;
   --claude:#e58a62; --codex:#a99cff; --copilot:#d6d3cd; --gemini:#8fb0ff;
+  --grok:#d6d3cd; --perplexity:#4fc3cf; --kimi:#5aa5ff; --opencode:#d6d3cd;
   font:15px/1.45 "Segoe UI Variable","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   --sm:max(13px,.88rem); --mid:max(13px,.95rem);
 }
@@ -68,7 +69,12 @@ svg {width:100%; height:100%; display:block}
 .codex {--agent:var(--codex)}
 .copilot {--agent:var(--copilot)}
 .gemini {--agent:var(--gemini)}
-[data-theme=light] .mark.copilot {filter:invert(1)}
+.grok {--agent:var(--grok)}
+.perplexity {--agent:var(--perplexity)}
+.kimi {--agent:var(--kimi)}
+.opencode {--agent:var(--opencode)}
+[data-theme=light] .mark:is(.copilot,.grok,.opencode) {filter:invert(1)}
+[data-theme=light] .mark.kimi {filter:invert(1) hue-rotate(180deg)}
 .icon {padding:6px; color:var(--muted); flex:none}
 .icon:hover {color:var(--text)}
 nav,.project-list,#feed,#review,pre,textarea,dialog {scrollbar-width:thin; scrollbar-color:var(--edge) transparent}
@@ -117,6 +123,7 @@ nav button[aria-pressed=true] .glyph {color:var(--text)}
 .critical {--agent:var(--red)}
 [data-theme=light] :is(#usage button,.window) {
   --claude:#be562b; --codex:#5a4fd0; --copilot:#4b4844; --gemini:#4064ae;
+  --grok:#4b4844; --perplexity:#176b78; --kimi:#1562bd; --opencode:#4b4844;
 }
 body.collapsed {--rail:68px}
 .collapsed nav {padding-inline:11px}
@@ -867,3 +874,40 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 .model-list details .model-list { margin-top:8px }
 #models .manage { border-top:1px solid var(--line); margin-top:6px }
 #models>p { margin:0; padding:10px 12px; color:var(--muted) }
+
+/* Setup guide */
+.welcoming {grid-template-columns:minmax(0,1fr)}
+.welcoming>:is(nav,aside),.welcoming main>:not(#welcome,#terminal) {display:none!important}
+#welcome {flex:1; min-height:0; display:flex; flex-direction:column}
+#welcome-scroll {flex:1; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--edge) transparent}
+.welcome-page {width:min(620px,100%); margin:auto; padding:6vh 22px 30px; display:grid; gap:10px}
+#welcome-title {font-size:1.9rem; outline:none}
+#welcome-intro {color:var(--muted); font-size:1.05rem}
+#welcome-intro:empty {display:none}
+#welcome-body {display:grid; gap:14px; margin-top:16px}
+#welcome-body .settings-section>h2,#welcome-body>.error:empty,.setup-list .error:empty {display:none}
+.welcome-points {list-style:none; padding:0; display:grid; gap:22px; margin:6px 0}
+.welcome-points li {display:flex; gap:16px}
+.welcome-points li>.glyph {width:22px; height:22px; flex:none; margin-top:2px; color:var(--accent)}
+.welcome-points div {display:grid; gap:2px}
+.setup-list {padding-block:0}
+.setup-list .account-top {padding:12px 0}
+.setup-list .account-top+.account-top {border-top:1px solid var(--line)}
+.setup-key {display:flex; align-items:center; gap:8px; flex:1 1 100%; flex-wrap:wrap; font-size:var(--sm)}
+.setup-key .key-input {flex:1}
+.setup-key a {color:var(--accent)}
+.choice-cards {border:0; margin:0; padding:0; display:grid; gap:10px}
+.choice-card {display:flex; gap:13px; align-items:flex-start; padding:14px 16px; border:1px solid var(--line); border-radius:12px; background:var(--pane); cursor:pointer}
+.choice-card:hover {border-color:var(--edge)}
+.choice-card:has(:checked) {border-color:var(--accent); background:var(--accent-tint)}
+.choice-card input {width:17px; height:17px; margin:3px 0 0; accent-color:var(--accent); flex:none}
+.choice-card span {display:grid; gap:2px}
+.welcome-actions {display:flex; gap:8px; flex-wrap:wrap}
+#welcome footer {border-top:1px solid var(--line); padding:14px 22px; display:flex; align-items:center; gap:10px}
+#welcome-steps {list-style:none; display:flex; gap:7px; padding:0; margin:0 auto}
+#welcome-steps li {width:24px; height:4px; border-radius:4px; background:var(--active)}
+#welcome-steps li.done {background:var(--accent)}
+#coach {position:fixed; margin:0; width:300px; padding:16px; border:1px solid var(--edge); border-radius:12px; background:var(--pane); color:var(--text); box-shadow:0 14px 50px #0006}
+#coach p {color:var(--muted); margin:5px 0 14px}
+#coach div {display:flex; justify-content:space-between}
+.coached {outline:2px solid var(--accent)!important; outline-offset:3px; border-radius:8px}

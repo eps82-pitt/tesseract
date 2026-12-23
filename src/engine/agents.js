@@ -2,14 +2,17 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const { extra, isExtra, modeKey, args: extraArgs, talkOptions } = require('./extra')
 
 // This order is used everywhere agents are listed.
-const names = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot', free: 'Free models' }
+const names = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot',
+  ...Object.fromEntries(Object.entries(extra).map(([id, { name }]) => [id, name])), free: 'Free models' }
 const modes = ['auto', 'acceptEdits', 'plan']
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)
 
-const wingetIds = { claude: 'Anthropic.ClaudeCode', codex: 'OpenAI.Codex', agy: 'Google.AntigravityCLI', copilot: 'GitHub.Copilot' }
-const cliName = id => id === 'gemini' ? 'agy' : id === 'free' ? 'codex' : id
+const wingetIds = { claude: 'Anthropic.ClaudeCode', codex: 'OpenAI.Codex', agy: 'Google.AntigravityCLI', copilot: 'GitHub.Copilot',
+  ...Object.fromEntries(Object.values(extra).map(({ cli, winget }) => [cli, winget])) }
+const cliName = id => id === 'gemini' ? 'agy' : id === 'free' ? 'codex' : extra[id]?.cli || id
 
 function findCli(name, env, windows) {
   const dirs = (env.PATH || env.Path || '').split(windows ? ';' : ':')
@@ -121,7 +124,9 @@ function command(agent, mode, session, choice, models, files = [], subagent = nu
     }
     case 'gemini':
       return ['acp', ...(everything ? ['--dangerously-skip-permissions'] : []), ...directory]
-    default: throw Error('Unknown agent')
+    default:
+      if (isExtra(agent)) return extraArgs(agent, { mode: options[modeKey(agent)], everything })
+      throw Error('Unknown agent')
   }
 }
 
@@ -132,6 +137,7 @@ function talkSettings(agent, options, choice) {
   const { model = '', effort = '' } = choice || {}
   if (agent === 'gemini') return { mode: options.geminiMode, model, effort }
   if (agent === 'copilot') return {}
+  if (isExtra(agent)) return talkOptions(agent, options[modeKey(agent)], { model, effort })
   const sandbox = codexSandbox(options)
   return { sandbox, ask: sandbox === 'workspace-write', model: agent === 'codex' && model === 'default' ? '' : model, effort }
 }

@@ -40,10 +40,9 @@ function showPicks() {
   $('#chosen-mark').replaceChildren(...(picked ? [mark(picked.agent.id)] : []));
   const levels = picked?.model.efforts || [];
   $('#effort-picker').hidden = !levels.length;
-  const reduced = data.settings.saveUsage !== false && ['medium','low'].find(level => levels.includes(level));
-  setOptions(effort,[{value:'',label:reduced ? 'Auto · ' + reduced : 'Default'}, ...levels.map(value => ({value,label:value[0].toUpperCase()+value.slice(1)}))],picked?.effort);
+  setOptions(effort,[{value:'',label:'Auto'}, ...levels.map(value => ({value,label:value[0].toUpperCase()+value.slice(1)}))],picked?.effort);
   $('#effort-picker span').textContent = effort.selectedOptions[0].text;
-  $('#effort-picker').title = 'Effort · ' + effort.selectedOptions[0].text;
+  $('#effort-picker').title = 'Effort · ' + (effort.value ? effort.selectedOptions[0].text : 'Auto picks a level for each task');
   const subToggle = $('#subagents-toggle');
   subToggle.disabled = !path || !picked || isFree;
   subToggle.setAttribute('aria-pressed', String(!subToggle.disabled && subOn));
@@ -54,7 +53,7 @@ function showPicks() {
   $('#agent-note').textContent = !path ? 'Open a folder or create a project to get started.' :
     !picked ? 'Choose a model to start this task.' :
     data.settings.projects?.[path]?.allowEverything ||
-    data.settings[{claude:'claudeMode',codex:'codexMode',gemini:'geminiMode',copilot:'copilotEdits'}[picked.agent.id]] === 'everything' ? 'Allow everything is on: this agent can do anything without asking' :
+    data.settings[modeKeys[picked.agent.id]] === 'everything' ? 'Allow everything is on: this agent can do anything without asking' :
     isFree ? 'Free models work alone' :
     subOn ? picked.agent.name + ' picks subagents by strength and remaining usage' :
     picked.agent.name + ' works on this task alone';
@@ -147,6 +146,20 @@ function buildModels(last = false) {
     settingsView.open(ready.length ? 'agents' : 'accounts');
   };
   models.append(manage);
+  if (ready.length) {
+    const connect = create('div','model');
+    connect.id = 'model-' + count++;
+    connect.key = 'connect';
+    connect.name = 'connect another ai';
+    connect.setAttribute('role','option');
+    connect.setAttribute('aria-selected',false);
+    connect.append(create('span','','Connect another AI'));
+    connect.onclick = () => {
+      closeModels();
+      settingsView.open('accounts');
+    };
+    models.append(connect);
+  }
   positionMenu(models,modelButton);
   highlight(match || models.querySelector('[aria-selected=true]') || models.querySelectorAll('.model')[last ? count-1 : 0]);
 }
@@ -206,6 +219,7 @@ promptBox.onfocus = () => {
 };
 promptBox.oninput = () => grow(promptBox);
 function foldComposer() {
+  if (document.body.classList.contains('touring')) return;
   // :focus-within misses open menus, which would move the box under the pointer. A draft also keeps it open.
   if (!promptBox.value && !composer.contains(document.activeElement) && !composer.querySelector(':popover-open,select:open') &&
       !attachments.composer.active()) composer.classList.remove('expanded');

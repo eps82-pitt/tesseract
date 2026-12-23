@@ -5,7 +5,7 @@
 module.exports = function play(child) {
   const line = child.args.join(' ')
   const codex = /\bapp-server\b/.test(line)
-  if (!codex && !/--acp\b/.test(line) && child.args[0] !== 'acp') return child
+  if (!codex && !/--acp\b/.test(line) && child.args[0] !== 'acp' && child.args.at(-1) !== 'stdio') return child
   const send = row => child.stdout.write(JSON.stringify(row) + '\n')
   let buffer = '', id = 100, thread = codex ? 'thread' : 'session', prompt
   Object.assign(child, { sent: [], prompts: [], answers: new Map(),
@@ -26,7 +26,7 @@ module.exports = function play(child) {
       child.notify('turn/completed', { turn: { id: 'turn', status: error ? 'failed' : 'completed', error: error ? { message: error } : null } })
     } })
   const replies = {
-    initialize: () => ({ agentCapabilities: { sessionCapabilities: { resume: {} } } }),
+    initialize: () => ({ authMethods: [{ id: 'cached_token' }], agentCapabilities: { sessionCapabilities: { resume: {} } } }),
     'thread/start': () => ({ thread: { id: thread } }),
     'thread/resume': params => ({ thread: { id: thread = params.threadId } }),
     'turn/start': () => ({ turn: { id: 'turn' } }),

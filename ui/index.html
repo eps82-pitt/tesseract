@@ -19,6 +19,7 @@
   <script defer src="attach.js"></script>
   <script defer src="settings.js"></script>
   <script defer src="settings-accounts.js"></script>
+  <script defer src="welcome.js"></script>
 </head>
 <body spellcheck="false">
   <div id="titlebar"></div>
@@ -163,6 +164,21 @@
         <div id="settings-panel" tabindex="-1"></div>
       </div>
     </section>
+    <section id="welcome" aria-labelledby="welcome-title" hidden>
+      <div id="welcome-scroll">
+        <div class="welcome-page">
+          <h1 id="welcome-title" tabindex="-1"></h1>
+          <p id="welcome-intro" role="status"></p>
+          <div id="welcome-body"></div>
+        </div>
+      </div>
+      <footer>
+        <button type="button" id="welcome-skip" class="muted"></button>
+        <ol id="welcome-steps" aria-label="Setup steps"></ol>
+        <button type="button" id="welcome-back"></button>
+        <button type="button" id="welcome-next" class="primary"></button>
+      </footer>
+    </section>
     <section id="terminal" aria-label="Terminal" hidden>
       <div id="term-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Terminal height"></div>
       <div class="tools">
@@ -277,6 +293,10 @@
     </form>
   </dialog>
   <div id="actions-menu" popover="auto"><div class="menu-items"></div><small class="menu-note">Project files won’t be touched.</small><p role="alert" class="error"></p></div>
+  <div id="coach" popover="manual" role="dialog" aria-labelledby="coach-title" aria-describedby="coach-text">
+    <h2 id="coach-title"></h2><p id="coach-text"></p>
+    <div><button type="button" id="coach-end" class="muted">End tour</button><button type="button" id="coach-next" class="primary"></button></div>
+  </div>
   <div id="notice" role="alert" hidden><span></span><button class="icon" data-icon="close" aria-label="Dismiss"></button></div>
 </body>
 </html>

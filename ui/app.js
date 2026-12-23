@@ -67,7 +67,9 @@ function icon(name) {
   return node;
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.prepend(icon(el.dataset.icon)));
-const logos = ['claude','codex','copilot','gemini'];
+const logos = ['claude','codex','copilot','gemini','grok','perplexity','kimi','opencode'];
+const modeKeys = {claude:'claudeMode',codex:'codexMode',gemini:'geminiMode',copilot:'copilotEdits',
+  grok:'grokMode',perplexity:'perplexityMode',kimi:'kimiMode',opencode:'opencodeMode'};
 function mark(id) {
   const el = create('i', 'mark');
   if (logos.includes(id)) {
@@ -768,6 +770,7 @@ function render() {
   showPicks();
   terminalPanel.theme();
   if (typeof settingsView !== 'undefined') settingsView.refreshIfOpen();
+  if (typeof welcomeView !== 'undefined') welcomeView.refresh();
 }
 let version = 0;
 let pending;
@@ -793,6 +796,7 @@ async function refresh() {
   if (first && bridge.preview === 'usage') showUsage($('#usage .codex'));
   else if (first && bridge.preview === 'models') openModels();
   else if (first && bridge.preview) bridge.showPreview();
+  else if (first && data.settings.welcomed === false) welcomeView.open();
   else if (first && bridge.selected) openTask(bridge.selected);
   else if (selected != null) {
     updateTask(previous);
@@ -836,7 +840,7 @@ let offered;
 // Asks once per version, and waits while a task runs or another dialog is open.
 async function offerUpdate() {
   const next = data.appUpdate?.ready && data.appUpdate.version;
-  if (!next || next === offered || document.querySelector('dialog[open]') ||
+  if (!next || next === offered || welcomeView.isOpen() || document.querySelector('dialog[open]') ||
     [...jobs.values()].some(j => j.source === 'app' && j.status === 'running')) return;
   offered = next;
   if (await decide('Update Tesseract?', 'Version ' + next + ' is ready. Tesseract will close, update and open again. If you cancel, it updates when you quit.',

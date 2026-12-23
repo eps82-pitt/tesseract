@@ -1,6 +1,6 @@
 'use strict';
 const accountsSection = (() => {
-  const SERVICE_ORDER = ['claude', 'codex', 'gemini', 'copilot', 'free', 'github'];
+  const SERVICE_ORDER = ['claude', 'codex', 'gemini', 'copilot', 'grok', 'perplexity', 'kimi', 'opencode', 'free', 'github'];
   const STATE_LABELS = {
     connected: 'Connected',
     'signed-out': 'Signed out',
@@ -52,7 +52,7 @@ const accountsSection = (() => {
   }
 
   function serviceLogo(agent) {
-    if (['claude', 'codex', 'copilot', 'gemini'].includes(agent)) return mark(agent);
+    if (logos.includes(agent)) return mark(agent);
     return icon(agent === 'github' ? 'branch' : 'key');
   }
 
@@ -138,6 +138,34 @@ const accountsSection = (() => {
     return wrap;
   }
 
+  // What each one needs, for somebody who has not used it here before.
+  const NEEDS = {
+    claude: 'Claude account', codex: 'ChatGPT account', gemini: 'Google account', copilot: 'GitHub account',
+    grok: 'Grok account', perplexity: 'API key, paid per use. Runs in OpenCode.', kimi: 'Kimi account',
+    opencode: 'DeepSeek, Qwen, Mistral, OpenRouter and many more'
+  };
+
+  function keyForm(errorBox, saved) {
+    const form = create('form', 'setup-key'), input = create('input', 'key-input'), link = create('a', '', 'Get a key');
+    link.href = 'https://console.perplexity.ai/project/keys';
+    link.target = '_blank';
+    input.type = 'password';
+    input.autocomplete = 'off';
+    input.placeholder = 'Perplexity API key';
+    input.setAttribute('aria-label', 'Perplexity API key');
+    const submit = makeButton('Save', 'primary');
+    submit.type = 'submit';
+    form.onsubmit = async e => {
+      e.preventDefault();
+      write(errorBox, '');
+      const res = await attempt(() => bridge.accountAction({ agent: 'perplexity', action: 'saveKey', key: input.value }), false, errorBox);
+      if (res?.ok) saved();
+      else input.focus();
+    };
+    form.append(input, submit, link);
+    return form;
+  }
+
   function renderServiceRow(row, reload) {
     const errorBox = create('p', 'error');
     errorBox.setAttribute('role', 'alert');
@@ -152,14 +180,14 @@ const accountsSection = (() => {
     const info = create('div', 'account-id');
     const nameLine = create('div', 'account-name-line');
     nameLine.append(create('strong', '', row.name));
-    const pill = create('span', 'state-pill ' + (row.state || 'unknown'),
+    const pill = create('span', 'state-pill ' + (row.installed === false ? '' : row.state || 'unknown'),
       row.installed === false ? 'Not installed' : STATE_LABELS[row.state] || 'Unknown');
     nameLine.append(pill);
     if (row.plan) nameLine.append(create('span', 'state-pill', row.plan));
     info.append(nameLine);
 
     const metaParts = [];
-    if (row.installed === false) { /* The label says it. */ }
+    if (row.installed === false) metaParts.push(NEEDS[row.agent]);
     else if (row.account) metaParts.push(row.account);
     else if (row.state === 'signed-out') metaParts.push('Not signed in');
     else if (row.agent === 'copilot' && row.state === 'unknown') metaParts.push('Shows as connected after a successful credits check or job');
@@ -180,18 +208,28 @@ const accountsSection = (() => {
     };
 
     if (row.installed === false) {
-      if (row.agent !== 'github') actions.append(makeButton('Install', 'primary', () => runAccount({ agent: row.agent, action: 'install' })));
+      if (row.agent !== 'github') actions.append(makeButton('Install', '', () => runAccount({ agent: row.agent, action: 'install' })));
       top.append(actions);
       cardEl.append(top, errorBox);
       return cardEl;
     }
 
-    const signIn = makeButton(row.state === 'connected' ? 'Sign in again' : 'Sign in',
+    if (row.agent === 'perplexity') {
+      cardEl.append(top);
+      if (row.state === 'connected') {
+        actions.append(makeButton('Remove key', 'danger', () => runAccount({ agent: 'perplexity', action: 'removeKey' })));
+        top.append(actions);
+      } else cardEl.append(keyForm(errorBox, () => { settingsView.flashSaved(); reload(); }));
+      cardEl.append(errorBox);
+      return cardEl;
+    }
+
+    const signIn = makeButton(row.agent === 'opencode' ? 'Add provider' : row.state === 'connected' ? 'Sign in again' : 'Sign in',
       row.state === 'connected' ? '' : 'primary',
       () => runAccount({ agent: row.agent, action: 'signin', profile: row.active || 'default' }));
     actions.append(signIn);
 
-    if (row.agent !== 'copilot' && row.state === 'connected') {
+    if (!['copilot', 'kimi'].includes(row.agent) && row.state === 'connected') {
       actions.append(makeButton('Sign out', '', async () => {
         if (!await decide('Sign out of ' + row.name + '?',
           'Opens the terminal to run ' + row.name + '’s own sign-out command.', 'Sign out')) return;
@@ -304,9 +342,9 @@ const accountsSection = (() => {
   }
 
   // The start page lists what is still missing until one agent works.
-  function setup(host) {
-    const agents = data.agents.filter(a => a.id !== 'free' && a.enabled !== false);
-    const key = JSON.stringify(agents.map(a => [a.id, a.available, a.signedOut, a.connected]));
+  function setup(host, all) {
+    const agents = data.agents.filter(a => a.id !== 'free' && (all || a.enabled !== false));
+    const key = JSON.stringify(agents.map(a => [a.id, a.available, a.signedOut, a.connected, !!a.models.length]));
     if (host.dataset.key === key) return;
     host.dataset.key = key;
     const errorBox = create('p', 'error');
@@ -314,11 +352,15 @@ const accountsSection = (() => {
     host.replaceChildren(...agents.map(agent => {
       const row = create('div', 'account-top');
       const info = create('div', 'account-id');
+      const ready = agent.available && agent.connected && agent.models.length;
       info.append(create('strong', '', agent.name));
+      if (!ready) info.append(create('span', 'account-meta', NEEDS[agent.id]));
       row.append(serviceLogo(agent.id), info);
-      const action = !agent.available ? 'install' : agent.signedOut ? 'signin' : '';
-      if (!action) row.append(create('span', 'state-pill' + (agent.connected ? ' connected' : ''), agent.connected ? 'Ready' : 'Installed'));
-      else row.append(makeButton(action === 'install' ? 'Install' : 'Sign in', '', async () => {
+      const action = !agent.available ? 'install' : ready ? '' : 'signin';
+      if (!action) row.append(create('span', 'state-pill connected', 'Ready'));
+      else if (action === 'signin' && agent.id === 'perplexity' && agent.signedOut) row.append(keyForm(errorBox, refresh));
+      else if (action === 'signin' && agent.id === 'perplexity') row.append(create('span', 'state-pill', 'Checking'));
+      else row.append(makeButton(action === 'install' ? 'Install' : agent.id === 'opencode' ? 'Add provider' : 'Sign in', '', async () => {
         write(errorBox, '');
         const res = await attempt(() => bridge.accountAction({ agent: agent.id, action }), false, errorBox);
         if (res?.ok && res.id) terminalPanel.attach(res);
@@ -332,7 +374,9 @@ const accountsSection = (() => {
     const head = create('div', 'settings-group-head');
     head.append(create('h2', '', 'Accounts'));
     const refreshBtn = makeButton('Refresh status', '', () => load(list, errorBox, true));
-    head.append(refreshBtn);
+    const headActions = create('div', 'account-actions');
+    headActions.append(makeButton('Open setup guide', '', () => welcomeView.open()), refreshBtn);
+    head.append(headActions);
     section.append(head);
 
     section.append(create('p', 'muted',

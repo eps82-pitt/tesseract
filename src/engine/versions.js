@@ -1,6 +1,7 @@
 'use strict'
 
 const { cleanEnv, names, wingetIds, cliName } = require('./agents')
+const { extra, isExtra } = require('./extra')
 
 const defaultTimeoutMs = 15000
 
@@ -12,7 +13,9 @@ const tools = [
   { id: 'gemini', name: names.gemini, binary: 'agy', source: 'winget',
     updateCommand: 'winget upgrade --id Google.AntigravityCLI --exact' },
   { id: 'copilot', name: names.copilot, binary: 'copilot', source: 'npm',
-    pkg: '@github/copilot', updateCommand: 'npm install -g @github/copilot@latest' }
+    pkg: '@github/copilot', updateCommand: 'npm install -g @github/copilot@latest' },
+  ...Object.entries(extra).filter(([, tool]) => tool.update).map(([id, { name, cli, pkg, update }]) => (
+    { id, name, binary: cli, source: 'npm', pkg, updateCommand: update }))
 ]
 
 const wingetId = id => wingetIds[cliName(id)]
@@ -100,7 +103,7 @@ async function checkLatest(tool, { execFile, env, files, timeoutMs, claudeLatest
 }
 
 function checkVersions({ execFile, env = {}, files = {}, timeoutMs = defaultTimeoutMs, claudeLatest } = {}) {
-  return Promise.all(tools.map(async ({ id }) => {
+  return Promise.all(tools.filter(({ id }) => !isExtra(id) || files[id]).map(async ({ id }) => {
     const tool = toolFor(id, files[id])
     const [installedOut, latest] = await Promise.all([
       runCommand(execFile, files[tool.id] || tool.binary, ['--version'], env, timeoutMs),

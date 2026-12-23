@@ -3,16 +3,17 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { readJson, writeJson } = require('./store')
-const { askClaude, askCopilot } = require('./askmodels')
-const { freeModels } = require('./omniroute')
+const { askClaude, askCopilot, askExtra } = require('./askmodels')
+const { freeModels, validModelId } = require('./omniroute')
+const { isExtra, freeInOpenCode } = require('./extra')
 
 // Even a locally edited cache must not introduce cmd.exe syntax or CLI switches.
 const safeValue = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
 const label = value => typeof value === 'string' ? value : ''
 
-function clean(items) {
+function clean(items, valid = safeValue) {
   if (!Array.isArray(items)) return []
-  return items.filter(item => safeValue(item?.id)).map(item => ({
+  return items.filter(item => valid(item?.id)).map(item => ({
     id: item.id, name: label(item.name).slice(0, 60) || item.id, note: '',
     efforts: Array.isArray(item.efforts) ? item.efforts.filter(safeValue) : [],
     ...(item.older === true && { older: true }), ...(item.paid === true && { paid: true })
@@ -54,10 +55,10 @@ function codexModels(file) {
 }
 
 // gpt-6.2-sol and gpt-6-sol are one type; only the highest version of each is offered.
-function newest(models) {
+function newest(models, field = 'id') {
   const best = new Map()
   for (const model of models) {
-    const [, before, version, after] = model.id.match(/^(\D*)([\d.]+)(.*)$/) || [, model.id, '0', '']
+    const [, before, version, after] = model[field].match(/^(\D*)([\d.]+)(.*)$/) || [, model[field], '0', '']
     const type = before + '*' + after, old = best.get(type)
     if (!old || version.localeCompare(old.version, 'en', { numeric: true }) > 0) best.set(type, { model, version })
   }
@@ -76,7 +77,7 @@ function createModels(home, jobs, refresh, data) {
   const copilot = [{ id: 'auto', name: 'Auto', note: '', efforts: [] }]
   // What each account's tool listed last, by "agent/profile".
   const saved = data && path.join(data, 'models.json')
-  const found = Object.fromEntries(Object.entries(saved && readJson(saved) || {}).map(([key, items]) => [key, clean(items)]))
+  const found = Object.fromEntries(Object.entries(saved && readJson(saved) || {}).map(([key, items]) => [key, clean(items, isExtra(key.split('/')[0]) ? validModelId : safeValue)]))
   let account = { chosen: () => ({}), profile: () => 'default', codexHome: () => null }
   const key = agent => agent + '/' + account.profile(agent)
   let codex, stamp
@@ -89,10 +90,12 @@ function createModels(home, jobs, refresh, data) {
   }
   // Asks the signed-in account which models it has. The last answer stays if this fails.
   async function load(agent, options, force) {
-    const ask = { claude: askClaude, gemini: askGemini, copilot: askCopilot }[agent], id = key(agent)
+    const ask = { claude: askClaude, gemini: askGemini, copilot: askCopilot }[agent] || isExtra(agent) && askExtra, id = key(agent)
     if (!ask || !options.file || agent === 'copilot' && found[id] && !force) return
-    const result = await ask({ ...options, data })
-    const items = clean(result.models)
+    // Asking starts a session in the agent's own history, so it happens once per sign-in.
+    if (isExtra(agent) && found[id] && !force) return { models: found[id] }
+    const result = await ask({ ...options, agent, data })
+    const items = clean(result.models, isExtra(agent) ? validModelId : safeValue)
     if (items.length) {
       found[id] = items
       try { if (saved) writeJson(saved, found) } catch { /* Asked again next time. */ }
@@ -102,10 +105,12 @@ function createModels(home, jobs, refresh, data) {
   }
   // Older versions and models that may cost extra are off until the user turns them on.
   function options(agent) {
-    const items = strongestFirst(agent, all(agent)), current = agent === 'codex' && newest(items), chosen = account.chosen()
+    const items = strongestFirst(agent, all(agent)), chosen = account.chosen()
+    const current = agent === 'codex' ? newest(items) : ['grok', 'perplexity', 'kimi'].includes(agent) && newest(items, 'name')
     return items.map(item => {
       const older = current ? !current.includes(item) : !!item.older
-      return { ...item, older, paid: !!item.paid, on: chosen[agent + '/' + item.id] ?? !(older || item.paid) }
+      const free = agent === 'opencode' && freeInOpenCode(item.id)
+      return { ...item, older, ...(free && { free }), paid: !!item.paid, on: chosen[agent + '/' + item.id] ?? !(older || item.paid || free) }
     })
   }
   const list = agent => options(agent).filter(m => m.on).map(({ id, name, note, efforts }) => ({ id, name, note, efforts }))
@@ -114,7 +119,7 @@ function createModels(home, jobs, refresh, data) {
   function all(agent) {
     if (agent === 'claude') return found[key(agent)] || claude
     if (agent === 'copilot') return found[key(agent)] || copilot
-    if (agent === 'gemini') return found[key(agent)] || []
+    if (agent === 'gemini' || isExtra(agent)) return found[key(agent)] || []
     if (agent === 'free') return free
     if (agent !== 'codex') return []
     let stat
@@ -131,7 +136,7 @@ function createModels(home, jobs, refresh, data) {
     // Replies to tasks of another account keep their model too.
     const others = Object.entries(found).filter(([id]) => id.startsWith(agent + '/')).flatMap(([, items]) => items)
     // What a stored task already ran with stays usable for its replies.
-    if (used) return typeof model === 'string' && /^[a-zA-Z0-9][\w./-]{0,127}$/.test(model) && (!effort || safeValue(effort))
+    if (used) return validModelId(model) && (!effort || safeValue(effort))
     return [...all(agent), ...(agent === 'claude' ? claude : agent === 'copilot' ? copilot : []), ...others]
       .some(m => m.id === model && (effort == null || effort === '' || m.efforts.includes(effort)))
   }

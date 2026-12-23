@@ -9,8 +9,8 @@ const settingsView = (() => {
   const closeBtn = $('#settings-close');
 
   const SECTIONS = [
-    { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot github oauth' },
-    { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions claude codex copilot gemini subagents instructions' },
+    { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot grok perplexity kimi opencode github oauth key setup guide' },
+    { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions claude codex copilot gemini grok perplexity kimi opencode subagents instructions' },
     { id: 'usage', label: 'Usage', icon: 'bell', keywords: 'limit warn warning threshold percent on limit wait ask stop reset save tokens effort subagents' },
     { id: 'projects', label: 'Projects and Git', icon: 'branch', keywords: 'folder project branch worktree pattern run command default instructions free models' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', keywords: 'notify alert finished failed needs you limit warning sound quiet hours' },
@@ -170,7 +170,7 @@ const settingsView = (() => {
       const levels = model?.efforts || [];
       effortSel.hidden = !levels.length;
       if (!levels.length) return;
-      for (const o of [{ value: '', label: 'Default effort' }, ...levels.map(l => ({ value: l, label: l[0].toUpperCase() + l.slice(1) }))]) {
+      for (const o of [{ value: '', label: 'Auto' }, ...levels.map(l => ({ value: l, label: l[0].toUpperCase() + l.slice(1) }))]) {
         const opt = create('option', '', o.label);
         opt.value = o.value;
         effortSel.append(opt);
@@ -230,6 +230,7 @@ const settingsView = (() => {
           } else box.checked = !on;
         });
         target.append(label);
+        if (model.free) target.append(create('small', 'risk-note', 'Free. The provider may keep your prompts and code.'));
         if (model.paid) target.append(create('small', 'risk-note', 'Can charge extra usage credits, depending on your plan.'));
       };
       for (const model of agent.options) if (!model.older) add(boxes, model);
@@ -390,6 +391,23 @@ const settingsView = (() => {
     updateCopilotHelp();
     copilotSel.onchange = () => savePermission(copilotSel, 'copilotEdits', 'Copilot', copilotRow, updateCopilotHelp);
     permGroup.append(copilotRow);
+
+    for (const id of ['grok', 'perplexity', 'kimi', 'opencode']) {
+      const agent = data.agents.find(a => a.id === id), key = modeKeys[id];
+      if (!agent?.available) continue;
+      const sel = makeSelect([{ value: 'edits', label: 'Allow file edits' }, { value: 'read-only', label: 'Read only' }, allowAll],
+        s[key], agent.name + ' permissions', nextId(id));
+      const row = makeRow(agent.name, ' ', sel, { forId: sel.id });
+      const help = () => {
+        const small = row.querySelector('small');
+        small.className = sel.value === 'read-only' ? '' : 'risk-note';
+        write(small, { edits: 'Can edit files in the project without asking. Asks before running commands.',
+          'read-only': 'Can inspect files only; cannot edit anything.', everything: allowAllHelp }[sel.value]);
+      };
+      help();
+      sel.onchange = () => savePermission(sel, key, agent.name, row, help);
+      permGroup.append(row);
+    }
     section.append(permGroup);
 
     // Standing instructions
@@ -427,7 +445,7 @@ const settingsView = (() => {
     section.append(create('h2', '', 'Usage'));
 
     const group = create('div', 'settings-group');
-    const saver = makeRow('Reduce AI usage', 'New chats request shorter output and focused reads. Default effort uses Medium or Low when supported. Your explicit effort wins. Subagents use at most Medium when available.', null);
+    const saver = makeRow('Reduce AI usage', 'New chats request shorter output and focused reads. Subagents use at most Medium when available.', null);
     const { label } = makeCheckbox(s.saveUsage !== false, 'Enabled', on => save({saveUsage:on},saver.errorBox));
     saver.ctrlWrap.append(label);
     group.append(saver);
@@ -1189,6 +1207,7 @@ const settingsView = (() => {
 
   function open(section, projectPath) {
     if (!data) return;
+    welcomeView.hide();
     if (narrow.matches && selected != null) closeTask(false);
     if (!isOpen) previousFocus = document.activeElement;
     isOpen = true;
@@ -1219,7 +1238,7 @@ const settingsView = (() => {
   };
 
   return {
-    open, close, flashSaved,
+    open, close, flashSaved, parts: { makeRow, makeSelect, makeCheckbox, makeButton, buildChoiceControl, renderAppearance, save },
     isOpen: () => isOpen,
     isRecording: () => recordingKey != null,
     refreshIfOpen: () => { if (isOpen && activeSection !== 'accounts' && activeSection !== 'shortcuts' && !panelEl.contains(document.activeElement)) renderSection(); }
