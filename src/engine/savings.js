@@ -1,5 +1,12 @@
 'use strict'
 
+const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+// Low to high. Unknown levels go last.
+function sortEfforts(levels) {
+  const rank = level => effortOrder.indexOf(level) + 1 || effortOrder.length + 1
+  return [...levels].sort((a, b) => rank(a) - rank(b))
+}
+
 // Only use effort levels the selected model advertises. The user's explicit
 // choice for the lead always wins. A helper's effort was chosen by an agent.
 function savedEffort(levels, requested, helper = false, readOnly = false) {
@@ -30,4 +37,4 @@ function autoEffort(levels, text, current = '') {
 const saveContext = '\n\nConserve usage. Search first, read only relevant ranges, and filter verbose logs. Reuse findings. After repeated errors, change approach. Keep updates and answers concise unless asked for detail.'
 const helperContext = '\n\nReport only actionable findings, changes, evidence and blockers. Avoid copying logs or repeating the assignment.'
 
-module.exports = { savedEffort, autoEffort, saveContext, helperContext }
+module.exports = { sortEfforts, savedEffort, autoEffort, saveContext, helperContext }

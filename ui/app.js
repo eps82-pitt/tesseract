@@ -757,10 +757,6 @@ function render() {
   document.documentElement.dataset.density = data.settings.density || 'comfortable';
   document.documentElement.dataset.size = data.settings.textSize;
   $('#app-update').hidden = !data.appUpdate?.ready;
-  const problems = data.reports?.length || 0, found = $('#problems');
-  found.hidden = !problems;
-  found.title = problems + (problems === 1 ? ' reported problem' : ' reported problems');
-  write(found.querySelector('span'), found.title);
   updateShortcutLabels();
   if (filter && !data.projects.some(p => p.path === filter)) filter = '';
   if (!jobs.has(selected)) closeTask(false);

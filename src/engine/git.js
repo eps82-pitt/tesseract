@@ -130,7 +130,7 @@ function createGit(execFile, env) {
       if (!from) file.additions = await additions(path.join(root, file.path))
       files.push(file)
     }
-    return files
+    return files.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }))
   }
 
   async function inProgress(root) {

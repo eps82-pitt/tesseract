@@ -217,7 +217,7 @@ function settings(data, home, models, { shells = [], editors = [] } = {}) {
     list() {
       return [...projects].map(folder => ({
         path: folder, name: path.basename(folder) || folder, isGit: fs.existsSync(path.join(folder, '.git'))
-      }))
+      })).sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }))
     }
   }
 }

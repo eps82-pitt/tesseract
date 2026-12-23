@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events')
 const { PassThrough } = require('node:stream')
 const { createEngine } = require('../src/engine/jobs')
 const { command } = require('../src/engine/agents')
+const { createModels } = require('../src/engine/models')
 
 const efforts = ['low', 'high']
 const claudeList = [
@@ -101,6 +102,31 @@ test('Gemini models go from strongest to lightest, with unknown ones last', asyn
   const { api, ids } = setup(t, { gemini: names.map(n => 'gemini-' + n.toLowerCase() + '-high\tGemini ' + n + ' (High)').join('\n') })
   await api.refreshModels()
   assert.deepEqual(ids('gemini'), ['gemini-neon', 'gemini-carbon', 'gemini-helium', 'gemini-hydrogen', 'gemini-new'])
+})
+
+test('models of many makers go from A to Z with the newest version first, and efforts from low to high', async t => {
+  const names = ['GPT 9', 'Claude Opus 5.5', 'GPT 10', 'Auto', 'Claude Opus 5.6']
+  const { api, ids, home } = setup(t, { copilot: { result: { models: { availableModels: names.map(name => ({ modelId: name.toLowerCase().replaceAll(' ', '-'), name })) } } } })
+  fs.mkdirSync(path.join(home, '.codex'), { recursive: true })
+  const levels = ['ultra', 'new', 'high', 'low', 'persistent', 'medium'].map(effort => ({ effort }))
+  fs.writeFileSync(path.join(home, '.codex', 'models_cache.json'), JSON.stringify({ models: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra']
+    .map(slug => ({ slug, visibility: 'list', supported_reasoning_levels: levels })) }))
+  await api.refreshModels()
+  assert.deepEqual(ids('copilot'), ['auto', 'claude-opus-5.6', 'claude-opus-5.5', 'gpt-10', 'gpt-9'])
+  const codex = api.state().agents.find(a => a.id === 'codex')
+  assert.deepEqual(codex.options.map(m => m.name), ['6.3 Astra', '6 Astra', '6.2 Sol', '6.1 Sol', '6.1 Terra'])
+  assert.deepEqual(codex.models[0].efforts, ['low', 'medium', 'high', 'ultra', 'persistent', 'new'])
+})
+
+test('a subagent without a chosen model gets the first one of the tool, also where the menu goes from A to Z', t => {
+  const data = fs.mkdtempSync(path.join(__dirname, 'models-'))
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }))
+  const items = ['Zeta 2', 'Alpha 1'].map(name => ({ id: name.replace(' ', '-'), name }))
+  fs.writeFileSync(path.join(data, 'models.json'), JSON.stringify({ 'opencode/default': items }))
+  const models = createModels(data, new Map(), () => {}, data)
+  assert.deepEqual(models.list('opencode').map(m => m.name), ['Alpha 1', 'Zeta 2'])
+  assert.equal(models.standard('opencode'), 'Zeta-2')
+  assert.equal(models.standard('claude'), 'opus')
 })
 
 test('Copilot offers more than Auto only when the plan allows it, and is asked once', async t => {

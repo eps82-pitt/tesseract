@@ -2,7 +2,6 @@
 
 const { saveContext } = require('../src/engine/savings')
 const { askForTitle } = require('../src/engine/titles')
-const { askForReports } = require('../src/engine/reports')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -148,7 +147,7 @@ test('command lines for all four agents with switch on vs off, and no token in a
   assert.equal(JSON.parse(claudeCfg).mcpServers.tesseract.env.ELECTRON_RUN_AS_NODE, '1')
   const cPrompt = JSON.parse(cChild.stdin.read()).message.content
   assert.ok(!cPrompt.includes(cToken))
-  assert.ok(cPrompt.replace(saveContext + askForTitle + askForReports, '').split(/\s+/).length < 220)
+  assert.ok(cPrompt.replace(saveContext + askForTitle, '').split(/\s+/).length < 220)
   assert.match(cPrompt, /hand out work without being asked/)
   cChild.send({ type: 'system', subtype: 'init', session_id: 'abc' })
   await new Promise(done => setTimeout(done, 20))

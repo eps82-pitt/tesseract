@@ -4,9 +4,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { validId } = require('./agents')
 const { short, limit } = require('./parse')
+const { sortEfforts } = require('./savings')
 
 const safeValue = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
-const effortOrder = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 const knownEfforts = /(?:^|-)(?:low|medium|high|xhigh|max)$/i
 const string = value => typeof value === 'string' ? value : ''
 const count = value => Number.isFinite(value) && value > 0 ? value : 0
@@ -49,9 +49,8 @@ function parseModels(text) {
     }
     if (!entry.efforts.includes(effort)) entry.efforts.push(effort)
   }
-  // Gemini lists them in no useful order. Unknown levels go last.
-  const rank = effort => (effortOrder.indexOf(effort) + 1) || Infinity
-  for (const entry of byName.values()) entry.efforts.sort((a, b) => rank(a) === rank(b) ? 0 : rank(a) - rank(b))
+  // Gemini lists them in no useful order.
+  for (const entry of byName.values()) entry.efforts = sortEfforts(entry.efforts)
   return [...byName.values()]
 }
 

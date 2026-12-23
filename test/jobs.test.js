@@ -2,7 +2,6 @@
 
 const { saveContext } = require('../src/engine/savings')
 const { askForTitle } = require('../src/engine/titles')
-const { askForReports } = require('../src/engine/reports')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
@@ -236,7 +235,7 @@ test('prompt only on stdin, constrained environment, same-job resume, throttling
   assert.match(child.file, /cmd.exe$/)
   assert.match(expanded(child), /Bash\(npm test:\*\).*PowerShell\(rtk npm test:\*\)/)
   assert.equal(expanded(child).replace(/ --allowedTools .*(?= --dis)/, ''), '""%MC_LAUNCHER%" -p --output-format stream-json --input-format stream-json --permission-prompt-tool stdio --verbose --permission-mode auto --model opus --effort medium --disallowedTools Agent,Task,AskUserQuestion"')
-  assert.equal(JSON.parse(child.stdin.read()).message.content, prompt + saveContext + askForTitle + askForReports)
+  assert.equal(JSON.parse(child.stdin.read()).message.content, prompt + saveContext + askForTitle)
   assert.equal(child.options.cwd, project)
   assert.equal(child.options.env.MISSION_CONTROL_JOB, id)
   assert.equal(child.options.env.OTHER, 'ok')
@@ -368,7 +367,7 @@ test('attachments survive queued starts and replies, with paths outside the cmd 
   const folder = path.join(dir, id)
   const notePath = path.join(folder, note.id + '.txt')
   const suffix = '\n\nAttached files:\n' + image.name + ': ' + path.join(folder, image.id + '.PNG') + '\nsummary.txt: ' + notePath
-  assert.deepEqual(children[1].prompts, [task.prompt + saveContext + askForTitle + askForReports + suffix])
+  assert.deepEqual(children[1].prompts, [task.prompt + saveContext + askForTitle + suffix])
   assert.deepEqual(children[1].params('turn/start').input[1], { type: 'localImage', path: path.join(folder, image.id + '.PNG') })
   children[1].complete()
   children[1].emit('close', 0)
@@ -517,14 +516,14 @@ test('only app jobs take slots, and changes to maxRunning drain the queue in ord
   assert.equal(api.job(ids[2]).status, 'stopped')
   assert.equal(children.length, 1)
   api.saveSettings({ maxRunning: 2 })
-  assert.equal(JSON.parse(children[1].stdin.read()).message.content, 'two'.repeat(150) + saveContext + askForTitle + askForReports)
+  assert.equal(JSON.parse(children[1].stdin.read()).message.content, 'two'.repeat(150) + saveContext + askForTitle)
   api.saveSettings({ maxRunning: 1 })
   children[0].emit('close', 0)
   assert.equal(children.length, 2)
   children[1].emit('error', Error('Failed'))
-  assert.equal(JSON.parse(children[2].stdin.read()).message.content, 'four' + saveContext + askForTitle + askForReports)
+  assert.equal(JSON.parse(children[2].stdin.read()).message.content, 'four' + saveContext + askForTitle)
   api.saveSettings({ maxRunning: 8 })
-  assert.equal(JSON.parse(children[3].stdin.read()).message.content, 'five' + saveContext + askForTitle + askForReports)
+  assert.equal(JSON.parse(children[3].stdin.read()).message.content, 'five' + saveContext + askForTitle)
 })
 
 test('queued replies restore history and sandbox, queued jobs restart stopped', t => {

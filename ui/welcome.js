@@ -15,10 +15,10 @@ const welcomeView = (() => {
 
   const extras = mode => Object.fromEntries(['grok','perplexity','kimi','opencode'].map(id => [modeKeys[id],mode]));
   const presets = [
-    {name:'Ask when it matters', text:'Agents edit files in your project and ask before risky steps.',
-      values:{claudeMode:'auto',codexMode:'workspace-write',geminiMode:'auto',copilotEdits:true,...extras('edits')}},
     {name:'Read only', text:'Agents look and suggest, but change nothing.',
       values:{claudeMode:'plan',codexMode:'read-only',geminiMode:'plan',copilotEdits:false,...extras('read-only')}},
+    {name:'Ask when it matters', text:'Agents edit files in your project and ask before risky steps.',
+      values:{claudeMode:'auto',codexMode:'workspace-write',geminiMode:'auto',copilotEdits:true,...extras('edits')}},
     {name:'Allow everything', text:'Agents can run, change or delete anything on this computer without asking.', risk:true,
       values:Object.fromEntries(Object.values(modeKeys).map(key => [key,'everything']))}
   ];

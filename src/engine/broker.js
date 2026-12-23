@@ -255,8 +255,7 @@ function createBroker({ data, windows, agents, store, active, models, limits, en
       }
       const readOnly = parentRO || args.readOnly === true
       const catalog = models.list(agentId)
-      // Never one that may charge extra, unless nothing else is on.
-      const model = args.model || (models.options(agentId).find(m => m.on && !m.paid) || catalog[0])?.id
+      const model = args.model || models.standard(agentId)
       const selected = catalog.find(m => m.id === model)
       if (!selected || !models.valid({ agent: agentId, model, effort: args.effort })) {
         return fail('Choose a valid model and effort for ' + names[agentId] + '.')

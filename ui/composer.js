@@ -74,7 +74,6 @@ $('#subagents-toggle').onclick = () => {
   showPicks();
   attempt(() => bridge.saveSettings({subagentsByProject:{[path]:next}}));
 };
-$('#problems').onclick = () => settingsView.open('problems');
 $('#app-update').onclick = () => attempt(() => bridge.restartToUpdate());
 $('#run-command').onclick = () => terminalPanel.runCommand(filter || currentProject);
 projectSelect.onchange = async () => {

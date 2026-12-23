@@ -72,12 +72,6 @@ Two settings per project, both off at first and never taken from an imported fil
 - The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode`, `copilotEdits` or the four in `extra.js`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.js` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
 - **Other folders**: `--add-dir` for Claude, Gemini and Copilot, `sandbox_workspace_write.writable_roots` for Codex and Free models. Folders that no longer exist are skipped.
 
-## Reported problems
-- Every new task asks its agent to end its answer with a line `Tesseract problem: ...` when Tesseract itself gets in its way, not the project or the task (`reports.js`). A line in the answer works for every agent, also read-only ones and subagents. Tasks that start with a slash command are sent as they are.
-- The newest 50 are kept in `<userData>/reports.json`, each text once, and are never sent anywhere. They outlive the task history.
-- A button above Settings shows how many there are and opens Settings > Reported problems: open the task, copy the report, or remove it.
-- A report goes away when any task's answer has a line `Tesseract fixed: <report id>`. The copied text asks for that line.
-
 ## Bridge: `window.mc` (contextIsolation on, nodeIntegration off, sandbox on)
 ```
 state() -> { projects:[{path,name,isGit}], jobs:[Job], agents:[{id,name,available,note}], settings, usage }
@@ -92,7 +86,6 @@ addProject() -> {ok, path?}            // native folder picker
 removeProject(path) -> {ok}            // only forgets it
 openIn(projectPath, 'vscode'|'explorer') -> {ok, error?}
 saveSettings(partial) -> settings      // {claudeMode, theme:'dark'|'light', textSize:'small'|'normal'|'large', notify:boolean, defaultAgent}
-removeReport(id) -> {ok, error?}      // state().reports holds the problems agents reported
 onUpdate(cb) -> unsubscribe            // cb({type:'job', job}) | {type:'state'}
 ```
 usage: `{ today:{claude:{tokens,jobs}, codex:{tokens,jobs}, copilot:{jobs}, gemini:{jobs}} }`. Only report numbers the CLIs really give.
@@ -117,11 +110,12 @@ Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wai
 The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto": `autoEffort` in `savings.js` picks Low, Medium or High from the text of the task, without asking a model. A harder reply can raise it, never lower it. The job keeps the level as `effort` and `autoEffort: true`, and the task shows it.
 - `state().agents[].models: [{id, name, note, efforts:[string]}]`; `start({project, agent, model, effort, prompt})`. Validate model and effort against the list. Replies keep the job's model and effort. Job gains `model`, `effort`, and rows and the panel show the model name.
 - Lists come from each signed-in account, never from a fixed plan table, and the last answer is kept in `models.json` (`askmodels.js`, no model runs). They are asked again at startup (Copilot only once), after an account change and with "Check again" in Settings > Agents > Models.
-- Order in Settings, the menu and the subagent list: strongest first, as on the maker's own model page (`strongestFirst` in `models.js`). A subagent without a chosen model gets the first one that cannot charge extra.
+- Order in Settings, the menu and the subagent list (`inOrder` in `models.js`): "Auto", then type by type with the newest version first. Types go from strongest to lightest, as on the maker's own model page; Copilot, Perplexity and OpenCode offer many makers, so theirs go from A to Z. Efforts always go from low to high (`sortEfforts` in `savings.js`). A subagent without a chosen model gets the first one that cannot charge extra, in the tool's own order where the list is A to Z.
+- Other lists: permissions from most careful to most free, projects and changed files from A to Z, tasks newest first, and actions that remove something last.
 - Every model has a checkbox there (`settings.models['agent/id']`). Older versions and models that may cost extra start off. A model that is off is not in the menu, cannot start a task and is not offered to subagents; replies to earlier tasks still work.
 - Agents that are not installed or signed out are not in the menu or the sidebar. With none ready, the menu offers "Set up agents".
 - claude: the `initialize` answer of Claude Code's stream-json channel, passed as `--model`, efforts via `--effort`. Until it has answered: `opus`, `sonnet`, `fable`, `haiku`. Fable and Mythos start off because Claude Code charges usage credits for them without asking when the plan does not include them. Names carry the version ("Opus 5.6"), and a run that reports a newer model id updates it.
-- codex: read `models_cache.json` in `~/.codex` or the chosen account's folder, entries with `visibility:"list"`, in file order, with only the newest version of each type on at first (6.2 Sol, not 6 Sol) and naming them that way, number first: slug, display_name, description, supported_reasoning_levels[].effort. Pass `-m <slug>` and `-c model_reasoning_effort=<effort>`. Read the file again when it changes. If missing, offer only "Default".
+- codex: read `models_cache.json` in `~/.codex` or the chosen account's folder, entries with `visibility:"list"`, with only the newest version of each type on at first (6.2 Sol, not 6 Sol) and naming them that way, number first: slug, display_name, description, supported_reasoning_levels[].effort. Pass `-m <slug>` and `-c model_reasoning_effort=<effort>`. Read the file again when it changes. If missing, offer only "Default".
 - copilot: "Auto", plus the models its ACP server (`copilot --acp --stdio`, `session/new`) lists on plans that let the user choose. The empty chat this leaves in Copilot's history is removed again, only that one and only while it has no messages.
 - gemini: `agy models`, efforts from low to high.
 Handoffs that Claude makes on its own use the helper's default model.

@@ -6,6 +6,7 @@ const { readJson, writeJson } = require('./store')
 const { askClaude, askCopilot, askExtra } = require('./askmodels')
 const { freeModels, validModelId } = require('./omniroute')
 const { isExtra, freeInOpenCode } = require('./extra')
+const { sortEfforts } = require('./savings')
 
 // Even a locally edited cache must not introduce cmd.exe syntax or CLI switches.
 const safeValue = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
@@ -15,24 +16,30 @@ function clean(items, valid = safeValue) {
   if (!Array.isArray(items)) return []
   return items.filter(item => valid(item?.id)).map(item => ({
     id: item.id, name: label(item.name).slice(0, 60) || item.id, note: '',
-    efforts: Array.isArray(item.efforts) ? item.efforts.filter(safeValue) : [],
+    efforts: Array.isArray(item.efforts) ? sortEfforts(item.efforts.filter(safeValue)) : [],
     ...(item.older === true && { older: true }), ...(item.paid === true && { paid: true })
   }))
 }
 
-// Strongest first, as on each maker's own model page (2026-12-21). Codex already lists its models that way.
+// Strongest first, as on each maker's own model page (2026-12-21).
 const families = {
   claude: ['fable|mythos', 'opus', 'sonnet', 'haiku'],
   gemini: ['neon', 'carbon', 'helium', 'hydrogen', 'argon']
 }
-function strongestFirst(agent, items) {
-  if (!families[agent]) return items
+// These list models of many makers, which are easier to find from A to Z.
+const mixed = ['copilot', 'perplexity', 'opencode']
+// "Auto", then type by type, each with its newest version first. The other tools list their strongest type first.
+function inOrder(agent, items) {
+  const version = m => m.name.match(/\d+(\.\d+)*/)?.[0] || ''
+  const type = m => m.name.replace(version(m), '').toLowerCase()
+  const types = [...new Set(items.map(type))]
+  if (mixed.includes(agent)) types.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
   const rank = m => {
+    if (!families[agent]) return types.indexOf(type(m))
     const at = families[agent].findIndex(names => RegExp(names, 'i').test(m.name))
     return at < 0 ? families[agent].length : at
   }
-  const version = m => m.name.match(/\d+(\.\d+)*/)?.[0] || ''
-  return [...items].sort((a, b) => rank(a) - rank(b) || version(b).localeCompare(version(a), 'en', { numeric: true })
+  return [...items].sort((a, b) => (b.id === 'auto') - (a.id === 'auto') || rank(a) - rank(b) || version(b).localeCompare(version(a), 'en', { numeric: true })
     || /mythos/i.test(a.name) - /mythos/i.test(b.name))
 }
 
@@ -49,7 +56,7 @@ function codexModels(file) {
     if (entry?.visibility !== 'list' || !safeValue(entry.slug)) continue
     const levels = entry.supported_reasoning_levels
     models.push({ id: entry.slug, name: shortName(entry.slug) || label(entry.display_name) || entry.slug, note: label(entry.description),
-      efforts: Array.isArray(levels) ? levels.map(level => level?.effort).filter(safeValue) : [] })
+      efforts: Array.isArray(levels) ? sortEfforts(levels.map(level => level?.effort).filter(safeValue)) : [] })
   }
   return models.length ? models : [{ id: 'default', name: 'Default', note: '', efforts: [] }]
 }
@@ -104,8 +111,8 @@ function createModels(home, jobs, refresh, data) {
     return result
   }
   // Older versions and models that may cost extra are off until the user turns them on.
-  function options(agent) {
-    const items = strongestFirst(agent, all(agent)), chosen = account.chosen()
+  function options(agent, items = inOrder(agent, all(agent))) {
+    const chosen = account.chosen()
     const current = agent === 'codex' ? newest(items) : ['grok', 'perplexity', 'kimi'].includes(agent) && newest(items, 'name')
     return items.map(item => {
       const older = current ? !current.includes(item) : !!item.older
@@ -114,6 +121,9 @@ function createModels(home, jobs, refresh, data) {
     })
   }
   const list = agent => options(agent).filter(m => m.on).map(({ id, name, note, efforts }) => ({ id, name, note, efforts }))
+  // For a subagent without a chosen model: never one that may charge extra, unless nothing else is on.
+  // A to Z says nothing about strength, so there the tool's own first model counts.
+  const standard = agent => (options(agent, mixed.includes(agent) ? all(agent) : undefined).find(m => m.on && !m.paid) || list(agent)[0])?.id
   const shown = item => list(item.agent).some(m => m.id === item.model)
   // Older versions stay valid so replies to earlier jobs keep their model.
   function all(agent) {
@@ -158,7 +168,7 @@ function createModels(home, jobs, refresh, data) {
     const item = all('claude').find(m => m.id === job.model)
     if (item && job.agent === 'claude' && safeValue(job.reportedModel)) rename(item, job.reportedModel)
   }
-  return { list, options, shown, valid, reported, load,
+  return { list, options, standard, shown, valid, reported, load,
     connect(links) { account = links },
     start() { fs.watchFile(file, { persistent: false }, refresh) },
     close() { fs.unwatchFile(file, refresh) }

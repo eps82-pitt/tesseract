@@ -24,7 +24,6 @@ const { createApprovals, localSettings, listRules, removeRule } = require('./app
 const { createTalk } = require('./talk')
 const { importedInstruction } = require('./gemini')
 const { createBroker, subagentPrompt } = require('./broker')
-const { askForReports, createReports } = require('./reports')
 const { askForTitle } = require('./titles')
 const { appendMessage } = require('./conversation')
 const { detectStall } = require('./stuck')
@@ -47,7 +46,6 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
   env = cleanEnv(Object.fromEntries(Object.keys(env).filter(allow).map(key => [key, env[key]])))
   const store = createStore(data)
   const { jobs, sessions } = store
-  const reports = createReports(data)
   const refresh = () => update({ type: 'state' })
   const models = createModels(home, jobs, refresh, data)
   const detected = detect(env, windows)
@@ -430,7 +428,6 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
     if (!reply && !job.prompt.startsWith('/')) {
       if (values.saveUsage) prompt += saveContext + (job.subagent ? helperContext : '')
       if (!job.subagent && job.agent !== 'gemini') prompt += askForTitle
-      prompt += askForReports
     }
     if (job.agent === 'free') environment = omni.childEnv(environment)
     if (job.worktree) Object.assign(environment, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.longpaths', GIT_CONFIG_VALUE_0: 'true' })
@@ -539,7 +536,6 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       }
       persist(job)
       taskChanged(job)
-      if (reports.read(job, { version: appVersion, readOnly })) refresh()
       notifyWaiters(job.id)
       completed(job)
       drain()
@@ -756,14 +752,13 @@ function createEngine({ data, home, spawn, execFile, env = process.env, windows 
       catch { return fail('Could not clear all finished tasks. Check the history folder.') }
       finally { refresh() }
     },
-    removeReport: reports.remove,
     searchJobs: store.searchJobs,
     state() {
       return {
         projects: config.list(), jobs: [...jobs.values()].sort((a, b) => b.lastActivity.localeCompare(a.lastActivity)).map(outline),
         settings: structuredClone(values), usage: { ...usage(jobs.values()), limits: limits.state() },
         appUpdate: updater?.state() || { ready: false, text: 'Updates work in the installed app.' },
-        reports: reports.list(), shells: detected.shells.map(describe), editors: detected.editors.map(describe), packaged,
+        shells: detected.shells.map(describe), editors: detected.editors.map(describe), packaged,
         agents: agents.map(({ id, name, available, note }) => ({
           id, name, ...(id === 'free' && available && !omni.hasKey()
             ? { available: false, note: 'Not set up yet' } : { available, note }), enabled: enabled(id), models: models.list(id),

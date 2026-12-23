@@ -17,8 +17,7 @@ const settingsView = (() => {
     { id: 'appearance', label: 'Appearance', icon: 'palette', keywords: 'theme dark light system windows accent color colour density compact comfortable text size' },
     { id: 'terminal', label: 'Terminal and editor', icon: 'terminal', keywords: 'shell powershell cmd bash font size editor vscode cursor visual studio explorer open in' },
     { id: 'shortcuts', label: 'Shortcuts', icon: 'key', keywords: 'keyboard hotkey binding keybind reset' },
-    { id: 'history', label: 'History and updates', icon: 'history', keywords: 'tasks retention clear export import json about version update' },
-    { id: 'problems', label: 'Reported problems', icon: 'question', keywords: 'report bug issue error fix agents' }
+    { id: 'history', label: 'History and updates', icon: 'history', keywords: 'tasks retention clear export import json about version update' }
   ];
 
   const DEFAULT_SHORTCUTS = {
@@ -317,9 +316,9 @@ const settingsView = (() => {
       help();
     };
     const claudeSel = makeSelect([
+      { value: 'plan', label: 'Plan only' },
       { value: 'auto', label: 'Automatic' },
       { value: 'acceptEdits', label: 'Allow file edits' },
-      { value: 'plan', label: 'Plan only' },
       allowAll
     ], s.claudeMode, 'Claude permissions', nextId('claude'));
     const claudeRow = makeRow('Claude', '', claudeSel, { forId: claudeSel.id });
@@ -338,8 +337,8 @@ const settingsView = (() => {
     permGroup.append(claudeRow);
 
     const codexSel = makeSelect([
-      { value: 'workspace-write', label: 'Allow edits in project folder' },
       { value: 'read-only', label: 'Read only' },
+      { value: 'workspace-write', label: 'Allow edits in project folder' },
       allowAll
     ], s.codexMode, 'Codex permissions', nextId('codex'));
     const codexRow = makeRow('Codex', '', codexSel, { forId: codexSel.id });
@@ -355,9 +354,9 @@ const settingsView = (() => {
     permGroup.append(codexRow);
 
     const geminiSel = makeSelect([
+      { value: 'plan', label: 'Plan only' },
       { value: 'auto', label: 'Automatic' },
       { value: 'accept-edits', label: 'Allow file edits' },
-      { value: 'plan', label: 'Plan only' },
       allowAll
     ], s.geminiMode, 'Gemini permissions', nextId('gemini'));
     const geminiRow = makeRow('Gemini', '', geminiSel, { forId: geminiSel.id });
@@ -376,8 +375,8 @@ const settingsView = (() => {
     permGroup.append(geminiRow);
 
     const copilotSel = makeSelect([
-      { value: 'true', label: 'Allow file edits' },
       { value: 'false', label: 'Read only' },
+      { value: 'true', label: 'Allow file edits' },
       allowAll
     ], String(s.copilotEdits), 'Copilot permissions', nextId('copilot'));
     const copilotRow = makeRow('Copilot', '', copilotSel, { forId: copilotSel.id });
@@ -395,7 +394,7 @@ const settingsView = (() => {
     for (const id of ['grok', 'perplexity', 'kimi', 'opencode']) {
       const agent = data.agents.find(a => a.id === id), key = modeKeys[id];
       if (!agent?.available) continue;
-      const sel = makeSelect([{ value: 'edits', label: 'Allow file edits' }, { value: 'read-only', label: 'Read only' }, allowAll],
+      const sel = makeSelect([{ value: 'read-only', label: 'Read only' }, { value: 'edits', label: 'Allow file edits' }, allowAll],
         s[key], agent.name + ' permissions', nextId(id));
       const row = makeRow(agent.name, ' ', sel, { forId: sel.id });
       const help = () => {
@@ -453,6 +452,7 @@ const settingsView = (() => {
     for (let n = 50; n <= 95; n += 5) warnOpts.push({ value: String(n), label: n + '%' });
     if (s.warnAt !== 'off' && !warnOpts.some(o => o.value === String(s.warnAt))) {
       warnOpts.push({ value: String(s.warnAt), label: s.warnAt + '%' });
+      warnOpts.sort((a, b) => (Number(a.value) || 0) - (Number(b.value) || 0));
     }
     const warnSel = makeSelect(warnOpts, String(s.warnAt ?? 80), 'Limit warning threshold', nextId('warn'));
     const warnRow = makeRow('Warn at limit', 'Notify once per agent, window and reset period.', warnSel, { forId: warnSel.id });
@@ -1063,38 +1063,6 @@ const settingsView = (() => {
     container.append(section);
   }
 
-  function renderProblems(container) {
-    const section = create('div', 'settings-section');
-    section.append(create('h2', '', 'Reported problems'),
-      create('p', 'muted', 'Agents report here when Tesseract itself gets in their way. Reports stay on this computer.'));
-    const group = create('div', 'settings-group');
-    const reports = data.reports || [];
-    if (!reports.length) group.append(create('p', 'muted', 'No problems reported.'));
-    for (const r of reports) {
-      const agent = data.agents.find(a => a.id === r.agent)?.name || r.agent;
-      const row = makeRow(agent + ' · ' + new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), r.title, null);
-      row.dataset.search += ' ' + r.text.toLowerCase();
-      const text = create('p', 'report-text', r.text);
-      const actions = create('div', 'settings-row-ctrl');
-      const copy = makeButton('Copy', '', async () => {
-        const details = 'Tesseract ' + (r.version || '') + ', ' + agent + ' (' + r.model + ')' + (r.readOnly ? ', read-only' : '');
-        if (await attempt(async () => { await navigator.clipboard.writeText('Problem in Tesseract:\n' + r.text + '\n\n' + details +
-          '\n\nOnce this is fixed and checked, end your answer with this line:\nTesseract fixed: ' + r.id); return true; }, false, row.errorBox)) write(copy, 'Copied');
-      });
-      if (jobs.has(r.task)) actions.append(makeButton('Open task', '', () => { close(); openTask(r.task); }));
-      actions.append(copy, makeButton('Remove', '', async () => {
-        if (!(await attempt(() => bridge.removeReport(r.id), false, row.errorBox))?.ok) return;
-        await refresh();
-        renderSection();
-        panelEl.focus({ preventScroll: true });
-      }));
-      row.ctrlWrap.replaceWith(text, actions);
-      group.append(row);
-    }
-    section.append(group);
-    container.append(section);
-  }
-
   function drawVersions(list, appVer, info, errorBox, btn) {
     const onUpdated = () => loadVersions(list, appVer, errorBox, btn);
     appVer.replaceChildren(
@@ -1177,8 +1145,7 @@ const settingsView = (() => {
       appearance: renderAppearance,
       terminal: renderTerminal,
       shortcuts: renderShortcuts,
-      history: renderHistory,
-      problems: renderProblems
+      history: renderHistory
     };
     (renderers[activeSection] || accountsSection.render)(panelEl);
     const q = searchEl.value.trim().toLowerCase();

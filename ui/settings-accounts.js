@@ -229,13 +229,6 @@ const accountsSection = (() => {
       () => runAccount({ agent: row.agent, action: 'signin', profile: row.active || 'default' }));
     actions.append(signIn);
 
-    if (!['copilot', 'kimi'].includes(row.agent) && row.state === 'connected') {
-      actions.append(makeButton('Sign out', '', async () => {
-        if (!await decide('Sign out of ' + row.name + '?',
-          'Opens the terminal to run ' + row.name + '’s own sign-out command.', 'Sign out')) return;
-        runAccount({ agent: row.agent, action: 'signout', profile: row.active || 'default' });
-      }));
-    }
     top.append(actions);
     cardEl.append(top);
 
@@ -253,6 +246,13 @@ const accountsSection = (() => {
           const sign = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'signin', profile: res.profile.id }));
           if (sign?.ok && sign.id) terminalPanel.attach(sign, reload);
         }
+      }));
+    }
+    if (!['copilot', 'kimi'].includes(row.agent) && row.state === 'connected') {
+      actions.append(makeButton('Sign out', '', async () => {
+        if (!await decide('Sign out of ' + row.name + '?',
+          'Opens the terminal to run ' + row.name + '’s own sign-out command.', 'Sign out')) return;
+        runAccount({ agent: row.agent, action: 'signout', profile: row.active || 'default' });
       }));
     }
     // With one account there is nothing to choose.

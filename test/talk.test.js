@@ -307,17 +307,8 @@ for (const agent of ['copilot', 'codex']) {
   })
 }
 
-test('a problem with Tesseract in the answer of a read-only agent is reported, and a slash command stays as it is', t => {
-  const { start, api, project, children } = setup(t, { geminiMode: 'plan' })
-  const { id, child } = start('gemini')
-  assert.match(child.prompts[0], /work[^]*"Tesseract problem:"/)
-  child.say('Reviewed.\n\nTesseract problem: I cannot list files.')
-  child.complete()
-  child.emit('close', 0)
-  const [report] = api.state().reports
-  assert.deepEqual([report.text, report.task, report.agent, report.readOnly], ['I cannot list files.', id, 'gemini', true])
-  assert.equal(api.removeReport(report.id).ok, true)
-  assert.deepEqual(api.state().reports, [])
+test('a slash command is sent as it is', t => {
+  const { api, project, children } = setup(t)
   api.start({ project, agent: 'copilot', model: 'auto', prompt: '/review' })
   assert.equal(children.at(-1).prompts[0], '/review')
 })

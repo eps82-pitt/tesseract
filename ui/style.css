@@ -860,7 +860,6 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 }
 
 /* Other folders in the project settings */
-.report-text { flex:1 1 100%; margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
 .folder-list { display:grid; gap:6px; justify-items:start }
 .folder-list>div { display:flex; align-items:center; gap:8px; max-width:100% }
 .folder-list span, .folder-list code { overflow-wrap:anywhere }
