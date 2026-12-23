@@ -1,6 +1,6 @@
 //! The engine: starts tasks, follows them, and answers the interface.
 use crate::broker::{Broker, Lead, PROMPT};
-use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, cli_name, is_agent}, conversation::append_message,
+use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, is_agent}, conversation::append_message,
     extra::{self, EXTRA, is_extra, mode_key}, fail, is_ok, job::{add_step, create_job, finish, limit},
     js::{self, date_value, delete, matches, now, now_ms, text, truthy}, json,
     proc::{Running, ToolOptions, Utf8, kill_tree, launch, run_tool}, re,
@@ -9,9 +9,9 @@ use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, c
 use chrono::{Duration as Days, Local, TimeZone};
 use config::{limits::{self, Limits}, models::{Account, Load, Models}, notifications::Notifications, settings::{Settings, project_path}};
 use indexmap::IndexMap;
-use services::{services::{Links, Services}, update::Updater};
+use services::{http, keys::{Cipher, UserCipher}, services::{Options as ServiceOptions, Services}, update::Updater};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -22,7 +22,7 @@ use talk::{Host, approvals::{self, ApprovalOptions, Approvals}, gemini::imported
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, spawn_local};
-use work::{Later, attachments::{Attached, Attachments}, copies::{Copies, CopyLinks}, desktop::{Desktop, Detected, detect}, files::Files, git::Git};
+use work::{Later, attachments::{Attached, Attachments}, copies::{Copies, CopiesOptions}, desktop::{Desktop, DesktopOptions, detect}, files::Files, git::Git};
 
 /// What the window offers the engine.
 pub struct Hooks {
@@ -97,6 +97,7 @@ struct Waiting {
 pub struct Engine {
     me: Weak<Engine>,
     home: PathBuf,
+    data: PathBuf,
     env: Env,
     hooks: Hooks,
     packaged: bool,
@@ -106,7 +107,6 @@ pub struct Engine {
     models: Rc<Models>,
     config: Rc<Settings>,
     notices: Rc<Notifications>,
-    detected: Rc<Detected>,
     desktop: Rc<Desktop>,
     services: Rc<Services>,
     limits: Rc<Limits>,
@@ -189,15 +189,22 @@ impl Engine {
         let refresh: Rc<dyn Fn()> = { let update = hooks.update.clone(); Rc::new(move || update(json!({ "type": "state" }))) };
         let store = Store::new(&data).map_err(|e| e.to_string())?;
         let models = Models::new(&home, &store.all(), refresh.clone(), &data);
-        let detected = Rc::new(detect(&user_env));
-        let ids = |list: Vec<Value>| list.iter().map(|i| text(i, "id").to_string()).collect::<Vec<_>>();
-        let config = Settings::new(&data, &home, models.clone(), &ids(detected.shells()), &ids(detected.editors())).map_err(|e| e.to_string())?;
+        let detected = detect(&user_env);
+        let shells: Vec<String> = detected.shells.iter().map(|s| s.id.into()).collect();
+        let editors: Vec<String> = detected.editors.iter().map(|e| e.id.into()).collect();
+        let config = Settings::new(&data, &home, models.clone(), &shells, &editors).map_err(|e| e.to_string())?;
         let notices = { let notify = hooks.notify.clone(); Notifications::new(&data, config.clone(), store.clone(), Box::new(move |n| notify(n))) };
-        let desktop = Desktop::new(&data, env.clone(), user_env.clone(), hooks.update.clone(), hooks.open_folder.clone(), detected.clone());
-        let services = Services::new(Links {
+        let desktop = Desktop::new(DesktopOptions { env: env.clone(), user_env: user_env.clone(), data: data.clone(), detected, update: hooks.update.clone(), pty: None,
+            open_folder: { let open = hooks.open_folder.clone(); Rc::new(move |folder| { let ok = open(&folder); Box::pin(async move { if ok { String::new() } else { "Could not open this folder.".into() } }) }) } });
+        let cipher: Rc<dyn Cipher> = Rc::new(UserCipher { data: data.clone() });
+        let fetch = http::fetch();
+        let services = Services::new(ServiceOptions {
             data: data.clone(), home: home.clone(), env: env.clone(), agents: agents.clone(), store: store.clone(), models: models.clone(),
-            app_version: app_version.clone(), refresh: refresh.clone(),
-            interactive: { let desktop = desktop.clone(); Rc::new(move |c, title, done| desktop.interactive(c.file.as_deref(), &c.args, &c.env, title, done)) },
+            app_version: app_version.clone(), refresh: refresh.clone(), cipher, fetch: fetch.clone(),
+            interactive: { let desktop = desktop.clone(); Rc::new(move |c, title, done| {
+                let done = Cell::new(Some(done));
+                desktop.interactive(c.file.as_deref(), &c.args, &c.env, title, Rc::new(move |code| if let Some(done) = done.take() { done(code as i32) }))
+            }) },
             is_local_only: hooks.is_local_only.clone(), open_dashboard: hooks.open_dashboard.clone(),
             switched: Rc::new(linked!(|e, agent: &str| e.switched(agent), ())),
             load_models: Rc::new(linked!(|e, agent: &str| e.load_models_soon(agent, false), ())),
@@ -212,7 +219,7 @@ impl Engine {
             codex_home: { let services = services.clone(); Box::new(move || services.profile_env("codex", None).ok()?.get("CODEX_HOME").map(String::from)) },
         });
         let limits = Limits::new(limits::Options {
-            github: services.file("github"),
+            github: services.files.borrow().get("github").cloned(),
             window_open: { let open = hooks.window_open.clone(); Box::new(move || open()) },
             refresh: Box::new(linked!(|e| { e.notices.check(&e.limits.state()); e.refresh() }, ())),
             ask_claude: Some(Box::new(linked!(|e, account: String| Box::pin(async move { e.ask_claude(&account).await }), Box::pin(async { None })))),
@@ -222,17 +229,16 @@ impl Engine {
             enabled: Box::new(linked!(|e, agent: &str| e.is_enabled(agent), true)),
             ..limits::Options::new(data.clone(), home.clone(), env.clone())
         });
-        let updater = installed.then(|| Updater::new(&data, &app_version, refresh.clone()));
+        let updater = installed.then(|| Updater::new(&data, fetch.clone(), &app_version, { let refresh = refresh.clone(); Box::new(move || refresh()) }));
         let git = Git::new(env.clone());
-        let copies = Copies::new(&data, env.clone(), store.clone(), git.clone(), CopyLinks {
-            has_project: { let config = config.clone(); Rc::new(move |p| config.has_project(p)) },
-            values: { let config = config.clone(); Rc::new(move || config.values()) },
-            refresh: refresh.clone(),
-        });
+        let copies = Copies::new(CopiesOptions { data: data.clone(), env: env.clone(), store: store.clone(), git: git.clone(), refresh: refresh.clone(),
+            is_project: { let config = config.clone(); Rc::new(move |p| config.has_project(p)) },
+            project_values: { let config = config.clone(); Rc::new(move |p| config.with(|v| v["projects"][p].clone())) },
+            value: { let config = config.clone(); Rc::new(move |key| config.get(key)) } });
         let attachments = Attachments::new(&data, hooks.pick_files.clone());
         let engine = Rc::new_cyclic(|me| Engine {
-            me: me.clone(), home: home.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
-            config, notices, detected, desktop, services, limits, updater, git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
+            me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
+            config, notices, desktop, services, limits, updater, git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
             active: Default::default(), queued: Default::default(), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
         });
@@ -240,7 +246,7 @@ impl Engine {
         let lead: Weak<dyn Lead> = engine.me.clone();
         let _ = engine.broker.set(Broker::new(&data, store.clone(), lead, Duration::from_secs(45)));
         let me = engine.me.clone();
-        let _ = engine.watcher.set(Watcher::new(&home, store.clone(), Box::new(move |job, old| if let Some(e) = me.upgrade() { e.watched(job, old) })));
+        let _ = engine.watcher.set(Watcher::new(&home, store.clone(), Box::new(move |job, old| if let Some(e) = me.upgrade() { e.watched(job.as_ref(), old.as_ref()) })));
         for job in store.all() {
             let job = job.borrow();
             if text(&job, "source") == "app" && text(&job, "status") == "queued" && !text(&job, "notBefore").is_empty() {
@@ -348,7 +354,7 @@ impl Engine {
         let mut env = self.env.with(&profile).with(&self.extra_env(agent, "read-only"));
         env.set("MISSION_CONTROL_JOB", "usage");
         env.set("MISSION_CONTROL_HANDOFF", "off");
-        let result = self.models.load(agent, Load { file: self.services.file(agent), env }, force).await;
+        let result = self.models.load(agent, Load { file: self.services.files.borrow().get(agent).cloned(), env }, force).await;
         let Some(result) = result.filter(|_| agent == "copilot" || is_extra(agent)) else { return };
         // Copilot has no command that says whether it is signed in.
         let state = if truthy(&result["signedOut"]) { "signed-out" }
@@ -364,7 +370,7 @@ impl Engine {
         let mut env = self.env.with(&self.services.profile_env("claude", Some(account)).ok()?);
         env.set("MISSION_CONTROL_JOB", "usage");
         let args = ["-p", "--output-format", "json", "--no-session-persistence"].map(String::from);
-        let options = ToolOptions { env, cwd: self.desktop.data().into(), timeout: Duration::from_secs(30), max: 1024 * 1024, input: Some(b"/usage".to_vec()) };
+        let options = ToolOptions { env, cwd: self.data.clone(), timeout: Duration::from_secs(30), max: 1024 * 1024, input: Some(b"/usage".to_vec()) };
         let output = run_tool(&file, &args, options).await.unwrap_or_else(|e| e.stdout);
         // Signed out or an older version: usage stays unknown.
         serde_json::from_str::<Value>(&output).ok()?["result"].as_str().map(String::from)
@@ -609,7 +615,7 @@ impl Engine {
         let last = info[text(job, "agent")]["windows"].as_array().into_iter().flatten()
             .filter(|w| w["usedPercent"].as_f64().is_some_and(|n| n >= 100.0)).map(|w| text(w, "resetsAt").to_string()).max();
         if let Some(last) = last {
-            return json!(last);
+            return if last.is_empty() { Value::Null } else { json!(last) };
         }
         let Some(found) = matches(re!(r"resets at (\d+):(\d+) (AM|PM)"), text(job, "result")) else { return Value::Null };
         let number = |i: usize| found[i].as_deref().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
@@ -649,8 +655,7 @@ impl Engine {
             target["continuations"] = if automatic { json!(next) } else { json!(old["continuations"].as_i64().unwrap_or(0)) };
             truthy(&target["retry"])
         };
-        // A task that was started again and has a session by now goes on in it.
-        let reply = (!(retry && again)).then(|| CONTINUATION.to_string());
+        let reply = (!retry).then(|| CONTINUATION.to_string());
         let result = self.enqueue(&target, reply, json!([]));
         if is_ok(&result) && again {
             self.end_limit(job);
@@ -856,11 +861,10 @@ impl Engine {
         let (model, effort) = if legacy { ("", "") } else { (text(&row, "model"), text(&row, "effort")) };
         let session = self.store.session(&id);
         let folder = files.first().and_then(|f| f.path.parent()).map(|p| p.to_string_lossy().into_owned());
-        // Gemini and Copilot see only the chosen folders, all others get attachments this way too.
         let args = agents::command(&agent, &options, session.as_deref(), model, effort, folder.as_deref(), &tool)?;
         prompt += &attached_files(&files);
         let cwd = text(&row, if in_copy { "folder" } else { "project" }).to_string();
-        let child = launch(&file, &args, Path::new(&cwd), &env).map_err(|_| FAILED)?;
+        let child = launch(&file, &args, Path::new(&cwd), &env).map_err(|e| if e == "Invalid command argument" { e } else { FAILED.into() })?;
         self.attachments.sent(&files);
 
         let read_only = self.read_only(&row);
@@ -927,13 +931,13 @@ impl Engine {
         let (rules_for, save_for) = ((project.clone(), agent.clone()), (project, agent.clone()));
         let (pid, env) = (proc.pid.get(), self.env.clone());
         Talk::new(TalkOptions {
-            name: agents::name(&agent).unwrap_or("").into(), agent, stdin: child.stdin.clone(), cwd, session, server, read_only, show, settings,
+            name: agents::name(&agent).unwrap_or("").into(), agent, stdin: child.stdin.clone(), cwd, session, server: (!server.is_null()).then_some(server), read_only, show, settings,
             everything: truthy(&options["everything"]),
-            can_read_instruction: Rc::new(move |file| task.as_ref().is_some_and(|t| t.contains(file)) && imported_instruction(&home, file)),
-            rules: Rc::new(move || saved_commands(&config, &rules_for.0).iter().filter(|r| text(r, "agent") == rules_for.1).map(|r| text(r, "command").to_string()).collect()),
-            save_rule: Rc::new(move |command| me.upgrade().map_or_else(|| fail("Tesseract is closing."), |e| e.save_command(&save_for.0, &save_for.1, command))),
-            stop: Rc::new(move || { let env = env.clone(); spawn_local(async move { kill_tree(pid, &env).await }); }),
-            ..Default::default()
+            can_read_instruction: Some(Box::new(move |file| task.as_ref().is_some_and(|t| t.contains(file)) && imported_instruction(&home, file))),
+            rules: Box::new(move || saved_commands(&config, &rules_for.0).iter().filter(|r| text(r, "agent") == rules_for.1).map(|r| text(r, "command").to_string()).collect()),
+            save_rule: Box::new(move |command| me.upgrade().map_or_else(|| fail("Tesseract is closing."), |e| e.save_command(&save_for.0, &save_for.1, command))),
+            stop: Box::new(move || { let env = env.clone(); spawn_local(async move { kill_tree(pid, &env).await }); }),
+            wait: None,
         })
     }
     fn events(self: &Rc<Self>, job: &Job, id: &str, agent: &str, host: Rc<dyn Host>, sanitize: Option<Rc<dyn Fn(&str) -> String>>) -> Events {
@@ -1130,20 +1134,20 @@ impl Engine {
             return true;
         }
         self.broker().revoke(id);
-        // Its own program first, so it cannot start others while they are being stopped.
-        let stopped = if self.queued.borrow().contains_key(id) {
-            self.end_waiting(id, None);
-            self.broker().notify();
-            true
-        } else {
+        // Without its token it cannot start others while everything is being stopped at the same time.
+        let own = async {
+            if self.queued.borrow().contains_key(id) {
+                self.end_waiting(id, None);
+                self.broker().notify();
+                return true;
+            }
             let proc = self.active.borrow().get(id).cloned();
             match proc {
                 Some(proc) => self.kill(&proc).await,
                 None => false,
             }
         };
-        self.stop_children(id, seen).await;
-        stopped
+        tokio::join!(biased; self.stop_children(id, seen), own).1
     }
     async fn kill(&self, proc: &Rc<Proc>) -> bool {
         proc.stopping.set(true);
@@ -1211,7 +1215,7 @@ impl Engine {
         }
         let in_copy = own["branchPerTask"].as_bool().unwrap_or(values["branchPerTask"] == true) && Path::new(project).join(".git").exists();
         if in_copy {
-            let copy = self.copies.create(&row, input["confirmed"] == true).await;
+            let copy = self.copies.create(row.clone(), input["confirmed"] == true).await;
             if !is_ok(&copy) {
                 return copy;
             }
@@ -1267,8 +1271,8 @@ impl Engine {
     async fn import_settings(self: &Rc<Self>) -> Value {
         const FAILED: &str = "Could not import settings. Choose a valid settings JSON file.";
         let body = match (self.hooks.read_import)().await {
-            Ok(Some(body)) => body,
-            Ok(None) => return fail("Import cancelled."),
+            Ok(Some(body)) if !body.is_empty() => body,
+            Ok(_) => return fail("Import cancelled."),
             Err(_) => return fail(FAILED),
         };
         let Ok(mut input) = serde_json::from_str::<Value>(body.trim_start_matches('\u{feff}')) else { return fail(FAILED) };
@@ -1318,9 +1322,10 @@ impl Engine {
                 "connected": account == "connected", "options": options })
         }).collect();
         let update = self.updater.as_ref().map_or_else(|| json!({ "ready": false, "text": "Updates work in the installed app." }), |u| u.state());
-        let describe = |list: Vec<Value>| list.iter().map(|i| json!({ "id": i["id"], "name": i["name"] })).collect::<Vec<_>>();
+        let shells: Vec<Value> = self.desktop.detected.shells.iter().map(|s| json!({ "id": s.id, "name": s.name })).collect();
+        let editors: Vec<Value> = self.desktop.detected.editors.iter().map(|e| json!({ "id": e.id, "name": e.name })).collect();
         json!({ "projects": self.config.list(), "jobs": jobs, "settings": self.config.values(), "usage": used, "appUpdate": update,
-            "shells": describe(self.detected.shells()), "editors": describe(self.detected.editors()), "packaged": self.packaged, "agents": agents })
+            "shells": shells, "editors": editors, "packaged": self.packaged, "agents": agents })
     }
     fn open_job(&self, id: &str) -> Value {
         *self.open.borrow_mut() = id.into();
@@ -1491,10 +1496,10 @@ impl Engine {
             "openIn" => self.desktop.open_in(id, second).await,
             "saveSettings" => self.save_settings(input)?,
             "termOpen" => self.desktop.term_open(input, &self.config.values()),
-            "termInput" => self.desktop.terminals().term_input(input),
-            "termResize" => self.desktop.terminals().term_resize(input),
-            "termClose" => self.desktop.terminals().term_close(id).await,
-            "terminals" => json!(self.desktop.terminals().terminals()),
+            "termInput" => self.desktop.terminals.term_input(input),
+            "termResize" => self.desktop.terminals.term_resize(input),
+            "termClose" => self.desktop.terminals.term_close(id),
+            "terminals" => self.desktop.terminals.terminals(),
             "files" => self.workspace.files(id).await,
             "readFile" => self.workspace.read_file(id, second),
             "writeFile" => self.workspace.write_file(input),

@@ -4,3 +4,4 @@ dist/
 review.md
 ui/.edge-check/
 target/
+crates/app/gen/

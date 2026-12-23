@@ -48,7 +48,7 @@ pub fn open_at_login(on: bool, program: &Path) {
 
 /// Turns off what belongs to a browser and not to this app: its menu, its shortcuts and every permission.
 pub fn quiet_browser(window: &WebviewWindow) {
-    use webview2_com::{Microsoft::Web::WebView2::Win32::*, PermissionRequestedEventHandler};
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, MoveFocusRequestedEventHandler, PermissionRequestedEventHandler};
     use windows::core::Interface;
     let _ = window.with_webview(|webview| {
         // SAFETY: called on the thread that owns the web view, as WebView2 requires.
@@ -64,6 +64,16 @@ pub fn quiet_browser(window: &WebviewWindow) {
                 core.add_PermissionRequested(&PermissionRequestedEventHandler::create(Box::new(|_, args| {
                     if let Some(args) = args {
                         args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                    }
+                    Ok(())
+                })), &mut token)?;
+                // Tab goes round inside the page: there is nothing else in the window to reach.
+                webview.controller().add_MoveFocusRequested(&MoveFocusRequestedEventHandler::create(Box::new(|controller, args| {
+                    if let (Some(controller), Some(args)) = (controller, args) {
+                        let mut reason = COREWEBVIEW2_MOVE_FOCUS_REASON::default();
+                        args.Reason(&mut reason)?;
+                        controller.MoveFocus(reason)?;
+                        args.SetHandled(true)?;
                     }
                     Ok(())
                 })), &mut token)

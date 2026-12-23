@@ -9,7 +9,7 @@ path = "src/main.rs"
 
 [features]
 # Only for the real-app checks: a throwaway home folder and a debugging port, both from the environment.
-checks = []
+checks = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = "2"

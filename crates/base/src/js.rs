@@ -157,7 +157,7 @@ pub fn compare_names(a: &str, b: &str) -> Ordering {
             (None, _) => return Ordering::Less,
             (_, None) => return Ordering::Greater,
             (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
-                let mut take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
                     let mut digits = String::new();
                     while let Some(c) = it.next_if(char::is_ascii_digit) {
                         digits.push(c);

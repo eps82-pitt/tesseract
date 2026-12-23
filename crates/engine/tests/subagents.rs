@@ -1,0 +1,434 @@
+//! Tasks that start other agents, over the real pipe.
+mod common;
+use base::{js, savings::SAVE_CONTEXT, titles::ASK_FOR_TITLE};
+use common::*;
+use engine::subagents::{call_pipe, mcp};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// A running main task and its connection.
+struct Lead {
+    id: String,
+    child: Rc<Child>,
+    pipe: String,
+    token: String,
+}
+async fn lead(f: &Fixture, app: &App, mut choice: Value) -> Lead {
+    choice["subagents"] = json!(true);
+    let id = app.start(choice).await;
+    let child = f.child(&id).await;
+    let (pipe, token) = (child.env("MC_SUBAGENT_PIPE").to_string(), child.env("MC_SUBAGENT_TOKEN").to_string());
+    Lead { id, child, pipe, token }
+}
+impl Lead {
+    async fn call(&self, call: &str, args: Value) -> Value {
+        call_pipe(&self.pipe, &self.token, call, &args).await
+    }
+    async fn list(&self) -> Value {
+        self.call("list_subagents", json!({})).await["result"].take()
+    }
+    async fn begin(&self, agent: &str, more: Value) -> Value {
+        let mut args = json!({ "agent": agent, "title": "Helper", "task": "Do focused work" });
+        js::assign(&mut args, more);
+        self.call("start_subagent", args).await
+    }
+    async fn sub(&self, agent: &str) -> String {
+        let result = self.begin(agent, json!({})).await;
+        assert_eq!(result["ok"], true, "{result}");
+        text(&result["result"], "id").into()
+    }
+}
+
+#[test]
+fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
+    run(|f| async move {
+        let app = f.open();
+        let copilot = json!({ "agent": "copilot", "model": "auto" });
+        for choice in [claude(), codex(), copilot.clone()] {
+            let id = app.start(choice).await;
+            let child = f.child(&id).await;
+            assert_eq!((child.env("MC_SUBAGENT_TOKEN"), child.env("MC_SUBAGENT_PIPE")), ("", ""));
+            assert!(!child.line().contains("tesseract"), "{}", child.line());
+            app.one("stop", json!(id)).await;
+        }
+        let l = lead(&f, &app, claude()).await;
+        assert_eq!(l.token.len(), 64);
+        let config = std::fs::read_to_string(f.data.join("subagents-claude.json")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&config).unwrap(), json!({ "mcpServers": { "tesseract": { "command": "tesseract.exe", "args": ["--subagent-tool"] } } }));
+        let said = l.child.prompt().await;
+        assert!(said.starts_with("Subagents are enabled: ") && said.contains("whichever that is, your own agent and model included"));
+        assert!(said.replace(SAVE_CONTEXT, "").replace(ASK_FOR_TITLE, "").split_whitespace().count() < 220);
+        assert!(!l.child.line().contains(&l.token) && !said.contains(&l.token) && !config.contains(&l.token));
+        assert!(l.child.line().contains("--mcp-config ") && l.child.line().contains("--allowedTools mcp__tesseract__list_subagents,"));
+        l.child.send(json!({ "type": "system", "session_id": "abc" }));
+        l.child.exit(0);
+        until!(app.status(&l.id).await != "running");
+        app.reply(&l.id, "and more").await;
+        let next = f.turn(&l.id, 1).await;
+        assert_eq!(next.prompt().await, "Subagents are still on: 10 starts left. Check limits before delegating independent work.\n\nand more");
+        assert_ne!(next.env("MC_SUBAGENT_TOKEN"), l.token);
+
+        let l = lead(&f, &app, codex()).await;
+        for part in ["mcp_servers.tesseract.command='''tesseract.exe'''", "mcp_servers.tesseract.args=['--subagent-tool']", "agents.enabled=false"] {
+            assert!(l.child.line().contains(part), "{part}: {}", l.child.line());
+        }
+        app.one("stop", json!(l.id)).await;
+        let l = lead(&f, &app, copilot).await;
+        assert!(l.child.line().contains("--allow-tool=tesseract(start_subagent)"));
+        assert_eq!(l.child.params("session/new").await["mcpServers"], json!([{ "name": "tesseract", "command": "tesseract.exe", "args": ["--subagent-tool"],
+            "env": [{ "name": "MC_SUBAGENT_PIPE", "value": l.pipe }, { "name": "MC_SUBAGENT_TOKEN", "value": l.token }] }]));
+        l.child.params("session/prompt").await;
+        l.child.finish(&format!("token {}", l.token));
+        until!(app.status(&l.id).await == "done");
+        assert_eq!(app.job(&l.id).await["result"], "token [redacted]");
+        assert!(!std::fs::read_to_string(f.data.join("jobs").join(format!("{}.json", l.id))).unwrap().contains(&l.token));
+    });
+}
+
+#[test]
+fn a_token_works_only_for_its_running_lead_and_one_level_deep() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        for wrong in ["0".repeat(64), "bad".into()] {
+            assert_eq!(call_pipe(&l.pipe, &wrong, "list_subagents", &json!({})).await["error"], "Unauthorized or expired subagent token.");
+        }
+        assert_eq!(call_pipe("", &l.token, "list_subagents", &json!({})).await["error"], "Subagent connection is not configured for this task.");
+        assert_eq!(call_pipe(r"\\.\pipe\tesseract-nothing", &l.token, "list_subagents", &json!({})).await["error"], "Could not reach Tesseract for subagent control.");
+        assert_eq!(l.call("other", json!({})).await["error"], "Unknown subagent call.");
+        assert_eq!(l.begin("codex", json!({ "task": "x".repeat(1024 * 1024) })).await["error"], "Subagent request is too large.");
+        for (args, error) in [(json!([]), "Provide subagent arguments as an object."), (json!({ "agent": "free" }), "Free models cannot be used as a subagent."),
+            (json!({ "agent": "perplexity" }), "Choose an agent: claude, codex, gemini, copilot, grok, kimi."),
+            (json!({ "agent": "codex", "title": "x".repeat(201), "task": "x" }), "Provide a short subagent title (up to 200 characters)."),
+            (json!({ "agent": "codex", "title": "x", "task": " " }), "Provide full subagent task instructions (up to 100 KB)."),
+            (json!({ "agent": "codex", "title": "x", "task": "x", "readOnly": "no" }), "readOnly must be true or false."),
+            (json!({ "agent": "codex", "title": "x", "task": "x", "model": 1 }), "model must be a string."),
+            (json!({ "agent": "codex", "title": "x", "task": "x", "model": "none" }), "Choose a valid model and effort for Codex."),
+            (json!({ "agent": "gemini", "title": "x", "task": "x" }), "Choose a valid model and effort for Gemini.")] {
+            assert_eq!(l.call("start_subagent", args).await, json!({ "ok": false, "error": error }));
+        }
+        let started = l.begin("codex", json!({ "title": format!("Use {}", l.token), "effort": "" })).await["result"].clone();
+        let id = text(&started, "id");
+        assert_eq!((text(&started, "title"), text(&started, "status"), &started["readOnly"]), ("Use [redacted]", "running", &json!(false)));
+        let child = f.child(id).await;
+        assert_eq!((child.env("MC_SUBAGENT_TOKEN"), child.env("MC_SUBAGENT_PIPE"), child.env("MISSION_CONTROL_HANDOFF")), ("", "", "off"));
+        let job = app.job(id).await;
+        assert_eq!((text(&job, "parentId"), &job["subagent"], &job["subagents"]), (l.id.as_str(), &json!(true), &json!(false)));
+        assert!(child.prompt().await.ends_with("Avoid copying logs or repeating the assignment."));
+        // A question ends the lead's turn, but its subagents go on.
+        l.child.send(json!({ "type": "result", "result": "Which one should I use?", "session_id": "abc" }));
+        l.child.exit(0);
+        until!(app.status(&l.id).await == "needs-you");
+        assert_eq!(l.call("list_subagents", json!({})).await["error"], "Unauthorized or expired subagent token.");
+        assert_eq!((app.status(id).await.as_str(), child.gone.get()), ("running", false));
+    });
+}
+
+#[test]
+fn three_run_at_once_and_ten_in_total_without_taking_slots() {
+    run(|f| async move {
+        let app = f.open();
+        app.save(json!({ "maxRunning": 1 })).await;
+        let l = lead(&f, &app, claude()).await;
+        assert_eq!(l.list().await["capacity"], json!({ "active": 0, "maxActive": 3, "started": 0, "maxTotal": 10, "remaining": 10 }));
+        let mut running = vec![l.sub("codex").await, l.sub("copilot").await, l.sub("codex").await];
+        assert_eq!(l.begin("codex", json!({})).await["error"], "At most 3 subagents can run at once for this task. Wait for one to finish first.");
+        let first = running[0].clone();
+        for _ in 3..10 {
+            let done = running.remove(0);
+            let child = f.child(&done).await;
+            child.params(if child.name == "codex" { "turn/start" } else { "session/prompt" }).await;
+            child.finish("ok");
+            until!(app.status(&done).await == "done");
+            running.push(l.sub("codex").await);
+        }
+        assert_eq!(app.reply(&first, "more").await["error"], "Three subagents of this task are already running. Wait for one to finish.");
+        app.one("stop", json!(running.remove(0))).await;
+        until!(app.engine.running() == 3);
+        assert_eq!(l.begin("codex", json!({})).await["error"], "This task has already started the maximum of 10 subagents.");
+        assert_eq!(app.job(&l.id).await["capacity"], json!({ "active": 2, "maxActive": 3, "started": 10, "maxTotal": 10, "remaining": 0 }));
+        // Counted again from the stored tasks.
+        assert_eq!(f.open().listed(&l.id).await["capacity"]["started"], 10);
+    });
+}
+
+#[test]
+fn unusable_agents_are_refused_and_a_read_only_lead_starts_only_read_only_ones() {
+    run(|f| async move {
+        f.answers("copilot", json!({}));
+        f.uninstall("kimi");
+        let app = f.open();
+        app.save(json!({ "claudeMode": "plan", "enabledAgents": ["claude", "codex", "copilot", "kimi"] })).await;
+        let l = lead(&f, &app, claude()).await;
+        // Its rights stay as they were at the start.
+        app.save(json!({ "claudeMode": "auto" })).await;
+        assert_eq!(l.begin("gemini", json!({})).await["error"], "Gemini is disabled in Settings. Choose another agent.");
+        assert_eq!(l.begin("kimi", json!({})).await["error"], "Kimi is not installed on this computer. Choose another agent.");
+        l.child.send(used(1.0, 3600));
+        until!(app.state().await["usage"]["limits"]["claude"]["windows"][0]["usedPercent"] == 100);
+        assert_eq!(l.begin("claude", json!({})).await["error"], "Claude has reached 100% of its 5-hour limit. Choose another agent.");
+        let listed = l.list().await;
+        assert_eq!((&listed["readOnlyOnly"], &listed["agents"][0]["limits"]), (&json!(true), &json!({ "fiveHourLeftPercent": 0, "weeklyLeftPercent": null, "atLimit": true, "note": "" })));
+        assert_eq!(listed["agents"].as_array().unwrap().iter().map(|a| text(a, "id")).collect::<Vec<_>>(), ["claude", "codex", "copilot"]);
+        assert!(listed["agents"][2]["limits"].get("monthlyLeftPercent").is_some());
+        let refused = l.begin("codex", json!({ "readOnly": false, "task": "中".repeat(100 * 1024) })).await;
+        assert_eq!(refused["error"], "This task is read-only, so it can only start read-only subagents.");
+        assert_eq!(l.begin("codex", json!({ "task": "中".repeat(100 * 1024 + 1) })).await["error"], "Provide full subagent task instructions (up to 100 KB).");
+        let started = l.begin("codex", json!({})).await["result"].clone();
+        assert_eq!(started["readOnly"], true);
+        let id = text(&started, "id");
+        let child = f.child(id).await;
+        assert_eq!(child.params("thread/start").await["sandbox"], "read-only");
+        child.params("turn/start").await;
+        // A subagent never asks the user about a limit.
+        child.complete(json!({ "error": "You hit your usage limit. Try again at 9:00 PM." }));
+        child.exit(1);
+        until!(app.status(id).await == "failed");
+        assert_eq!(app.job(id).await["need"], Value::Null);
+    });
+}
+
+#[test]
+fn stopping_or_failing_a_lead_stops_its_subagents() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let subs = [l.sub("codex").await, l.sub("copilot").await];
+        let others = lead(&f, &app, codex()).await;
+        let other = others.sub("codex").await;
+        for id in &subs {
+            f.child(id).await;
+        }
+        assert_eq!(app.one("stop", json!(l.id)).await, json!({ "ok": true }));
+        for id in subs.iter().chain([&l.id]) {
+            until!(app.status(id).await == "stopped");
+            let child = f.child(id).await;
+            until!(child.gone.get());
+        }
+        assert_eq!((app.status(&other).await, app.status(&others.id).await), ("running".into(), "running".into()));
+
+        app.save(json!({ "onLimit": "wait" })).await;
+        let l = lead(&f, &app, claude()).await;
+        let sub = l.sub("codex").await;
+        l.child.send(json!({ "type": "system", "session_id": "abc" }));
+        l.child.send(used(1.0, 3600));
+        l.child.send(json!({ "type": "result", "is_error": true, "result": "You've hit your limit · resets 11pm" }));
+        l.child.exit(1);
+        until!(app.status(&sub).await == "stopped");
+        assert_eq!(app.status(&l.id).await, "queued");
+    });
+}
+
+#[test]
+fn allow_everything_reaches_only_its_agent_and_never_a_read_only_task() {
+    run(|f| async move {
+        f.models();
+        let app = f.open();
+        let off = json!({ "claudeMode": "acceptEdits", "codexMode": "read-only", "geminiMode": "plan", "copilotEdits": false });
+        let agents = [("claude", "opus", "claudeMode", "bypassPermissions"), ("codex", "default", "codexMode", "danger-full-access"),
+            ("gemini", "gemini-x", "geminiMode", "--dangerously-skip-permissions"), ("copilot", "auto", "copilotEdits", "--allow-all ")];
+        let flagged = async |agent: usize| {
+            let (name, model, _, flag) = agents[agent];
+            let id = app.start(json!({ "agent": name, "model": model })).await;
+            let child = f.child(&id).await;
+            let mut line = child.line();
+            if name == "codex" {
+                line += text(&child.params("thread/start").await, "sandbox");
+            }
+            assert!(!line.contains("everything"));
+            app.one("stop", json!(id)).await;
+            until!(app.engine.running() == 0);
+            line.contains(flag)
+        };
+        for on in 0..4 {
+            app.save(off.clone()).await;
+            app.save(json!({ agents[on].2: "everything" })).await;
+            for agent in 0..4 {
+                assert_eq!(flagged(agent).await, agent == on, "{} on, started {}", agents[on].0, agents[agent].0);
+            }
+        }
+        app.save(off.clone()).await;
+        app.project(json!({ "allowEverything": true })).await;
+        for agent in 0..4 {
+            assert!(flagged(agent).await);
+        }
+        app.project(json!({ "allowEverything": false })).await;
+        // Subagents follow their own agent's setting.
+        for (settings, normal) in [(json!({ "claudeMode": "everything" }), "workspace-write"), (json!({ "codexMode": "everything" }), "danger-full-access")] {
+            app.save(off.clone()).await;
+            app.save(json!({ "codexMode": "workspace-write" })).await;
+            app.save(settings).await;
+            let l = lead(&f, &app, claude()).await;
+            for (read_only, sandbox) in [(false, normal), (true, "read-only")] {
+                let id = l.begin("codex", json!({ "readOnly": read_only })).await["result"]["id"].as_str().unwrap().to_string();
+                assert_eq!(f.child(&id).await.params("thread/start").await["sandbox"], sandbox);
+            }
+            app.one("stop", json!(l.id)).await;
+        }
+    });
+}
+
+#[test]
+fn a_subagent_never_gets_a_model_that_is_off() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let listed = async || l.list().await["agents"][0]["models"].as_array().unwrap().iter().map(|m| text(m, "id").to_string()).collect::<Vec<_>>();
+        assert_eq!(listed().await, ["opus", "sonnet", "haiku"]);
+        assert_eq!(l.begin("claude", json!({ "model": "fable" })).await["ok"], false);
+        let started = l.begin("claude", json!({ "effort": "max" })).await["result"].clone();
+        // Saving usage caps what an agent chose for another.
+        assert_eq!((text(&started, "model"), text(&started, "effort")), ("opus", "medium"));
+        app.save(json!({ "models": { "claude/fable": true }, "saveUsage": false })).await;
+        assert_eq!(listed().await[0], "fable");
+        let started = l.begin("claude", json!({ "effort": "max" })).await["result"].clone();
+        assert_eq!((text(&started, "model"), text(&started, "effort")), ("opus", "max"));
+        assert_eq!(l.begin("claude", json!({ "model": "fable" })).await["ok"], true);
+    });
+}
+
+#[test]
+fn a_gemini_helper_reads_only_imported_instructions_unasked_and_keeps_its_title() {
+    run(|f| async move {
+        f.models();
+        let file = path(&f.write(".codex/RTK.md", "Instructions"));
+        f.write(".codex/AGENTS.md", format!("@{file}\n"));
+        let app = f.open();
+        let l = lead(&f, &app, codex()).await;
+        let result = l.begin("gemini", json!({ "title": "Inspect titles", "task": format!("Read {file}"), "readOnly": true })).await;
+        let id = text(&result["result"], "id");
+        let child = f.child(id).await;
+        child.params("session/prompt").await;
+        let read = |file: &str| child.ask_tool(json!({ "name": "read_file", "kind": "read", "rawInput": { "Path": file } }));
+        assert!(child.answer(read(&file)).await);
+        child.update(json!({ "sessionUpdate": "session_info_update", "title": "Different title" }));
+        for other in [".codex/other.md", "RTK.md", ".codex/auth.json"] {
+            let other = path(&f.write(other, "Private"));
+            f.write("dev/space & folder/AGENTS.md", format!("@{other}"));
+            let request = read(&other);
+            until!(app.job(id).await["need"]["kind"] == "approval");
+            assert!(child.answered(request).is_none());
+            app.answer(id, &app.job(id).await["need"]["id"], "deny").await;
+        }
+        assert_eq!(app.job(id).await["title"], "Inspect titles");
+    });
+}
+
+#[test]
+fn waiting_reports_each_result_once_and_wakes_for_the_next_one() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let (one, two) = (l.sub("codex").await, l.sub("copilot").await);
+        let both = json!({ "ids": [one, two, one] });
+        let end = async |id: &str, said: &str| {
+            let child = f.child(id).await;
+            child.params(if child.name == "codex" { "turn/start" } else { "session/prompt" }).await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            child.finish(said);
+        };
+        let (first, _) = tokio::join!(l.call("wait_for_subagents", both.clone()), end(&one, "First result"));
+        let first = &first["result"];
+        assert_eq!((&first["allDone"], first["results"].as_array().unwrap().len(), &first["capacity"]["active"]), (&json!(false), 2, &json!(1)));
+        assert_eq!((&first["results"][0]["result"], &first["results"][0]["filesChanged"], &first["results"][1]["done"]), (&json!("First result"), &json!([]), &json!(false)));
+        assert!(first["results"][1].get("result").is_none());
+        let single = l.call("wait_for_subagents", json!({ "ids": [one] })).await["result"].take();
+        assert_eq!((&single["allDone"], &single["results"][0]["result"]), (&json!(true), &json!("First result")));
+        // What was already reported does not end the next wait.
+        let over = Cell::new(false);
+        let wait = async {
+            let result = l.call("wait_for_subagents", both.clone()).await;
+            over.set(true);
+            result
+        };
+        let (second, _) = tokio::join!(wait, async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!over.get());
+            end(&two, "Second result").await;
+        });
+        let second = &second["result"];
+        assert_eq!((&second["allDone"], &second["results"][0]["result"], &second["results"][1]["result"]), (&json!(true), &json!("First result"), &json!("Second result")));
+        for bad in [json!({}), json!({ "ids": [] }), json!({ "ids": vec!["x"; 11] })] {
+            assert_eq!(l.call("wait_for_subagents", bad).await["error"], "Provide 1 to 10 subagent IDs.");
+        }
+        // Another task's subagents are not its business.
+        let other = lead(&f, &app, codex()).await;
+        let foreign = other.sub("codex").await;
+        for id in [&foreign, &l.id, "../x"] {
+            assert_eq!(l.call("wait_for_subagents", json!({ "ids": [id] })).await["error"], "All IDs must belong to subagents started by this task.");
+        }
+        // The end of the lead ends its wait, without repeating what it knows.
+        let wait = json!({ "ids": [foreign] });
+        let (ended, _) = tokio::join!(other.call("wait_for_subagents", wait), async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            app.one("stop", json!(other.id)).await
+        });
+        assert_eq!(ended["ok"], true);
+        assert_eq!(app.state().await["settings"]["subagentsByProject"], json!({ &f.project: true }));
+    });
+}
+
+#[test]
+fn a_known_result_is_left_out_and_a_stuck_helper_says_so() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let (one, two) = (l.sub("codex").await, l.sub("claude").await);
+        let child = f.child(&one).await;
+        child.params("turn/start").await;
+        child.finish("Long result");
+        until!(app.status(&one).await == "done");
+        let ids = json!({ "ids": [one, two] });
+        assert_eq!(l.call("wait_for_subagents", ids.clone()).await["result"]["results"][0]["result"], "Long result");
+        let stuck = f.child(&two).await;
+        for n in 0..7 {
+            stuck.send(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": n.to_string(), "name": "Read", "input": { "file_path": format!("{n}.js") } }] } }));
+            stuck.send(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": n.to_string(), "is_error": true, "content": "file does not exist" }] } }));
+        }
+        until!(app.job(&two).await["stuck"]["count"] == 7);
+        // Ending the lead's program ends the wait while the helper still runs.
+        let (partial, _) = tokio::join!(l.call("wait_for_subagents", ids), async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            l.child.send(json!({ "type": "result", "result": "Which one?" }));
+            l.child.exit(0);
+        });
+        let results = &partial["result"]["results"];
+        assert_eq!((&results[0]["resultOmitted"], results[0].get("result")), (&json!(true), None));
+        assert_eq!((&results[1]["done"], &results[1]["stuck"]["count"]), (&json!(false), &json!(7)));
+    });
+}
+
+#[test]
+fn the_tool_speaks_mcp_over_the_real_pipe() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let ask = async |message: Value| mcp(&message, &l.pipe, &l.token).await;
+        let request = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params });
+        let first = ask(request("initialize", json!({ "protocolVersion": "2025-06-18" }))).await.unwrap();
+        assert_eq!(first, json!({ "jsonrpc": "2.0", "id": 7, "result": { "protocolVersion": "2025-06-18", "capabilities": { "tools": {} },
+            "serverInfo": { "name": "tesseract-subagents", "version": "1.0.0" } } }));
+        assert_eq!(ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await, None);
+        assert_eq!(ask(request("ping", json!({}))).await.unwrap()["result"], json!({}));
+        let tools = ask(request("tools/list", json!({}))).await.unwrap();
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "wait_for_subagents"]);
+        for (message, code) in [(json!([]), -32600), (request("other", json!({})), -32601), (request("tools/call", json!({ "name": "rm" })), -32602)] {
+            assert_eq!(ask(message).await.unwrap()["error"]["code"], code);
+        }
+        let call = async |name: &str, args: Value| {
+            let answer = ask(request("tools/call", json!({ "name": name, "arguments": args }))).await.unwrap()["result"].take();
+            (answer["isError"] == true, text(&answer["content"][0], "text").to_string())
+        };
+        let (bad, listed) = call("list_subagents", json!({})).await;
+        assert!(!bad && serde_json::from_str::<Value>(&listed).unwrap()["agents"].as_array().unwrap().len() > 1);
+        assert_eq!(call("start_subagent", json!({ "agent": "free" })).await, (true, "Free models cannot be used as a subagent.".into()));
+        let (_, started) = call("start_subagent", json!({ "agent": "copilot", "title": "MCP child", "task": "Check UI" })).await;
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"].clone();
+        let child = f.child(id.as_str().unwrap()).await;
+        child.params("session/prompt").await;
+        child.finish("MCP done");
+        let (_, waited) = call("wait_for_subagents", json!({ "ids": [id] })).await;
+        let waited: Value = serde_json::from_str(&waited).unwrap();
+        assert_eq!((&waited["allDone"], &waited["results"][0]["result"]), (&json!(true), &json!("MCP done")));
+    });
+}

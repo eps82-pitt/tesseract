@@ -1,7 +1,7 @@
 //! The tool a running task uses to start other agents: Tesseract's own program, started with `SUBAGENT_ARG`.
 //! It speaks MCP over stdio, or runs one call by hand, and passes everything on to the app over a private pipe.
 use base::{Value, fail, js::text, json};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -132,8 +132,8 @@ pub fn main(args: &[String]) -> i32 {
                 Ok(0) | Err(_) => return 0,
                 Ok(_) => {}
             }
-            if line.len() > MAX_INPUT {
-                if line.last() != Some(&b'\n') && input.skip_until(b'\n').is_err() {
+            if line.len() > MAX_INPUT && line.last() != Some(&b'\n') {
+                if input.skip_until(b'\n').is_err() {
                     return 0;
                 }
                 send(&json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "Message too large" } }));
@@ -160,7 +160,8 @@ pub fn main(args: &[String]) -> i32 {
     if call != "list_subagents" {
         let raw = match rest {
             [one] if one != "-" => one.clone(),
-            [] | [_] => {
+            [] if std::io::stdin().is_terminal() => String::new(),
+            _ if rest.first().is_none_or(|first| first == "-") => {
                 let mut all = String::new();
                 if std::io::stdin().take(MAX_INPUT as u64 + 1).read_to_string(&mut all).is_err() || all.len() > MAX_INPUT {
                     return stop("Could not run subagent command.");
