@@ -14,7 +14,7 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 - **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how much work the free models did.
 - **Review and commit.** Read the changes, choose files, commit and push.
 - **Editor basics.** File tree, search, quick edits and a terminal.
-- **Light on memory.** Around 160 MB when idle.
+- **Light on memory.** Around 120 MB when idle.
 - **Updates itself.** It asks when a new version is ready, then updates and reopens, or waits until you quit.
 
 | Review changes | Check your limits |
