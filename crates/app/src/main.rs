@@ -17,9 +17,13 @@ async fn ask(to: &Sender, message: impl FnOnce(oneshot::Sender<Result<Value, Str
 async fn call(to: State<'_, Sender>, method: String, args: Vec<Value>) -> Result<Value, String> {
     ask(&to, |reply| Msg::Call { method, args, reply }).await
 }
+/// A header only holds plain letters, so `bridge.js` sends the name through `encodeURIComponent`.
+fn file_name(header: &[u8]) -> Option<String> {
+    percent_encoding::percent_decode(header).decode_utf8().ok().map(String::from)
+}
 #[tauri::command]
 async fn attach(to: State<'_, Sender>, request: Request<'_>) -> Result<Value, String> {
-    let name = request.headers().get("x-name").and_then(|n| n.to_str().ok()).ok_or("Invalid request")?.to_string();
+    let name = request.headers().get("x-name").and_then(|n| file_name(n.as_bytes())).ok_or("Invalid request")?;
     let InvokeBody::Raw(data) = request.body() else { return Err("Invalid request".into()) };
     let data = data.clone();
     ask(&to, |reply| Msg::Attach { name, data, reply }).await
@@ -72,4 +76,13 @@ fn main() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_attached_file_keeps_its_name() {
+        assert_eq!(super::file_name(b"caf%C3%A9%20100%25%20(1).png").as_deref(), Some("caf\u{e9} 100% (1).png"));
+        assert_eq!(super::file_name(b"%FF.png"), None);
+    }
 }

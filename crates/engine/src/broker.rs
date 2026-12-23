@@ -366,7 +366,10 @@ impl Broker {
         let child: Job = Rc::new(RefCell::new(child));
         let result = lead.run(child.clone()).await;
         if !is_ok(&result) {
-            self.totals.borrow_mut().insert(parent_id.into(), total);
+            // Not back to `total`: another one may have started meanwhile.
+            if let Some(count) = self.totals.borrow_mut().get_mut(parent_id) {
+                *count -= 1;
+            }
             return result;
         }
         let child = child.borrow();

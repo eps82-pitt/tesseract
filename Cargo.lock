@@ -3887,6 +3887,7 @@ version = "0.3.0"
 dependencies = [
  "base",
  "engine",
+ "percent-encoding",
  "rfd",
  "serde_json",
  "tauri",
