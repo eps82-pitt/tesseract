@@ -27,10 +27,13 @@ body {
   background:var(--ground); color:var(--text);
 }
 [hidden] {display:none!important}
-/* The top strip moves the window and leaves room for the Windows buttons. In a browser its height is 0. */
-:root {--bar:env(titlebar-area-height,0px)}
-#titlebar {position:fixed; inset:0 0 auto; height:var(--bar); pointer-events:none}
+/* The top strip moves the window and holds the window buttons, see window.js. In a browser its height is 0. */
+:root {--bar:0px}
+#titlebar {position:fixed; inset:0 0 auto; height:var(--bar); pointer-events:none; display:flex; justify-content:flex-end; z-index:4}
 #titlebar,.brand {app-region:drag}
+.window-button {width:46px; height:var(--bar); padding:0; justify-content:center; border-radius:0; pointer-events:auto; app-region:no-drag}
+.window-button:hover {background:var(--line)}
+.window-button[data-action=close]:hover {background:#c42b1c; color:#fff}
 nav button,dialog,[popover],#usage-card {app-region:no-drag}
 main,aside {padding-top:max(0px,var(--bar) - 14px)}
 button,select,textarea,input {color:inherit; font:inherit}

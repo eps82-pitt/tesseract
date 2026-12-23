@@ -1,0 +1,431 @@
+//! Everything around the window runs on the engine's own thread, in the order it happened.
+//! The main thread only passes events on; Tauri carries out window calls from here.
+use crate::system;
+use base::{Env, Value, agents::Agents, fail, js::{test, text, truthy}, json, proc::{ToolOptions, run_tool, system32}, re};
+use engine::{Engine, Hooks, Options};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, webview::{Color, NewWindowResponse}};
+use tokio::sync::{mpsc, oneshot};
+
+type Reply = oneshot::Sender<Result<Value, String>>;
+pub type Sender = mpsc::UnboundedSender<Msg>;
+pub enum Msg {
+    Call { method: String, args: Vec<Value>, reply: Reply },
+    Attach { name: String, data: Vec<u8>, reply: Reply },
+    Close,
+    PageAnswered(bool),
+    Show,
+    Focus,
+    Quit,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Action { None, Tray, Stop, Restart }
+
+struct Shell {
+    app: AppHandle,
+    to: Sender,
+    engine: OnceCell<Rc<Engine>>,
+    data: PathBuf,
+    action: Cell<Action>,
+    /// The page refused to close and may still allow it with `closeNow`.
+    blocked: Cell<bool>,
+    asking: Cell<bool>,
+    exiting: Cell<bool>,
+    page: RefCell<Option<oneshot::Sender<bool>>>,
+    theme: RefCell<String>,
+}
+
+const BACKGROUND: Color = Color(0x16, 0x15, 0x14, 0xff);
+
+fn is_settings_file(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    test(re!(r"(?i)\.json$"), &name) && !test(re!(r"(?i)^(?:\.env|\.?credentials|auth\.|accounts\.|tokens?\.)"), &name)
+}
+
+/// Only true when nothing but this computer can reach the port.
+async fn is_local_only(port: u16) -> bool {
+    let env = Env::current();
+    let options = ToolOptions { env: env.clone(), cwd: std::env::temp_dir(), timeout: Duration::from_secs(5), max: 16 * 1024 * 1024, input: None };
+    let Ok(output) = run_tool(&system32(&env, "netstat.exe"), &["-ano".into()], options).await else { return false };
+    let end = format!(":{port}");
+    let listeners: Vec<&str> = output.lines().filter_map(|line| {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        (parts.len() > 2 && parts[0] == "TCP" && parts[1].ends_with(&end) && parts[2].ends_with(":0")).then(|| parts[1])
+    }).collect();
+    !listeners.is_empty() && listeners.iter().all(|l| *l == format!("127.0.0.1:{port}"))
+}
+
+pub fn start(app: AppHandle, to: Sender, mut receive: mpsc::UnboundedReceiver<Msg>) {
+    std::thread::Builder::new().name("engine".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        tokio::task::LocalSet::new().block_on(&rt, async move {
+            let handle = app.clone();
+            match Shell::new(app, to).await {
+                Ok(shell) => while let Some(message) = receive.recv().await {
+                    // Each message is its own task: a dialog must not hold up the others.
+                    let shell = shell.clone();
+                    tokio::task::spawn_local(async move { shell.handle(message).await });
+                },
+                Err(err) => {
+                    rfd::AsyncMessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Tesseract")
+                        .set_description(format!("Tesseract could not start.\n\n{err}")).show().await;
+                    handle.exit(1);
+                }
+            }
+        });
+    }).expect("the engine thread");
+}
+
+impl Shell {
+    async fn new(app: AppHandle, to: Sender) -> Result<Rc<Shell>, String> {
+        let var = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute());
+        let checks = |key: &str| if cfg!(feature = "checks") { Some(var(key).expect("the checks need their own folders")) } else { None };
+        let home = checks("TESS_TEST_HOME").or_else(|| app.path().home_dir().ok()).ok_or("Your home folder was not found.")?;
+        // The folder of the Electron version, so tasks and settings stay.
+        let data = checks("TESS_TEST_DATA").or_else(|| app.path().data_dir().ok().map(|d| d.join("Tesseract"))).ok_or("The app data folder was not found.")?;
+        std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let packaged = !cfg!(debug_assertions) && !cfg!(feature = "checks");
+        let installed = packaged && program.with_file_name("uninstall.exe").exists();
+        let shell = Rc::new(Shell { app, to, engine: OnceCell::new(), data: data.clone(), action: Cell::new(Action::None), blocked: Cell::new(false),
+            asking: Cell::new(false), exiting: Cell::new(false), page: RefCell::new(None), theme: RefCell::new(String::new()) });
+        let engine = Engine::new(Options {
+            data, home, env: Env::current(), app_version: env!("CARGO_PKG_VERSION").into(), packaged, installed,
+            exec_path: program.to_string_lossy().into_owned(), agents: None::<Agents>, hooks: shell.hooks(program.clone()),
+        })?;
+        let _ = shell.engine.set(engine.clone());
+        engine.start().await;
+        let settings = engine.settings();
+        if packaged {
+            system::open_at_login(truthy(&settings["openAtLogin"]), &program);
+        }
+        shell.tray().map_err(|e| e.to_string())?;
+        if !truthy(&settings["startHidden"]) {
+            shell.show().await;
+        }
+        Ok(shell)
+    }
+    fn engine(&self) -> &Rc<Engine> {
+        self.engine.get().expect("set before anything can call")
+    }
+    fn window(&self) -> Option<WebviewWindow> {
+        self.app.get_webview_window("main")
+    }
+
+    fn hooks(self: &Rc<Self>, program: PathBuf) -> Hooks {
+        let weak = Rc::downgrade(self);
+        macro_rules! hook {
+            (|$this:ident $(, $arg:ident)*| $body:expr) => {{
+                let weak = weak.clone();
+                Rc::new(move |$($arg),*| { let $this = weak.upgrade(); $body })
+            }};
+        }
+        Hooks {
+            update: hook!(|this, event| if let Some(this) = this { this.update(event) }),
+            notify: hook!(|this, job| if let Some(this) = this { this.notify(job) }),
+            window_open: hook!(|this| this.is_some_and(|t| t.window().is_some())),
+            pick_folder: hook!(|this| Box::pin(async move {
+                let picked = this?.dialog().pick_folder().await;
+                picked.map(|f| f.path().to_path_buf())
+            })),
+            pick_files: hook!(|this| Box::pin(async move {
+                let Some(this) = this else { return vec![] };
+                this.dialog().pick_files().await.unwrap_or_default().iter().map(|f| f.path().to_path_buf()).collect()
+            })),
+            save_export: hook!(|this, body| Box::pin(async move {
+                let Some(this) = this else { return Ok(false) };
+                let picked = this.dialog().add_filter("Tesseract settings", &["json"]).set_file_name("Tesseract.json").save_file().await;
+                let Some(file) = picked.map(|f| f.path().to_path_buf()).filter(|f| is_settings_file(f)) else { return Ok(false) };
+                std::fs::write(file, body as String).map(|_| true).map_err(|e| e.to_string())
+            })),
+            read_import: hook!(|this| Box::pin(async move {
+                let Some(this) = this else { return Ok(None) };
+                let picked = this.dialog().add_filter("Tesseract settings", &["json"]).pick_file().await;
+                let Some(file) = picked.map(|f| f.path().to_path_buf()).filter(|f| is_settings_file(f)) else { return Ok(None) };
+                if !base::files::is_real_file(&file) || std::fs::metadata(&file).map_or(true, |m| m.len() > 4 * 1024 * 1024) {
+                    return Err("Invalid settings file".to_string());
+                }
+                std::fs::read_to_string(file).map(Some).map_err(|e| e.to_string())
+            })),
+            is_local_only: Rc::new(|port| Box::pin(is_local_only(port))),
+            open_folder: Rc::new(|folder: &str| system::open(folder)),
+            open_dashboard: Rc::new(|| { system::open("http://127.0.0.1:20128/"); }),
+            login_item: Rc::new(move |on| system::open_at_login(on, &program)),
+            close_now: hook!(|this| this.map_or_else(|| fail("The window cannot be closed."), |t| t.close_now())),
+            restart: hook!(|this| if let Some(this) = this {
+                this.action.set(Action::Restart);
+                let _ = this.to.send(Msg::Close);
+            }),
+        }
+    }
+    fn dialog(&self) -> rfd::AsyncFileDialog {
+        match self.window() {
+            Some(window) => rfd::AsyncFileDialog::new().set_parent(&window),
+            None => rfd::AsyncFileDialog::new(),
+        }
+    }
+
+    async fn handle(self: Rc<Self>, message: Msg) {
+        match message {
+            Msg::Call { method, args, reply } => {
+                let _ = reply.send(self.engine().call(&method, &args).await);
+            }
+            Msg::Attach { name, data, reply } => {
+                let _ = reply.send(Ok(self.engine().attach(&name, &data)));
+            }
+            Msg::Close => self.close().await,
+            Msg::PageAnswered(blocked) => {
+                let waiting = self.page.borrow_mut().take();
+                if let Some(waiting) = waiting {
+                    let _ = waiting.send(blocked);
+                }
+            }
+            Msg::Show => self.show().await,
+            Msg::Focus => self.engine().recheck().await,
+            Msg::Quit => self.quit().await,
+        }
+    }
+
+    fn update(&self, event: Value) {
+        if text(&event, "type") == "state" {
+            self.apply_theme();
+        }
+        if let Some(window) = self.window() {
+            let _ = window.eval(format!("window.__mcUpdate?.({event})"));
+        }
+    }
+    fn wanted_theme(&self) -> Option<Theme> {
+        match text(&self.engine.get()?.settings(), "theme") {
+            "dark" => Some(Theme::Dark),
+            "light" => Some(Theme::Light),
+            _ => None,
+        }
+    }
+    fn apply_theme(&self) {
+        let theme = self.wanted_theme();
+        let name = format!("{theme:?}");
+        if self.theme.replace(name.clone()) != name {
+            if let Some(window) = self.window() {
+                let _ = window.set_theme(theme);
+            }
+        }
+    }
+    fn notify(&self, job: Value) {
+        if self.window().is_some_and(|w| w.is_focused().unwrap_or(false)) {
+            return;
+        }
+        let title = match text(&job, "status") {
+            "done" => "Task finished",
+            "failed" => "Task failed",
+            "needs-you" => "Your input is needed",
+            "warning" => "Usage limit warning",
+            _ => return,
+        };
+        let to = self.to.clone();
+        system::notify(&format!("Tesseract · {title}"), text(&job, "title"), truthy(&job["silent"]), move || { let _ = to.send(Msg::Show); });
+    }
+
+    fn tray(&self) -> tauri::Result<()> {
+        let menu = Menu::with_items(&self.app, &[&MenuItem::with_id(&self.app, "show", "Show Tesseract", true, None::<&str>)?,
+            &MenuItem::with_id(&self.app, "quit", "Quit", true, None::<&str>)?])?;
+        let (clicked, chosen) = (self.to.clone(), self.to.clone());
+        let mut tray = TrayIconBuilder::with_id("main").tooltip("Tesseract").menu(&menu).show_menu_on_left_click(false)
+            .on_tray_icon_event(move |_, event| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                    let _ = clicked.send(Msg::Show);
+                }
+            })
+            .on_menu_event(move |_, event| {
+                let _ = chosen.send(if event.id() == "quit" { Msg::Quit } else { Msg::Show });
+            });
+        if let Some(icon) = self.app.default_window_icon() {
+            tray = tray.icon(icon.clone());
+        }
+        tray.build(&self.app)?;
+        Ok(())
+    }
+
+    async fn show(&self) {
+        if self.exiting.get() {
+            return;
+        }
+        if let Some(window) = self.window() {
+            if window.is_minimized().unwrap_or(false) {
+                let _ = window.unminimize();
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+        } else if let Err(err) = self.create_window() {
+            rfd::AsyncMessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Tesseract")
+                .set_description(format!("The window could not open.\n\n{err}")).show().await;
+        }
+    }
+    fn create_window(&self) -> tauri::Result<()> {
+        let methods = serde_json::to_string(engine::METHODS)?;
+        let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion");
+        if let (true, Ok(port)) = (cfg!(feature = "checks"), std::env::var("TESS_TEST_PORT")) {
+            args += &format!(" --remote-debugging-port={port}");
+        }
+        let window = WebviewWindowBuilder::new(&self.app, "main", WebviewUrl::App("index.html".into()))
+            .title("Tesseract").inner_size(1360.0, 860.0).min_inner_size(760.0, 560.0).center()
+            // The page draws the title bar, see ui/window.js.
+            .decorations(false).shadow(true).background_color(BACKGROUND).theme(self.wanted_theme())
+            .data_directory(self.data.join("webview")).additional_browser_args(&args)
+            // The page handles dropped files itself.
+            .disable_drag_drop_handler()
+            .initialization_script(include_str!("bridge.js").replace("__METHODS__", &methods))
+            .on_navigation(|url| {
+                let own = url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost");
+                if !own {
+                    system::open_link(url);
+                }
+                own
+            })
+            .on_new_window(|url, _| {
+                system::open_link(&url);
+                NewWindowResponse::Deny
+            })
+            .build()?;
+        system::quiet_browser(&window);
+        window.set_focus()
+    }
+
+    /// Asks the page, which may hold unsaved text. A page that does not answer cannot keep the window open.
+    async fn page_allows(&self) -> bool {
+        let Some(window) = self.window() else { return true };
+        let (send, receive) = oneshot::channel();
+        *self.page.borrow_mut() = Some(send);
+        if window.eval("window.__mcClosing()").is_err() {
+            return true;
+        }
+        match tokio::time::timeout(Duration::from_secs(5), receive).await {
+            Ok(Ok(blocked)) => !blocked,
+            // A second click on Close replaced this question.
+            Ok(Err(_)) => false,
+            Err(_) => true,
+        }
+    }
+    async fn close(&self) {
+        if self.window().is_none() || self.exiting.get() {
+            return;
+        }
+        if self.action.get() == Action::None || self.blocked.get() {
+            self.blocked.set(false);
+            self.action.set(Action::None);
+            if self.engine().running() > 0 {
+                match text(&self.engine().settings(), "closeAction") {
+                    "tray" => self.action.set(Action::Tray),
+                    "quit" => self.action.set(Action::Stop),
+                    _ => if !self.choose_action().await { return },
+                }
+            }
+        }
+        if self.page_allows().await {
+            self.finish_close().await;
+        } else {
+            self.blocked.set(true);
+        }
+    }
+    /// False when the user cancelled, or is still deciding in an earlier question.
+    async fn choose_action(&self) -> bool {
+        const BUTTONS: [&str; 3] = ["Keep running in tray", "Stop them and quit", "Cancel"];
+        if self.asking.replace(true) {
+            return false;
+        }
+        let mut dialog = rfd::AsyncMessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title("Tasks or updates are still running")
+            .set_description("Keep Tesseract in the tray to let them finish, or stop them and quit.")
+            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(BUTTONS[0].into(), BUTTONS[1].into(), BUTTONS[2].into()));
+        if let Some(window) = self.window() {
+            dialog = dialog.set_parent(&window);
+        }
+        let answer = dialog.show().await;
+        self.asking.set(false);
+        self.action.set(match answer {
+            rfd::MessageDialogResult::Custom(b) if b == BUTTONS[0] => Action::Tray,
+            rfd::MessageDialogResult::Custom(b) if b == BUTTONS[1] => Action::Stop,
+            rfd::MessageDialogResult::Yes => Action::Tray,
+            rfd::MessageDialogResult::No => Action::Stop,
+            _ => return false,
+        });
+        true
+    }
+    fn close_now(self: &Rc<Self>) -> Value {
+        if self.window().is_none() || !self.blocked.replace(false) {
+            return fail("There is no pending close request.");
+        }
+        let this = self.clone();
+        tokio::task::spawn_local(async move {
+            // A waiting task can start while the page asks about unsaved text.
+            if this.engine().running() > 0 && this.action.get() == Action::None {
+                match text(&this.engine().settings(), "closeAction") {
+                    "tray" => this.action.set(Action::Tray),
+                    "quit" => this.action.set(Action::Stop),
+                    _ => if !this.choose_action().await { return },
+                }
+            }
+            this.finish_close().await;
+        });
+        json!({ "ok": true })
+    }
+    /// The window goes; the app follows unless it should stay in the tray.
+    async fn finish_close(&self) {
+        if let Some(window) = self.window() {
+            let _ = window.destroy();
+        }
+        let choice = self.action.replace(Action::None);
+        self.blocked.set(false);
+        if choice == Action::Tray {
+            return;
+        }
+        // Only stop tasks after the page allowed closing, including any unsaved edits.
+        if choice == Action::Stop && !self.engine().stop_all().await && self.engine().running() > 0 {
+            rfd::AsyncMessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Tasks still running")
+                .set_description("Could not stop all tasks. Try again before quitting.").show().await;
+            return self.show().await;
+        }
+        self.exit(choice == Action::Restart);
+    }
+    async fn quit(&self) {
+        if self.exiting.get() {
+            return;
+        }
+        let (running, open) = (self.engine().running() > 0, self.window().is_some());
+        let choice = text(&self.engine().settings(), "closeAction").to_string();
+        if !open && !running {
+            return self.exit(false);
+        }
+        if !open && ["tray", "quit"].contains(&choice.as_str()) {
+            self.action.set(Action::Stop);
+            return self.finish_close().await;
+        }
+        if !open {
+            self.show().await;
+        } else if running && choice == "tray" {
+            self.action.set(Action::Stop);
+        }
+        self.close().await;
+    }
+    fn exit(&self, relaunch: bool) {
+        if self.exiting.replace(true) {
+            return;
+        }
+        let update = self.engine().update_file();
+        self.engine().close();
+        // Windows does not send this while shutting down, so an install is never cut off by that.
+        if let Some(installer) = update {
+            let mut command = std::process::Command::new(installer);
+            command.args(["/S", "/UPDATE"]);
+            if relaunch {
+                command.arg("/R");
+            }
+            if let Err(err) = command.spawn() {
+                eprintln!("Could not start the update: {err}");
+            }
+        }
+        self.app.exit(0);
+    }
+}
