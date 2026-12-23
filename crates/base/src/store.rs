@@ -1,0 +1,284 @@
+use crate::{Job, agents::{NAMES, is_agent, valid_id}, conversation::{keep_answer, messages_of}, extra::EXTRA, fail,
+    files::{is_real_dir, is_real_file}, job::{cap_steps, finish, short}, js::{delete, head, local, now, now_ms, parse_date, text, truthy},
+    titles::{previous_title, set_title}};
+use indexmap::{IndexMap, IndexSet};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Windows refuses to read or replace a file for a moment while antivirus or indexing uses it.
+fn retry<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match action() {
+            // Access denied, sharing violation, lock violation.
+            Err(e) if tries < 10 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+pub fn read_json(file: &Path) -> Option<Value> {
+    let data = retry(|| std::fs::read(file)).ok()?;
+    let data = String::from_utf8_lossy(&data);
+    serde_json::from_str(data.trim_start_matches('\u{feff}')).ok()
+}
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    retry(|| std::fs::rename(from, to))
+}
+pub fn write_atomic(file: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, data)?;
+    replace_file(&tmp, file)
+}
+pub fn write_json(file: &Path, value: &Value) -> io::Result<()> {
+    write_atomic(file, value.to_string().as_bytes())
+}
+
+/// All tasks. Running ones are kept in full and shared; finished ones only as a summary.
+pub struct Store {
+    dir: PathBuf,
+    ignored_file: PathBuf,
+    jobs: RefCell<IndexMap<String, Job>>,
+    sessions: RefCell<IndexMap<String, String>>,
+    ignored: RefCell<IndexSet<String>>,
+}
+const ENDED: [&str; 3] = ["done", "failed", "stopped"];
+
+impl Store {
+    pub fn new(data: &Path) -> io::Result<Rc<Store>> {
+        let dir = data.join("jobs");
+        std::fs::create_dir_all(&dir)?;
+        if !is_real_dir(&dir) {
+            return Err(io::Error::other("The task history folder cannot be a link."));
+        }
+        let ignored_file = data.join("ignored.json");
+        let ignored = read_json(&ignored_file).and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
+            .filter_map(Value::as_str).filter(|id| valid_id(id)).map(String::from).collect();
+        let store = Store { dir, ignored_file, jobs: Default::default(), sessions: Default::default(), ignored: RefCell::new(ignored) };
+        for entry in std::fs::read_dir(&store.dir)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else { continue };
+            let Some(mut job) = store.read(id) else { continue };
+            if valid_id(text(&job, "sessionId")) {
+                store.sessions.borrow_mut().insert(id.into(), text(&job, "sessionId").into());
+            }
+            delete(&mut job, "sessionId");
+            let status = text(&job, "status").to_string();
+            let waiting = status == "queued" && parse_date(text(&job, "notBefore")).is_some();
+            if text(&job, "source") == "app" && !waiting && ["running", "queued"].contains(&status.as_str()) {
+                finish(&mut job, "stopped", &now(), "");
+                job["canReply"] = json!(store.session(id).is_some());
+                store.save(&job)?;
+            }
+            store.remember(&Rc::new(RefCell::new(job)));
+        }
+        Ok(Rc::new(store))
+    }
+
+    fn filename(&self, id: &str) -> io::Result<PathBuf> {
+        if !valid_id(id) || !is_real_dir(&self.dir) {
+            return Err(io::Error::other("Invalid task history location."));
+        }
+        Ok(self.dir.join(format!("{id}.json")))
+    }
+    pub fn session(&self, id: &str) -> Option<String> {
+        self.sessions.borrow().get(id).cloned()
+    }
+    pub fn set_session(&self, id: &str, session: &str) {
+        self.sessions.borrow_mut().insert(id.into(), session.into());
+    }
+    /// Whether a task of the app already uses this session.
+    pub fn has_session(&self, session: &str) -> bool {
+        self.sessions.borrow().values().any(|s| s == session)
+    }
+    pub fn is_ignored(&self, id: &str) -> bool {
+        self.ignored.borrow().contains(id)
+    }
+    /// The live task, or the summary of a finished one.
+    pub fn get(&self, id: &str) -> Option<Job> {
+        self.jobs.borrow().get(id).cloned()
+    }
+    pub fn has(&self, id: &str) -> bool {
+        self.jobs.borrow().contains_key(id)
+    }
+    /// A copy of the list, safe to walk while tasks change.
+    pub fn all(&self) -> Vec<Job> {
+        self.jobs.borrow().values().cloned().collect()
+    }
+
+    pub fn remember(&self, job: &Job) {
+        let id = text(&job.borrow(), "id").to_string();
+        let kept = if text(&job.borrow(), "status") == "running" { job.clone() } else {
+            let mut copy = job.borrow().clone();
+            delete(&mut copy, "messages");
+            copy["steps"] = json!([]);
+            for key in ["prompt", "result"] {
+                copy[key] = json!(head(text(&copy, key), 300));
+            }
+            if copy["need"].is_object() {
+                copy["need"]["text"] = json!(head(text(&copy["need"], "text"), 300));
+            }
+            Rc::new(RefCell::new(copy))
+        };
+        self.jobs.borrow_mut().insert(id, kept);
+    }
+    fn read(&self, id: &str) -> Option<Value> {
+        let file = self.filename(id).ok()?;
+        if !is_real_file(&file) {
+            return None;
+        }
+        let mut job = read_json(&file)?;
+        let valid = text(&job, "id") == id && is_agent(text(&job, "agent")) && job["steps"].is_array()
+            && (job["need"].is_null() || job["need"]["text"].is_string()) && job["prompt"].is_string() && job["result"].is_string()
+            && parse_date(text(&job, "lastActivity")).is_some() && ["app", "handoff", "terminal"].contains(&text(&job, "source"));
+        if !valid {
+            return None;
+        }
+        let app = text(&job, "source") == "app";
+        if app && !job["messages"].is_array() {
+            job["messages"] = json!(messages_of(&job));
+            keep_answer(&mut job);
+        }
+        while cap_steps(&mut job).is_some() {}
+        if app && !truthy(&job["subagent"]) && text(&job, "title").ends_with('…') && text(&job, "title") == short(text(&job, "prompt")) {
+            if let Some(title) = previous_title(&job) {
+                set_title(&mut job, &title);
+            }
+        }
+        // Up to 0.1.1 a refused command marked the finished task as needing permission.
+        if text(&job["need"], "kind") == "permission" {
+            job["need"] = Value::Null;
+            job["status"] = json!("done");
+            job["now"] = json!("Finished");
+        }
+        Some(job)
+    }
+    /// The whole record: the live one while it runs, otherwise a fresh copy from disk.
+    pub fn full(&self, id: &str) -> Option<Job> {
+        let job = self.get(id)?;
+        if text(&job.borrow(), "status") == "running" {
+            return Some(job);
+        }
+        let mut record = self.read(id)?;
+        delete(&mut record, "sessionId");
+        Some(Rc::new(RefCell::new(record)))
+    }
+    pub fn save(&self, job: &Value) -> io::Result<()> {
+        let id = text(job, "id");
+        let mut copy = job.clone();
+        if let Some(session) = self.session(id) {
+            copy["sessionId"] = json!(session);
+        }
+        write_json(&self.filename(id)?, &copy)
+    }
+    fn save_ignored(&self) -> io::Result<()> {
+        write_json(&self.ignored_file, &json!(self.ignored.borrow().iter().collect::<Vec<_>>()))
+    }
+    fn ignore(&self, id: &str) {
+        let app = self.get(id).is_some_and(|j| text(&j.borrow(), "source") == "app");
+        let mut ignored = self.ignored.borrow_mut();
+        if !app {
+            ignored.insert(id.into());
+        }
+        if let Some(session) = self.session(id) {
+            ignored.insert(format!("terminal-{session}"));
+        }
+    }
+    /// `forget`: also never show the chat or helper it came from again.
+    pub fn remove(&self, id: &str, forget: bool) -> io::Result<()> {
+        if forget {
+            self.ignore(id);
+            self.save_ignored()?;
+        }
+        match std::fs::remove_file(self.filename(id)?) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.jobs.borrow_mut().shift_remove(id);
+        self.sessions.borrow_mut().shift_remove(id);
+        Ok(())
+    }
+    fn ended(&self) -> Vec<(String, String)> {
+        self.all().iter().map(|j| j.borrow()).filter(|j| ENDED.contains(&text(j, "status")))
+            .map(|j| (text(&j, "lastActivity").to_string(), text(&j, "id").to_string())).collect()
+    }
+    pub fn clear_history(&self) -> io::Result<Value> {
+        let ended = self.ended();
+        for (_, id) in &ended {
+            self.ignore(id);
+            self.remove(id, false)?;
+        }
+        self.save_ignored()?;
+        Ok(json!({ "ok": true, "count": ended.len() }))
+    }
+    pub async fn search_jobs(&self, query: &Value) -> Value {
+        let Some(query) = query.as_str().filter(|q| q.len() <= 16000 && crate::js::len(q) <= 4000) else { return fail("Enter a search term.") };
+        let query = query.trim().to_lowercase();
+        let found = |s: &str| s.to_lowercase().contains(&query);
+        let mut ids = vec![];
+        for job in self.all() {
+            let (id, title, running) = {
+                let job = job.borrow();
+                (text(&job, "id").to_string(), found(text(&job, "title")), text(&job, "status") == "running")
+            };
+            let matches = |record: &Value| found(text(record, "prompt")) || found(text(record, "result"))
+                || messages_of(record).iter().any(|m| found(text(m, "text")));
+            let hit = title || if running { matches(&job.borrow()) } else {
+                // Read one record at a time, yielding to agent output between files. History may be cleared meanwhile.
+                match self.filename(&id) {
+                    Ok(file) => tokio::fs::read(file).await.ok().and_then(|d| serde_json::from_slice(&d).ok()).is_some_and(|r| matches(&r)),
+                    Err(_) => false,
+                }
+            };
+            if hit {
+                ids.push(id);
+            }
+        }
+        json!({ "ok": true, "ids": ids })
+    }
+    /// Removes the oldest finished tasks beyond `size` and says how many.
+    pub fn prune(&self, size: usize) -> usize {
+        let mut ended = self.ended();
+        ended.sort_by(|a, b| b.0.cmp(&a.0));
+        ended.iter().skip(size).filter(|(_, id)| self.remove(id, false).is_ok()).count()
+    }
+}
+
+/// Tokens and tasks of today, per agent.
+pub fn usage(jobs: &[Job]) -> Value {
+    let mut today = json!({});
+    for (id, _) in NAMES {
+        today[id] = if id == "copilot" { json!({ "jobs": 0 }) } else { json!({ "tokens": 0, "jobs": 0 }) };
+    }
+    debug_assert!(EXTRA.iter().all(|e| today[e.id].is_object()));
+    today["free"]["week"] = json!({ "tokens": 0, "jobs": 0 });
+    let add = |total: &mut Value, tokens: f64| {
+        total["jobs"] = json!(total["jobs"].as_i64().unwrap_or(0) + 1);
+        if let Some(n) = total["tokens"].as_f64() {
+            total["tokens"] = crate::js::number(n + tokens);
+        }
+    };
+    let (date, week_ago) = (local(now_ms()).date_naive(), now_ms() - 7 * 24 * 3600000);
+    for job in jobs {
+        let job = job.borrow();
+        let Some(started) = parse_date(text(&job, "started")) else { continue };
+        let tokens = job["usage"]["input"].as_f64().unwrap_or(0.0) + job["usage"]["output"].as_f64().unwrap_or(0.0);
+        if text(&job, "agent") == "free" && started >= week_ago {
+            add(&mut today["free"]["week"], tokens);
+        }
+        if local(started).date_naive() == date {
+            add(&mut today[text(&job, "agent")], tokens);
+        }
+    }
+    json!({ "today": today })
+}

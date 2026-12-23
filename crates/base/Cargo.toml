@@ -1,0 +1,14 @@
+[package]
+name = "base"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+fancy-regex.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+indexmap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

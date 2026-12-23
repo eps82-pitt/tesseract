@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+base = { path = "crates/base" }
+talk = { path = "crates/talk" }
+work = { path = "crates/work" }
+config = { path = "crates/config" }
+services = { path = "crates/services" }
+engine = { path = "crates/engine" }
+serde_json = { version = "1", features = ["preserve_order"] }
+fancy-regex = "0.14"
+chrono = "0.4"
+tokio = { version = "1", features = ["rt", "macros", "process", "io-util", "time", "sync", "net", "fs"] }
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+base64 = "0.22"
+indexmap = "2"
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -3,3 +3,4 @@ dist/
 *.log
 review.md
 ui/.edge-check/
+target/
