@@ -4,21 +4,38 @@ The app is called **Tesseract** everywhere the user can see it (window, tray, no
 
 Its logo is a tesseract: a small square inside a larger one, corners joined, in even strokes that stay clear at 16 px.
 
-A Windows desktop app (Electron, plain JavaScript, no UI framework; the only runtime npm dependency is `node-pty`, and xterm.js is vendored in `ui/vendor`). The user is not a programmer by habit: they open a project, type a task, watch AI agents work by themselves, and review the result. It covers the everyday parts of an editor (see Workspace); debugging and language features stay in VS Code.
+A Windows desktop app (Rust and Tauri 2, with a page in plain JavaScript, no UI framework; xterm.js is vendored in `ui/vendor`). The user is not a programmer by habit: they open a project, type a task, watch AI agents work by themselves, and review the result. It covers the everyday parts of an editor (see Workspace); debugging and language features stay in VS Code.
 
 ## Files and owners
-- Engine: `src/main.js`, `src/preload.js`, `src/engine/*.js`, `test/*.test.js`
-- Interface: `ui/index.html`, `ui/style.css`, `ui/app.js`, `ui/composer.js`, `ui/job.js`, `ui/controls.js`, `ui/sample.js`
+- Window, tray, dialogs and installer: `crates/app` (`shell.rs`, `system.rs`, `bridge.js`, `installer.nsh`)
+- Engine: the other folders in `crates`, each with its own `tests`
+- Interface: `ui/*.js`, `ui/index.html`, `ui/style.css`
+
+| Crate | Holds |
+|---|---|
+| `base` | helpers (`js`, `env`, `proc`, `files`), agents, saved tasks, titles, rules, stuck tasks |
+| `talk` | the conversations with the agents, their permission requests, sessions from outside the app |
+| `work` | git, files, attachments, branch copies, terminals, desktop programs |
+| `config` | settings, models, limits, notifications |
+| `services` | keys, OmniRoute, tool versions, app updates, accounts |
+| `engine` | tasks, subagents, and every bridge method |
+
+- The engine runs on one thread: a tokio current-thread runtime with a `LocalSet`. Shared state is `Rc` with `RefCell` or `Cell` inside.
+- **Never hold a `RefCell` borrow across an `.await` or while calling a callback.** Copy what you need, drop the borrow, then call. This is the one mistake that crashes the app.
+- Programs start through `proc.rs` only.
+- Text lengths in rules are UTF-16 units, as in the page: `js::len`, `js::head`.
+- No panics on outside input: no `unwrap`, no indexing that can fail.
+- Tests use a temporary home folder and fake programs, never real agents or the internet.
 
 ## Agents
-Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi, OpenCode, then Free models. It comes from `names` in `agents.js`; the interface keeps the order it receives.
+Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi, OpenCode, then Free models. It comes from `names` in `agents.rs`; the interface keeps the order it receives.
 Each runs through its own official CLI, signed in by the user. Never read, copy or forward login tokens. Prompts always go through stdin, never the command line. Strip env vars starting with `CLAUDECODE` or `CLAUDE_CODE_` from children.
-- claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Only "Allow everything" skips the permission checks, see Project access (asked for by the user on 2026-12-21). Except in `plan`, common test commands (`claudeTestTools` in `agents.js`) are allowed in advance with `--allowedTools`. Other permission requests go to the user, see Permission requests.
+- claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Only "Allow everything" skips the permission checks, see Project access (asked for by the user on 2026-12-21). Except in `plan`, common test commands (`claudeTestTools` in `agents.rs`) are allowed in advance with `--allowedTools`. Other permission requests go to the user, see Permission requests.
 - codex and Free models: `codex app-server`, JSON lines over stdin (`thread/start` or `thread/resume`, then `turn/start`).
 - copilot: `copilot --acp --stdio --no-ask-user --no-auto-update --disable-builtin-mcps --allow-tool=write`, the Agent Client Protocol.
 - gemini: Antigravity CLI `agy acp`, the same protocol. If it is not found, `available:false` with `note:"Not set up yet"`.
-- grok, kimi, opencode and perplexity (`extra.js`): the same protocol, through `grok agent stdio`, `kimi acp` and `opencode acp`. Perplexity has no agent for Windows, so its models run in OpenCode with the user's API key, passed as `PERPLEXITY_API_KEY`. One setting each, `grokMode`, `perplexityMode`, `kimiMode`, `opencodeMode`: `edits` (default), `read-only` or `everything`. OpenCode allows everything by itself, so its rules are always passed in `OPENCODE_CONFIG_CONTENT`. OpenCode's free models start off, because they may keep what they are sent.
-- `talk.js` holds both conversations and gives `parse.js` the same rows for each. The task has finished only when the agent says so; quitting before that is a failure, whatever the exit code.
+- grok, kimi, opencode and perplexity (`extra.rs`): the same protocol, through `grok agent stdio`, `kimi acp` and `opencode acp`. Perplexity has no agent for Windows, so its models run in OpenCode with the user's API key, passed as `PERPLEXITY_API_KEY`. One setting each, `grokMode`, `perplexityMode`, `kimiMode`, `opencodeMode`: `edits` (default), `read-only` or `everything`. OpenCode allows everything by itself, so its rules are always passed in `OPENCODE_CONFIG_CONTENT`. OpenCode's free models start off, because they may keep what they are sent.
+- `talk.rs` holds both conversations and gives `parse.rs` the same rows for each. The task has finished only when the agent says so; quitting before that is a failure, whatever the exit code.
 - **Messages while it works**: `reply` on a running task sends the message into the current run (Claude: another user message, Codex: `turn/steer`, Copilot: `_session/steering`, Gemini: a second prompt). Not while a permission request is open.
 - Every agent can be replied to afterwards.
 On Windows npm CLIs are `.cmd` files in `%APPDATA%\npm`; prefer those (VS Code puts a Copilot stub on PATH). Also look where winget and the Claude installer put them, because PATH is stale after an install.
@@ -43,23 +60,23 @@ A final message ending in a question gives need.kind `question` and status `need
 App chats start with the first line of the prompt as a placeholder. Tesseract uses agent session titles or a leading `Tesseract title:` line from the agent's response, removed before displaying or saving the answer. Agents can rename the chat when the goal changes. The task panel keeps the full request under **Original prompt**. Subagents keep the name their parent gave them.
 
 ## Conversation
-App tasks keep `messages: [{role:'user'|'assistant', text, at}]` apart from the steps, which lose their middle after 500 (`conversation.js`). The first request stays in `prompt`. The task panel shows them under **Conversation** with its own search; a match from the task list search opens it.
+App tasks keep `messages: [{role:'user'|'assistant', text, at}]` apart from the steps, which lose their middle after 500 (`conversation.rs`). The first request stays in `prompt`. The task panel shows them under **Conversation** with its own search; a match from the task list search opens it.
 
 ## Agents that get stuck
-`stuck.js` looks at the last 12 steps: 5 missing files in a row, or the same command failing 3 times (other tools 5), sets `job.stuck: {count, kind, message}`. Failing tests and refused steps do not count. The task keeps running, moves to Needs you and notifies once per run. It clears after a step that works, a reply, or when the run ends.
+`stuck.rs` looks at the last 12 steps: 5 missing files in a row, or the same command failing 3 times (other tools 5), sets `job.stuck: {count, kind, message}`. Failing tests and refused steps do not count. The task keeps running, moves to Needs you and notifies once per run. It clears after a step that works, a reply, or when the run ends.
 
 ## Permission requests
 Pending approval replaces the message box. The details scroll independently so the decision buttons stay visible.
-For Claude, `approvals.js`:
-Claude runs with `--input-format stream-json --permission-prompt-tool stdio`, the channel its Agent SDK uses, so the user's and project's own rules, hooks and the permission mode decide first and only what is left is asked. `approvals.js` handles it.
+For Claude, `approvals.rs`:
+Claude runs with `--input-format stream-json --permission-prompt-tool stdio`, the channel its Agent SDK uses, so the user's and project's own rules, hooks and the permission mode decide first and only what is left is asked. `approvals.rs` handles it.
 - The job stays `running` with `need:{kind:'approval', id, tool, command, reason, rule, text}`; the call waits. Several requests are shown one at a time.
 - Allow once, Always allow, Deny. "Always" saves the rule Claude suggests in the project's `.claude/settings.local.json`, but only a narrow one: never a whole tool, nor a `*` rule for something that runs other code (python, node, npx, npm run). Then it falls back to that exact command, or is not offered.
 - A branch copy lacks that file, so Tesseract saves the rule in the project itself and passes the file with `--settings`.
 - No answer in 15 minutes: denied with a message, and Claude continues. Read-only tasks never get to edit or leave plan mode.
 - stdin stays open until Claude has answered and has no background work left, because later requests need it.
 
-For the others, `talk.js`, with the same card and choices:
-- Codex asks when a command needs to leave its sandbox (`approvalPolicy: on-request`), Gemini and Copilot when their own rules do not already allow it. Read-only tasks are refused without asking, Allow everything never asks. Gemini has no tools of its own for listing and searching, so read-only Gemini may run `ls`, `git ls-files` and `git grep` in a few exact forms inside the project (`onlyLooks` in `gemini.js`).
+For the others, `talk.rs`, with the same card and choices:
+- Codex asks when a command needs to leave its sandbox (`approvalPolicy: on-request`), Gemini and Copilot when their own rules do not already allow it. Read-only tasks are refused without asking, Allow everything never asks. Gemini has no tools of its own for listing and searching, so read-only Gemini may run `ls`, `git ls-files` and `git grep` in a few exact forms inside the project (`onlyLooks` in `gemini.rs`).
 - These agents cannot remember a choice for one project, so Tesseract does: "Always" saves that exact command for that agent in `projects[path].allowedCommands`, never taken from an imported file. It is not offered for another folder, a website or typed input.
 - Gemini helpers may read Markdown instructions directly inside the user's `.codex` folder when the task names the file and the user's own `.codex/AGENTS.md` explicitly imports it by absolute path. Project instructions cannot grant that access. Read-only Git searches may cover multiple project paths.
 - Gemini and Copilot end their turn after a refusal, so Tesseract tells them to go on without it.
@@ -69,7 +86,7 @@ For the others, `talk.js`, with the same card and choices:
 ## Project access
 Two settings per project, both off at first and never taken from an imported file. They apply to every agent and to subagents; read-only tasks and subagents stay read-only.
 - **Allow everything** (asks first, and the composer shows it): Claude `--permission-mode bypassPermissions` (its deny rules still apply), Codex and Free models `danger-full-access`, Gemini `--dangerously-skip-permissions`, Copilot `--allow-all`.
-- The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode`, `copilotEdits` or the four in `extra.js`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.js` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
+- The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode`, `copilotEdits` or the four in `extra.rs`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.rs` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
 - **Other folders**: `--add-dir` for Claude, Gemini and Copilot, `sandbox_workspace_write.writable_roots` for Codex and Free models. Folders that no longer exist are skipped.
 
 ## Bridge: `window.mc` (contextIsolation on, nodeIntegration off, sandbox on)
@@ -92,25 +109,24 @@ usage: `{ today:{claude:{tokens,jobs}, codex:{tokens,jobs}, copilot:{jobs}, gemi
 First run: projects are the git folders directly inside `~/dev`, if it exists.
 
 ## Safety
-Validate every bridge argument in the main process: project must be in the known list, job ids must exist, `diff` file must resolve inside the project. Block navigation and new windows; external https links open in the browser. Strict CSP, no remote content. The app never deletes project files, and only commits, pushes or edits a file when the user presses that button. It never force-pushes. Notify (if on) when a job finishes or needs the user and the window is not focused. Closing the window with jobs running asks whether to stop them or keep running in the tray.
+Validate every bridge argument in the engine: project must be in the known list, job ids must exist, `diff` file must resolve inside the project. Block navigation and new windows; external https links open in the browser. Strict CSP, no remote content. The app never deletes project files, and only commits, pushes or edits a file when the user presses that button. It never force-pushes. Notify (if on) when a job finishes or needs the user and the window is not focused. Closing the window with jobs running asks whether to stop them or keep running in the tray.
 
 ## Memory budget
-The app itself (all Electron processes, not the agents) stays under 250 MB private memory with 300 stored jobs and 3 running, and does not grow over time. An empty Electron window here measures about 150 MB.
-- One window, one renderer. Spellcheck off. No language server. Terminal code loads (main and renderer) only when the first terminal opens; the file list and open file are dropped when their view closes. The 250 MB budget is for the app with no terminal open.
+The app itself (with its WebView2 processes, not the agents) stays under 250 MB private memory with 300 stored jobs and 3 running, and does not grow over time.
+- One window, one page. No language server. The page loads terminal code only when the first terminal opens; the file list and open file are dropped when their view closes. The 250 MB budget is for the app with no terminal open.
 - In the tray, destroy the window and recreate it on open; the engine keeps running.
 - Keep only running jobs in full. For finished jobs hold a summary; `state()` and updates send `steps` as `[]` and `prompt`/`result` cut to 300 characters unless the job is running. Running jobs carry steps without `detail`, and only for the job last opened with `job(id)`; the interface fetches output when a step is opened. `job(id) -> Job` on the bridge returns the full record from disk when one is opened.
 - Never keep raw agent output. Read log files as streams, never whole. At most 500 steps per job: keep the first 50 and the latest 450.
 - The interface shows 40 "Earlier" rows and a "Show more" button, and drops a job's details when its panel closes.
-- `MC_MEM=<file>`: 20 s after load write total private MB per process type there, then quit.
 
 ## Running at once
 Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it.
 
 ## Choosing a model
-The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto": `autoEffort` in `savings.js` picks Low, Medium or High from the text of the task, without asking a model. A harder reply can raise it, never lower it. The job keeps the level as `effort` and `autoEffort: true`, and the task shows it.
+The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto": `autoEffort` in `savings.rs` picks Low, Medium or High from the text of the task, without asking a model. A harder reply can raise it, never lower it. The job keeps the level as `effort` and `autoEffort: true`, and the task shows it.
 - `state().agents[].models: [{id, name, note, efforts:[string]}]`; `start({project, agent, model, effort, prompt})`. Validate model and effort against the list. Replies keep the job's model and effort. Job gains `model`, `effort`, and rows and the panel show the model name.
-- Lists come from each signed-in account, never from a fixed plan table, and the last answer is kept in `models.json` (`askmodels.js`, no model runs). They are asked again at startup (Copilot only once), after an account change and with "Check again" in Settings > Agents > Models.
-- Order in Settings, the menu and the subagent list (`inOrder` in `models.js`): "Auto", then type by type with the newest version first. Types go from strongest to lightest, as on the maker's own model page; Copilot, Perplexity and OpenCode offer many makers, so theirs go from A to Z. Efforts always go from low to high (`sortEfforts` in `savings.js`). A subagent without a chosen model gets the first one that cannot charge extra, in the tool's own order where the list is A to Z.
+- Lists come from each signed-in account, never from a fixed plan table, and the last answer is kept in `models.json` (`askmodels.rs`, no model runs). They are asked again at startup (Copilot only once), after an account change and with "Check again" in Settings > Agents > Models.
+- Order in Settings, the menu and the subagent list (`inOrder` in `models.rs`): "Auto", then type by type with the newest version first. Types go from strongest to lightest, as on the maker's own model page; Copilot, Perplexity and OpenCode offer many makers, so theirs go from A to Z. Efforts always go from low to high (`sortEfforts` in `savings.rs`). A subagent without a chosen model gets the first one that cannot charge extra, in the tool's own order where the list is A to Z.
 - Other lists: permissions from most careful to most free, projects and changed files from A to Z, tasks newest first, and actions that remove something last.
 - Every model has a checkbox there (`settings.models['agent/id']`). Older versions and models that may cost extra start off. A model that is off is not in the menu, cannot start a task and is not offered to subagents; replies to earlier tasks still work.
 - Agents that are not installed or signed out are not in the menu or the sidebar. With none ready, the menu offers "Set up agents".
@@ -141,14 +157,14 @@ Sources, all local or through the user's own signed-in tool:
 All text needs 4.5:1. Known faults: "All projects", "Settings" and "Ctrl N" in the sidebar were nearly invisible.
 
 ## Workspace
-Five features. Every new bridge method takes exactly the arguments listed, validates them in the main process (known project, `safeFile` for paths), and returns `{ok:false, error}` in plain English on failure.
+Five features. Every new bridge method takes exactly the arguments listed, validates them in the engine (known project, `safeFile` for paths), and returns `{ok:false, error}` in plain English on failure.
 
 ### Views
 A tab row under the composer: **Tasks | Files | Changes**. Tasks is the present feed. Files and Changes act on the selected project; with "All projects" selected they use the composer's project and select it in the sidebar. Changes shows a count when there are any. A terminal button sits at the right end of the row (also Ctrl+`). Shortcuts: Ctrl+P go to file, Ctrl+Shift+F search, Ctrl+S save, all listed in button tooltips. Same quiet look as the rest of the app: same colors, radii, icons (`glyph` strokes) and menus.
 
 ### Terminal
 A panel along the bottom of the main area, resizable by dragging or arrow keys on the grip, hideable without ending its shells. Tabs for several terminals, "+" for a new one, close button per tab. Opens in the selected project's folder. Copy with Ctrl+C when text is selected (otherwise it interrupts), Ctrl+V pastes, right click pastes. Colors and text size follow the app theme. Links open through the existing external path only. App shortcuts, except Ctrl+`, do not fire while a terminal has focus.
-- `termOpen({project, cols, rows}) -> {ok, id?, title?}`: `node-pty`, `powershell.exe -NoLogo`, cwd the project, `cleanEnv`, required lazily. At most 8.
+- `termOpen({project, cols, rows}) -> {ok, id?, title?}`: `portable-pty`, `powershell.exe -NoLogo`, cwd the project, `clean_env`. At most 8.
 - `termInput({id, data})`, `termResize({id, cols, rows})`, `termClose(id)` (ends that whole process tree only), `terminals() -> [{id, project, title, buffer}]` so a recreated window can restore them. Buffer: last 200 KB per terminal.
 - Events through `onUpdate`: `{type:'term', id, data}` batched about every 16 ms, `{type:'term-exit', id, code}`. Pause the pty when the unsent backlog passes 1 MB.
 - Quitting ends all terminals.
@@ -183,7 +199,7 @@ The Changes view: branch name, a checkbox per changed file (all on), click a fil
 
 **Switch.** `start({..., subagents:boolean})`, stored as `job.subagents`, kept for replies and automatic continuations. The composer starts from the project's last choice, then from the "Allow subagents by default" setting (stored in the existing `handoffs.enabled`). Remove `handoffs.first` from the interface; old files still load. It works for all four main agents. Free models can't be a main agent with subagents, or a subagent.
 
-**Tool.** One small file, `src/engine/subagents.js`, no dependency, run with Tesseract's own executable and `ELECTRON_RUN_AS_NODE=1` (must also work inside the packaged app). Two faces over the same three calls:
+**Tool.** `subagents.rs`, run as Tesseract's own executable with `--subagent-tool`. Two faces over the same three calls:
 - MCP over stdio for Claude (`--mcp-config`, allowed with `--allowedTools`), Codex (`-c mcp_servers...`, forwarding only the needed variables; Codex runs MCP servers outside its sandbox), Gemini and Copilot (`mcpServers` in `session/new`).
 - A plain command, for use by hand and in tests.
 Calls: `list_subagents()` gives each enabled, installed agent with its models, one line on what it is best at and how much of its 5-hour and weekly limit is left. `start_subagent({agent, model?, effort?, title, task, readOnly?})` returns an id at once. `wait_for_subagents({ids})` returns as soon as another one finishes, or after at most 45 seconds. Each result (status, last message, changed files) is sent once while others still run (`resultOmitted` after that), and all of them once every one is done. All three calls include `capacity: {active, maxActive, started, maxTotal, remaining}`, which the task panel shows too.

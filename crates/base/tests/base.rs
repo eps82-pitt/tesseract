@@ -82,6 +82,6 @@ fn files_stay_inside() {
 fn gemini_lists() {
     let list = gemini::parse_models("a-high\tA (High)\na-low\tA (Low)\nb\tB\nnoise");
     assert_eq!(json!(list), json!([{ "id": "a", "name": "A", "note": "", "efforts": ["low", "high"] }, { "id": "b", "name": "B", "note": "", "efforts": [] }]));
-    let usage = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/gemini-usage.json")).unwrap();
+    let usage = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/gemini-usage.json")).unwrap();
     assert!(gemini::parse_usage(&usage)["five_hour"]["usedPercent"].is_number());
 }

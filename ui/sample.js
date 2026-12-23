@@ -740,6 +740,6 @@
     },
     onUpdate(cb) { listeners.add(cb); return () => listeners.delete(cb); }
   };
-  // Electron may expose the real bridge as a read-only property.
+  // The app exposes the real bridge as a read-only property.
   if (!Reflect.set(window, 'mc', sample)) window.sampleMC = sample;
 })();

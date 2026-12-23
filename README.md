@@ -82,16 +82,17 @@ Still stuck? [Open an issue](https://github.com/eps82-pitt/tesseract/issues) wit
 
 ## Build it yourself
 
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
+
 ```powershell
 git clone https://github.com/eps82-pitt/tesseract.git
 cd tesseract
-npm install
 npm start          # run it
 npm test           # run the tests
 npm run dist       # build the installer into dist\
 ```
 
-Plain JavaScript in Electron, with no interface framework. `src/engine` runs the agents, `ui` is the page. Opening `ui/index.html` in a browser shows the interface with made-up data. How it all works is in [docs/SPEC.md](docs/SPEC.md) and [docs/SETTINGS.md](docs/SETTINGS.md).
+Rust and [Tauri](https://tauri.app), with a page in plain JavaScript. `crates/engine` runs the agents, `ui` is the page. Opening `ui/index.html` in a browser shows the interface with made-up data. How it all works is in [docs/SPEC.md](docs/SPEC.md) and [docs/SETTINGS.md](docs/SETTINGS.md).
 
 ## License
 

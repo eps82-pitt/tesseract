@@ -6,7 +6,7 @@ use std::rc::Rc;
 use talk::gemini::{Event, Stream, imported_instruction, only_looks};
 use talk::parse::{Events, Parser};
 
-const RUN: &str = include_str!("../../../test/fixtures/gemini-run.jsonl");
+const RUN: &str = include_str!("../../../docs/samples/gemini-run.jsonl");
 
 fn steps(events: &[Event], key: &str) -> Vec<Value> {
     events.iter().filter_map(|e| if let Event::Step(s) = e { Some(s.clone()) } else { None }).filter(|s| s["key"] == key).collect()

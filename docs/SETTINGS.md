@@ -4,7 +4,7 @@ Builds on SPEC.md (same owners, style, safety and design rules). Build this only
 
 ## Shape
 Settings becomes a full view, not a small dialog: section list on the left, one section at a time on the right, a search box on top. Ctrl+, opens it, Escape returns. Every change saves at once (no Save button) and shows "Saved" briefly; anything destructive or account-related asks first with an in-page dialog. Sections: Accounts, Agents, Usage, Projects and Git, Notifications, Appearance, Terminal and editor, Shortcuts, History and updates.
-All values are validated in `settings.js`; unknown or bad saved values fall back to defaults; old settings files keep working.
+All values are validated in `settings.rs`; unknown or bad saved values fall back to defaults; old settings files keep working.
 
 ## Accounts
 Order: Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi, OpenCode, then Free models, then GitHub. Free models comes last in the model picker and usage too.
@@ -15,7 +15,7 @@ The app never reads, copies, stores or shows login tokens or credential files. I
 - copilot: `copilot login`; there is no status command, so show "Connected" after a successful credits reading or job, else "Unknown".
 - github: `gh auth status --json hosts` if supported, else its text without the token line; `gh auth login --web`, `gh auth logout`, `gh auth switch --user <name>`.
 - gemini: `agy login`, `agy logout`; state from `agy login --status` (exit 0 is signed in).
-- grok, kimi, opencode: `grok login`, `kimi login` (no sign-out command), `opencode auth login`; state from the model list. perplexity: an API key, stored with `safeStorage` (`keys.js`) and never returned to the page.
+- grok, kimi, opencode: `grok login`, `kimi login` (no sign-out command), `opencode auth login`; state from the model list. perplexity: an API key, encrypted by Windows for this user (`keys.rs`) and never returned to the page.
 - Sign in opens the app's own terminal running that command, because these tools are interactive. The row refreshes when the command ends. A tool that is not installed shows Install instead. Status checks: 15 s limit, run when the section opens and, for accounts that are not connected, when the window gets the focus.
 
 **Switching.** Extra accounts are named profiles, each with its own config folder under `<userData>/accounts/<agent>/<uuid>`, passed by environment: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`. "Default" sets nothing and uses the normal login. GitHub uses `gh auth switch`. Add (name it, then sign in), rename, choose, remove (asks; signs out first, then deletes only that profile folder after checking it is directly inside `accounts/<agent>`; never the default). A job records its profile, and replies use the same one. Switching is always manual: never rotate accounts automatically or suggest it when a limit is reached. Limits and samples are kept per profile. Terminal-session watching stays on the default Claude folder.
@@ -49,7 +49,7 @@ An extra agent, id `free`, name "Free models", using OmniRoute (npm `omniroute`,
 - `instructions`: up to 4,000 characters for all agents plus per-project text. Added to the start of a new job's prompt under "Standing instructions from the user:"; the job's own title and stored prompt stay as typed. Not repeated on replies.
 
 ## Usage
-- `saveUsage`: on by default ("Reduce AI usage"). New tasks ask for focused reads and short answers. Subagents get at most Medium, and Low when read-only with none chosen, where the model supports it (`savings.js`).
+- `saveUsage`: on by default ("Reduce AI usage"). New tasks ask for focused reads and short answers. Subagents get at most Medium, and Low when read-only with none chosen, where the model supports it (`savings.rs`).
 - `warnAt` 50 to 95 or off, default 80: one notification per agent, window and reset period, and none on first launch for limits already passed.
 - `onLimit`: `ask` (default), `wait`, `stop`. A job that ends on a usage limit gets status `needs-you`, need.kind `limit`, with buttons "Continue after reset (time)", "Use another agent", "Leave it". `wait` does the first by itself: the job becomes queued with `notBefore` at the reset time plus one minute, survives a restart, resumes the same session, and shows "Continues at 5:13 PM". At most three automatic continuations per job. "Use another agent" fills the composer with the prompt and a note that earlier changes may already be in the folder.
 
@@ -93,11 +93,11 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 - Finding tools: `agy.exe` from PATH, then `WinGet\Links\agy.exe`, then `WinGet\Packages\Google.AntigravityCLI_*\agy.exe`. `omniroute.cmd` from `%APPDATA%\npm`, then PATH.
 
 ## Finished modules to connect (do not rewrite)
-`accounts.js`, `gemini.js`, `versions.js` are written, reviewed and tried against the real tools. On Windows their `execFile` argument must be a wrapper that starts the tool through `launch()` from `agents.js`: Node cannot run `codex.cmd`, `copilot.cmd` or `npm.cmd` directly, and with plain `execFile` they only return "Unknown". Pass full paths from `findCli` in `files` (`claude, codex, gemini, copilot, github: gh, npm, winget`).
-`worktrees.js`, `omniroute.js` and `rules.js` are finished too. `merge()` returns `needsCommit` when the task's copy has uncommitted work: offer "Commit and merge" there, using the task title as the message.
+`accounts.rs`, `gemini.rs`, `versions.rs` are written, reviewed and tried against the real tools. They start tools through `run_tool` in `proc.rs`, because Windows cannot run `codex.cmd`, `copilot.cmd` or `npm.cmd` directly. Pass full paths from `findCli` in `files` (`claude, codex, gemini, copilot, github: gh, npm, winget`).
+`worktrees.rs`, `omniroute.rs` and `rules.rs` are finished too. `merge()` returns `needsCommit` when the task's copy has uncommitted work: offer "Commit and merge" there, using the task title as the message.
 
 ## Free models: a fixed list of tested models
-OmniRoute also lists over 1,000 entries nobody set up. Some use the signed-in ChatGPT or Devin tools on this computer (`cxa/`, `dva/`), others imitate websites (`cfp/`, `ddgw/`, `veo-free/`), and `auto` can choose any of them. So `freeModels` in `omniroute.js` is the whole list: at most five, each added only after it finished the same small coding task twice in a row through Codex. `start` refuses everything else. This replaces the 200-model list and "plus Auto" above.
+OmniRoute also lists over 1,000 entries nobody set up. Some use the signed-in ChatGPT or Devin tools on this computer (`cxa/`, `dva/`), others imitate websites (`cfp/`, `ddgw/`, `veo-free/`), and `auto` can choose any of them. So `freeModels` in `omniroute.rs` is the whole list: at most five, each added only after it finished the same small coding task twice in a row through Codex. `start` refuses everything else. This replaces the 200-model list and "plus Auto" above.
 
 Tried on 2026-12-21: Nemotron 3.5 Super passed. Nemotron 3.5 Lightning passed some runs only, Kimi K3.1 Pro never answered, Nemotron 3 Ultra is not available to the account, GLM 5.3, Intellect 4 and Flint 1.1 on OpenRouter dropped the connection, gpt-oss-20b on NVIDIA was refused (401).
 
@@ -110,4 +110,4 @@ What makes Codex work with them:
 - Usage circle: no. Each service limits differently (NVIDIA per minute, OpenRouter per day, Groq per model), so one percentage would be made up. The sidebar's usage list shows the number of jobs today instead, once a key is saved; its card adds tokens, the last 7 days and a button to OmniRoute's own dashboard. When a service refuses because of its limit, say so on the task and offer another model.
 
 ## App updates
-`update.js` asks GitHub for the newest release when the installed app starts and every 6 hours, downloads the installer in the background and compares it with the SHA-256 GitHub lists. Once it is ready, a dialog asks once per version whether to update now, but never while a task runs or another dialog is open. It installs when Tesseract quits, or at once from that dialog or "Restart to update", which refuses while a task runs and opens Tesseract again afterwards. `npm run release` publishes a version.
+`update.rs` asks GitHub for the newest release when the installed app starts and every 6 hours, downloads the installer in the background and compares it with the SHA-256 GitHub lists. Once it is ready, a dialog asks once per version whether to update now, but never while a task runs or another dialog is open. It installs when Tesseract quits, or at once from that dialog or "Restart to update", which refuses while a task runs and opens Tesseract again afterwards. `npm run release` publishes a version.

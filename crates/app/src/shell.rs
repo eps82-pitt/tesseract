@@ -266,7 +266,9 @@ impl Shell {
     }
     fn create_window(&self) -> tauri::Result<()> {
         let methods = serde_json::to_string(engine::METHODS)?;
-        let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion");
+        // Memory: a small page heap, and plain drawing, which this quiet interface does not need the graphics card for.
+        let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+            --disable-gpu --js-flags=\"--optimize-for-size --max-semi-space-size=1\"");
         if let (true, Ok(port)) = (cfg!(feature = "checks"), std::env::var("TESS_TEST_PORT")) {
             args += &format!(" --remote-debugging-port={port}");
         }
