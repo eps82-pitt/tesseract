@@ -965,3 +965,48 @@ fn a_page_that_asks_back_at_once_never_finds_the_engine_busy() {
         until!(*seen.borrow() > 2);
     });
 }
+
+#[test]
+fn the_last_turn_can_be_undone_but_not_while_or_after_others_worked_there() {
+    run(|f| async move {
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&f.project).output().unwrap().status.success());
+        std::fs::remove_dir(Path::new(&f.project).join(".git")).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        let file = Path::new(&f.project).join("file");
+        let read = || std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, "mine").unwrap();
+        let app = f.open();
+        let undo = async |id: &str| app.one("undoChanges", json!(id)).await;
+        let id = app.start(claude()).await;
+        let child = f.child(&id).await;
+        child.prompt().await;
+        std::fs::write(&file, "agent").unwrap();
+        assert_eq!(undo(&id).await["error"], "There is nothing to undo.");
+        child.exit(0);
+        until!(app.job(&id).await["undo"] == json!({ "files": 1, "shared": false }));
+        // The next task saves its own start, which is the end of this one.
+        let next = app.start(claude()).await;
+        let child = f.child(&next).await;
+        child.prompt().await;
+        assert_eq!(undo(&id).await["error"], "Another task is working in this folder. Try again when it has finished.");
+        let third = app.start(claude()).await;
+        let other = f.child(&third).await;
+        other.prompt().await;
+        std::fs::write(Path::new(&f.project).join("second"), "agent").unwrap();
+        child.exit(0);
+        until!(app.job(&next).await["undo"]["shared"] == true);
+        other.exit(0);
+        until!(app.job(&third).await["undo"]["shared"] == true);
+        for id in [&next, &third] {
+            assert!(text(&undo(id).await, "error").starts_with("Another task worked in this folder"));
+        }
+        assert_eq!(undo(&id).await, json!({ "ok": true, "restored": 1, "kept": [], "failed": [] }));
+        assert_eq!(read(), "mine");
+        assert!(app.job(&id).await.get("undo").is_none());
+        let refs = || String::from_utf8(std::process::Command::new("git").args(["for-each-ref", "refs/tesseract"]).current_dir(&f.project).output().unwrap().stdout).unwrap();
+        assert!(refs().contains(&id));
+        assert_eq!(app.one("remove", json!(id)).await["ok"], true);
+        until!(!refs().contains(&id));
+        assert!(refs().contains(&next));
+    });
+}

@@ -156,7 +156,34 @@ async function showDiff(el,project,path) {
   }
 }
 let changesRequest = 0, jobRequest = 0, wtRequest = 0, timer;
+const undoButton = create('button','','Undo changes'), undoResult = create('p','muted'), moreFiles = create('p','muted');
+undoButton.id = 'undo';
+undoButton.type = 'button';
+undoButton.hidden = true;
+undoResult.setAttribute('role','status');
+$('#scope').after(undoButton,undoResult);
+$('#files').after(moreFiles);
+function updateUndo(id) {
+  const j = jobs.get(id), active = ['running','queued'].includes(j?.status);
+  undoButton.hidden = !j?.undo || active;
+  if (undoResult.dataset.job !== id || active) write(undoResult,'');
+  undoResult.dataset.job = id;
+}
+undoButton.onclick = async () => {
+  const id = selected;
+  if (!await decide('Undo changes?','Every file that changed in this folder during the last turn goes back to how it was, your own edits in that time included. New files are deleted. Files that changed again since then stay as they are.','Undo changes')) return;
+  undoButton.disabled = true;
+  const done = await attempt(() => bridge.undoChanges(id),false,undoResult);
+  undoButton.disabled = false;
+  if (selected !== id || !done) return;
+  const names = list => list.slice(0,20).join(', ') + (list.length > 20 ? ' and ' + (list.length - 20) + ' more' : '');
+  write(undoResult,[done.restored + (done.restored === 1 ? ' file' : ' files') + ' put back.',
+    done.kept.length && 'Left alone: ' + names(done.kept) + '.',
+    done.failed.length && 'Could not be written, close them and try again: ' + names(done.failed) + '.'].filter(Boolean).join(' '));
+  showChanges(jobs.get(id));
+};
 async function showChanges({id,project,folder}) {
+  updateUndo(id);
   const target = folder || project;
   const request = ++changesRequest;
   let result;
@@ -164,12 +191,27 @@ async function showChanges({id,project,folder}) {
   catch { /* Show the error inline only if this panel is still open. */ }
   if (request !== changesRequest || selected !== id) return;
   const list = result?.files || [];
-  write($('#total'),String(list.length));
+  write($('#total'),String(list.length + (result?.more || 0)));
+  write(moreFiles,result?.more ? 'and ' + result.more + ' more' : '');
+  moreFiles.hidden = !result?.more;
   write($('#scope'),!result ? 'Couldn’t load changes.' : !result.isGit ? 'This folder doesn’t track changes.' :
     list.length ? 'Current changes across ' + (folder ? 'branch copy' : projectName(project)) :
     folder ? 'No uncommitted changes in this branch copy.' : 'No changes in this project.');
   renderDiffs($('#files'),target,list);
 }
+const resolveButton = create('button','primary','Ask the agent to resolve');
+resolveButton.type = 'button';
+resolveButton.hidden = true;
+$('#wt-commit-merge').after(resolveButton);
+resolveButton.onclick = async () => {
+  const j = jobs.get(selected), base = j.worktree.baseBranch;
+  resolveButton.disabled = true;
+  const sent = await attempt(() => bridge.reply({id:j.id,files:[],text:'Merging this task into the branch "' + base + '" stopped on a conflict, and nothing was merged. ' +
+    'In this folder, merge "' + base + '" into the current branch, resolve the conflicts so that both sides keep working, run the tests and commit the merge. ' +
+    'Do not change the main project folder.'}),false,$('#wt-error'));
+  resolveButton.disabled = false;
+  if (sent && selected === j.id) resolveButton.hidden = true;
+};
 async function updateWorktree(j) {
   const bar = $('#worktree-bar');
   if (!j?.worktree || !j.folder) {
@@ -179,13 +221,18 @@ async function updateWorktree(j) {
   bar.hidden = false;
   write($('#wt-branch'), j.worktree.branch || 'task branch');
   // The list refreshes right after a failed merge, which must not hide the reason.
-  if (bar.dataset.job !== j.id) write($('#wt-error'), '');
+  if (bar.dataset.job !== j.id) {
+    write($('#wt-error'), '');
+    resolveButton.hidden = true;
+    bar.querySelector('.identity')?.remove();
+  }
   bar.dataset.job = j.id;
   write($('#wt-status'), 'Checking…');
   $('#wt-commit-merge').hidden = true;
   $('#wt-merge').hidden = false;
   const active = ['running','queued'].includes(j.status);
   $('#wt-merge').disabled = $('#wt-remove').disabled = active;
+  if (active) resolveButton.hidden = true;
   const req = ++wtRequest;
   const res = await bridge.worktree({id:j.id, action:'status'}).catch(() => null);
   if (req !== wtRequest || selected !== j.id) return;
@@ -217,7 +264,8 @@ $('#wt-open-changes').onclick = () => {
 async function runWorktreeMerge(action) {
   const j = jobs.get(selected);
   if (!j?.worktree) return;
-  $('#wt-merge').disabled = $('#wt-commit-merge').disabled = true;
+  $('#wt-merge').disabled = $('#wt-commit-merge').disabled = resolveButton.hidden = true;
+  $('#worktree-bar .identity')?.remove();
   write($('#wt-error'), '');
   let res;
   try { res = await bridge.worktree({id:j.id, action}); }
@@ -230,7 +278,13 @@ async function runWorktreeMerge(action) {
     write($('#wt-error'), res.error || 'Uncommitted changes need to be committed first.');
     return;
   }
+  if (res?.needsIdentity) {
+    write($('#wt-error'), res.error);
+    askIdentity($('#worktree-bar'),j.project,res,() => runWorktreeMerge(action));
+    return;
+  }
   if (!res?.ok) {
+    resolveButton.hidden = !res?.conflict || !canSend(jobs.get(j.id));
     const extra = res?.conflict ? (res.verified ? ' Main folder verified unchanged.' : ' Check the main folder in Git before continuing.') : '';
     write($('#wt-error'), (res?.error || 'Could not merge.') + extra);
     return;
@@ -254,6 +308,7 @@ $('#wt-remove').onclick = async () => {
     const parts = [];
     if (res.uncommitted > 0) parts.push(res.uncommitted + (res.uncommitted === 1 ? ' uncommitted change' : ' uncommitted changes'));
     if (res.unmerged > 0) parts.push(res.unmerged + (res.unmerged === 1 ? ' unmerged commit' : ' unmerged commits'));
+    if (res.ignored > 0) parts.push('files that Git ignores');
     const detail = 'This branch copy holds ' + (parts.join(' and ') || 'unsaved work') + '. Removing it deletes only the copy folder; the Git branch will be kept.';
     if (!await decide('Remove branch copy?', detail, 'Remove copy')) return;
     res = await attempt(() => bridge.worktree({id:j.id, action:'confirmRemove'}), false, $('#wt-error'));

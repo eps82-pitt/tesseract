@@ -540,8 +540,8 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 #git-bar {flex:none}
 #git-bar .glyph {color:var(--muted)}
 #branch {flex:1}
-#git-bar button,#push {flex:none; gap:5px}
-#git-bar button:disabled,#push:disabled {cursor:not-allowed}
+#git-bar button,#push,#pull {flex:none; gap:5px}
+#git-bar button:disabled,#push:disabled,#pull:disabled {cursor:not-allowed}
 #patches {min-height:70px}
 .patch {display:grid; grid-template-columns:24px 1fr; align-items:start; overflow-wrap:anywhere}
 .patch+.patch {border-top:1px solid var(--line)}
@@ -550,7 +550,9 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 #publish {display:grid; gap:8px; flex:none}
 #commit-message {width:100%; background:var(--field); border:1px solid var(--edge); border-radius:10px; padding:9px 11px}
 #checked {margin-right:auto}
-#push {color:var(--text); background:var(--hover)}
+#push,#pull,#undo {color:var(--text); background:var(--hover)}
+#undo {margin:0 0 8px}
+.identity {flex-wrap:wrap}
 #git-result {font-size:var(--sm)}
 
 /* Terminals */
