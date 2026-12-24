@@ -57,6 +57,8 @@ button.primary:hover:not(:disabled) {background:color-mix(in srgb,var(--text) 86
 :root[data-mouse] :is(button,select,input,.picker) {outline:none}
 textarea {display:block; background:none; border:0; padding:0; resize:none; outline:none!important; line-height:1.5}
 textarea::placeholder {color:var(--subtle); opacity:1}
+/* A placeholder wider than its box stays on one line, or a scrollbar appears beside it. */
+textarea:placeholder-shown {overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
 h1,h2,p,ul,ol,pre {margin:0}
 h1,h2,strong,b {font-weight:600}
 h1 {font-size:1.6rem; line-height:1.24; overflow-wrap:anywhere}
