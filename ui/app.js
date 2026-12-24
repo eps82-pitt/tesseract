@@ -822,8 +822,35 @@ async function refresh() {
   }
 }
 function refreshChanges() {
-  timer = null;
-  if (selected != null) showChanges(jobs.get(selected));
+  if (selected != null) return showChanges(jobs.get(selected));
+}
+let gitTimer, gitBusy = false, gitAgain = false, gitEnded = false, gitRead = 0;
+// One refresh for the badge, the Changes tab, the task panel and the open file, however fast a task streams.
+function scheduleGit(ended = false) {
+  if (gitBusy) {
+    gitAgain = true;
+    gitEnded ||= ended;
+    return;
+  }
+  if (ended) {
+    clearTimeout(gitTimer);
+    gitTimer = null;
+  }
+  gitTimer ||= setTimeout(refreshGit,ended ? 0 : Math.max(1000,gitRead + 5000 - Date.now()));
+}
+async function refreshGit() {
+  gitTimer = null;
+  gitBusy = true;
+  try { await Promise.all([gitView.refresh(),refreshChanges(),fileView.reload()]); }
+  finally {
+    gitBusy = false;
+    gitRead = Date.now();
+    if (gitAgain) {
+      const ended = gitEnded;
+      gitAgain = gitEnded = false;
+      scheduleGit(ended);
+    }
+  }
 }
 function onUpdate(event) {
   if (event.type === 'term' || event.type === 'term-exit') return terminalPanel.update(event);
@@ -834,7 +861,9 @@ function onUpdate(event) {
   if (!data) return;
   const old = jobs.get(j.id);
   jobs.set(j.id,j);
-  if (j.project === (filter || currentProject)) gitView.schedule();
+  if (j.project === (filter || currentProject) || j.project === jobs.get(selected)?.project) {
+    scheduleGit(old?.status === 'running' && j.status !== 'running');
+  }
   if (old && old.status === j.status && old.parentId === j.parentId && old.project === j.project &&
       needsYou(old) === needsYou(j)) {
     const row = rows.get(j.id);
@@ -848,9 +877,6 @@ function onUpdate(event) {
   if (selected === j.id) updateTask(old);
   else if (selected != null && $('#loading').hidden && (selected === j.parentId || jobs.get(selected)?.parentId === j.id)) {
     updateFamilyLinks(jobs.get(selected));
-  }
-  if (jobs.get(selected)?.project === j.project && !timer) {
-    timer = setTimeout(refreshChanges,1000);
   }
 }
 let offered;

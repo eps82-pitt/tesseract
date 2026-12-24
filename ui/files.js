@@ -281,7 +281,8 @@ const fileView = (() => {
   async function select(path,line) {
     if (current?.path === path) {
       browser.classList.add('reading');
-      if (current.kind === 'text') goToLine(line);
+      await reload();
+      if (current?.path === path && current.kind === 'text') goToLine(line);
       return;
     }
     if (!await canLeave()) return;

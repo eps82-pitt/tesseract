@@ -155,7 +155,7 @@ async function showDiff(el,project,path) {
     delete area.dataset.loaded;
   }
 }
-let changesRequest = 0, jobRequest = 0, wtRequest = 0, timer;
+let changesRequest = 0, jobRequest = 0, wtRequest = 0;
 async function showChanges({id,project,folder}) {
   const target = folder || project;
   const request = ++changesRequest;
@@ -494,15 +494,13 @@ function updateTask(previous) {
     review(j);
   } else if (j.status !== previous?.status || j.lastActivity !== previous.lastActivity ||
       j.result !== previous.result || j.need?.text !== previous.need?.text) {
-    loadTask(selected);
+    loadTask(selected,$('#loading').hidden);
   }
 }
 function clearPanel() {
   ++jobRequest;
   ++changesRequest;
   ++wtRequest;
-  clearTimeout(timer);
-  timer = null;
   clearDetails();
   write($('#title'),'');
   conversationView = null;
