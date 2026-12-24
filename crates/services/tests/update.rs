@@ -117,3 +117,20 @@ fn a_failed_download_or_lost_connection_never_offers_a_missing_file() {
         assert!(said(&updater).contains("Could not download"));
     });
 }
+
+#[test]
+fn missing_asset_sets_status_and_bad_checksum_deletes_file() {
+    let dir = tempfile::tempdir().unwrap();
+    run(async {
+        let missing = updater(dir.path(), |_| answer(200, json!({ "tag_name": "v0.2.0", "assets": [] }).to_string()));
+        whole(&missing).await;
+        assert_eq!(missing.state()["ready"], false);
+        assert!(said(&missing).contains("not ready"), "{}", said(&missing));
+
+        let bad = updater(dir.path(), |r| if is_api(r) { release("v0.2.0", "expected") } else { answer(200, "wrong") });
+        whole(&bad).await;
+        assert_eq!(bad.state()["ready"], false);
+        assert!(said(&bad).contains("Could not download"), "{}", said(&bad));
+        assert!(!dir.path().join("updates/Tesseract-Setup-0.2.0.exe").exists());
+    });
+}

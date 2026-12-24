@@ -132,3 +132,29 @@ fn only_what_omniroute_left_is_removed() {
         assert!(data.join("omniroute-codex").exists() && other.path().join("mine.txt").exists());
     }
 }
+
+#[test]
+fn undecryptable_key_is_reported_as_not_saved_without_deleting_it() {
+    struct CountingCipher(std::cell::Cell<usize>);
+    impl services::keys::Cipher for CountingCipher {
+        fn available(&self) -> bool { true }
+        fn encrypt(&self, text: &str) -> Option<Vec<u8>> { Fake(true).encrypt(text) }
+        fn decrypt(&self, data: &[u8]) -> Option<services::keys::Decrypted> {
+            self.0.set(self.0.get() + 1);
+            Fake(true).decrypt(data)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("openrouter-key.bin");
+    std::fs::write(&key_file, [0xff, 0xfe]).unwrap();
+    let cipher = Rc::new(CountingCipher(std::cell::Cell::new(0)));
+    let models = models(dir.path());
+    let free = FreeKeys::new(dir.path(), cipher.clone(), fetch(all_good), models.clone());
+    assert_eq!(cipher.0.get(), 1);
+    assert!(!free.any());
+    assert!(!free.can_use("openrouter/any"));
+    assert_eq!(free.rows().iter().find(|r| r["id"] == "openrouter").unwrap()["keySaved"], false);
+    assert!(free.keyed().is_empty());
+    assert!(key_file.exists());
+    assert_eq!(cipher.0.get(), 1);
+}

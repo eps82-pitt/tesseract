@@ -309,7 +309,7 @@ impl Services {
                 _ => {}
             }
             // The profile remains listed if removal failed.
-            if action != "remove" || self.busy(agent, id) || self.accounts.remove(agent, id).is_ok() {
+            if action != "remove" || self.busy(agent, id) || self.accounts.remove(agent, id).is_ok_and(|result| is_ok(&result)) {
                 (self.o.switched)(agent);
             }
         }

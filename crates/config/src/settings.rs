@@ -134,7 +134,7 @@ impl Settings {
     /// `shells` and `editors` are the ids of the detected ones.
     pub fn new(data: &Path, home: &Path, models: Rc<Models>, shells: &[String], editors: &[String]) -> io::Result<Rc<Settings>> {
         let file = data.join("settings.json");
-        let saved = read_json(&file).filter(truthy);
+        let saved = read_json(&file).filter(Value::is_object);
         let first = |list: &[String]| list.first().cloned().unwrap_or_default();
         let mut start = json!({
             "projectsFolder": home.join("dev").to_string_lossy(), "projects": {}, "modelByProject": {}, "subagentsByProject": {},

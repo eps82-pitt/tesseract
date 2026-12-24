@@ -183,3 +183,39 @@ fn asking_copilot_leaves_no_empty_chat_and_never_removes_a_used_one() {
         assert!(chats.join("used").exists());
     });
 }
+
+#[test]
+fn codex_watcher_follows_active_account_cache() {
+    run(async {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let alt = home.join("alt");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(&alt).unwrap();
+        let default_cache = home.join(".codex/models_cache.json");
+        let alt_cache = alt.join("models_cache.json");
+        std::fs::write(&default_cache, "{}").unwrap();
+        std::fs::write(&alt_cache, "{}").unwrap();
+
+        let active = Rc::new(RefCell::new(Some(alt.to_string_lossy().into_owned())));
+        let refreshes = Rc::new(std::cell::Cell::new(0));
+        let count = refreshes.clone();
+        let models = Models::new(home, &[], Rc::new(move || count.set(count.get() + 1)), home);
+        let picked = active.clone();
+        models.connect(Account { chosen: Box::new(|| json!({})), profile: Box::new(|_| "default".into()),
+            codex_home: Box::new(move || picked.borrow().clone()) });
+        models.start();
+
+        std::fs::write(&alt_cache, "{\"models\":[]}").unwrap();
+        until(|| refreshes.get() == 1).await;
+
+        // Switching accounts resets the remembered stamp without a false refresh.
+        *active.borrow_mut() = None;
+        tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+        assert_eq!(refreshes.get(), 1);
+
+        std::fs::write(&default_cache, "{\"models\":[]}").unwrap();
+        until(|| refreshes.get() == 2).await;
+        models.close();
+    });
+}
