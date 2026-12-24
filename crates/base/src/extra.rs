@@ -65,6 +65,26 @@ pub struct Keyed {
     pub config: Option<Value>,
 }
 
+/// `.git` and `.claude` hold hooks and rules that could let later tasks run commands without asking.
+/// Windows ignores the case, dots and spaces at the end and what follows a colon, and also knows them by short names like `GIT~1`.
+pub fn is_guarded(part: &str) -> bool {
+    let name = part.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']).to_lowercase();
+    [".git", ".claude"].contains(&name.as_str()) || name.starts_with("git~") || name.starts_with("claude~")
+}
+/// The same for OpenCode, where the last pattern that fits decides and `*` also covers slashes. A space and `*` at the end may be missing.
+fn edits() -> Value {
+    let mut rules = json!({ "*": "allow" });
+    for folder in ["", "*/"] {
+        for name in [".git", ".claude"] {
+            for end in [" *", "/*", ".*", ":*"] {
+                rules[format!("{folder}{name}{end}")] = json!("ask");
+            }
+            rules[format!("{folder}{}~*", &name[1..])] = json!("ask");
+        }
+    }
+    rules
+}
+
 /// Added to the environment. OpenCode allows everything unless told otherwise.
 /// `keyed` holds the services with a key, for the agents that need one.
 pub fn environment(agent: &str, mode: &str, keyed: &[Keyed]) -> Env {
@@ -72,7 +92,7 @@ pub fn environment(agent: &str, mode: &str, keyed: &[Keyed]) -> Env {
     if cli_name(agent) != "opencode" {
         return env;
     }
-    let change = match mode { "read-only" => "deny", "edits" => "allow", _ => "ask" };
+    let change = match mode { "read-only" => json!("deny"), "edits" => edits(), _ => json!("ask") };
     let permission = json!({ "*": "ask", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow", "todowrite": "allow",
         "todoread": "allow", "edit": change, "bash": if mode == "read-only" { "deny" } else { "ask" }, "task": "deny",
         "external_directory": "ask", "tesseract_*": "allow" });

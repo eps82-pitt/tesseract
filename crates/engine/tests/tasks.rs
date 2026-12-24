@@ -858,7 +858,7 @@ fn free_models_need_consent_each_time_and_their_key_stays_hidden() {
         assert_eq!((child.name.as_str(), child.args.as_slice()), ("opencode", ["acp".to_string()].as_slice()));
         assert_eq!((child.env("ZHIPU_API_KEY"), child.env("PERPLEXITY_API_KEY")), ("simulated-key", ""));
         let config: Value = serde_json::from_str(child.env("OPENCODE_CONFIG_CONTENT")).unwrap();
-        assert_eq!((&config["enabled_providers"], &config["permission"]["edit"]), (&json!(["free-zai"]), &json!("allow")));
+        assert_eq!((&config["enabled_providers"], &config["permission"]["edit"]["*"]), (&json!(["free-zai"]), &json!("allow")));
         assert_eq!(child.params("session/set_config_option").await["value"], "free-zai/glm-4.7-flash");
         child.params("session/prompt").await;
         child.ask_command("npm test");

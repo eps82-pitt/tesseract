@@ -109,6 +109,11 @@ fn write(file: &Path, saved: &Value) -> io::Result<()> {
     replace_file(&tmp, file)
 }
 
+/// What Tesseract says about a request together with the agent's own reason.
+pub(crate) fn with_reason(first: &str, second: &str) -> String {
+    [first, second].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 /// A permission request, before it is shown.
 #[derive(Default)]
 pub struct Details {
@@ -137,7 +142,8 @@ pub type Decide = Box<dyn FnOnce(&str) -> Option<Value>>;
 struct Pending {
     need: Value,
     decide: Decide,
-    _timer: Timer,
+    /// Runs from the moment the request is shown.
+    timer: Option<Timer>,
 }
 
 /// Permission requests of one run, shown one at a time. Each ends once: the user answers, the agent takes it back, or nobody answers in time.
@@ -153,27 +159,33 @@ impl Requests {
         Rc::new_cyclic(|me| Requests { me: me.clone(), show, wait: wait.unwrap_or(Duration::from_secs(15 * 60)), pending: Default::default() })
     }
     fn next(&self) {
-        let need = self.pending.borrow().first().map_or(Value::Null, |p| p.need.clone());
+        let need = self.pending.borrow_mut().first_mut().map_or(Value::Null, |p| {
+            let (me, id) = (self.me.clone(), p.need["id"].clone());
+            p.timer.get_or_insert_with(|| Timer::after(self.wait, move || {
+                if let Some(me) = me.upgrade() {
+                    me.settle(&id, Some("timeout"));
+                }
+            }));
+            p.need.clone()
+        });
         (self.show)(need)
     }
     pub fn add(&self, details: Details, decide: Decide) {
-        let need = describe_need(details);
-        let (me, id) = (self.me.clone(), need["id"].clone());
-        let timer = Timer::after(self.wait, move || {
-            if let Some(me) = me.upgrade() {
-                me.settle(&id, Some("timeout"));
-            }
-        });
-        let item = Pending { need, decide, _timer: timer };
-        let only = {
+        let item = Pending { need: describe_need(details), decide, timer: None };
+        let first = {
             let mut pending = self.pending.borrow_mut();
             match pending.iter().position(|p| p.need["id"] == item.need["id"]) {
-                Some(at) => pending[at] = item,
-                None => pending.push(item),
+                Some(at) => {
+                    pending[at] = item;
+                    at == 0
+                }
+                None => {
+                    pending.push(item);
+                    pending.len() == 1
+                }
             }
-            pending.len() == 1
         };
-        if only {
+        if first {
             self.next();
         }
     }
@@ -266,13 +278,15 @@ impl Approvals {
             (self.options.blocked)(&call);
             return respond(&stdin, id, deny("This task is read-only. Describe the change instead of making it."));
         }
-        let rules = rules_for(request);
+        let read_only = self.options.read_only;
+        let rules = if read_only { vec![] } else { rules_for(request) };
+        let reason = with_reason(if read_only { "This task is read-only." } else { "" }, text(request, "decision_reason"));
         let empty = json!({});
         let original = request.get("input").cloned();
         let input = original.as_ref().unwrap_or(&empty);
         let command = ["command", "plan"].iter().find_map(|key| input[*key].as_str()).map_or_else(|| format!("{input:#}"), String::from);
         let details = Details { id: id.clone(), tool: tool.into(), command, file: text(input, "file_path").into(),
-            reason: text(request, "decision_reason").into(), rule: rules.iter().map(rule_text).collect::<Vec<_>>().join(", ") };
+            reason, rule: rules.iter().map(rule_text).collect::<Vec<_>>().join(", ") };
         let (id, copy_of, blocked) = (id.clone(), self.options.copy_of.clone(), self.options.blocked.clone());
         self.requests.add(details, Box::new(move |choice| {
             if let Some(message) = denial(choice) {
@@ -348,7 +362,7 @@ impl Host for Approvals {
         self.requests.close();
     }
     fn over(&self) -> bool {
-        false
+        self.answered.get()
     }
 }
 

@@ -50,7 +50,7 @@ fn opencode_gets_the_same_permissions_for_every_agent_that_uses_it() {
     let config = |agent: &str, mode: &str, keyed: &[Keyed]| -> Value {
         serde_json::from_str(environment(agent, mode, keyed).get("OPENCODE_CONFIG_CONTENT").unwrap()).unwrap()
     };
-    for (mode, edit, bash) in [("read-only", "deny", "deny"), ("edits", "allow", "ask")] {
+    for (mode, edit, bash) in [("read-only", "deny", "deny"), ("", "ask", "ask")] {
         let own = config("opencode", mode, &[]);
         assert!(own["enabled_providers"].is_null());
         for agent in ["perplexity", "free"] {
@@ -63,6 +63,22 @@ fn opencode_gets_the_same_permissions_for_every_agent_that_uses_it() {
     }
     let perplexity = || Keyed { id: "perplexity-agent".into(), env: "PERPLEXITY_API_KEY", key: "k".into(), config: None };
     assert_eq!(config("perplexity", "edits", &[perplexity()])["enabled_providers"], json!(["perplexity-agent"]));
+    // As OpenCode does it: the last pattern that fits decides, and one for " *" at the end also fits without it.
+    fn fits(pattern: &str, path: &str) -> bool {
+        match pattern.split_once('*') {
+            None => pattern == path,
+            Some((start, rest)) => path.strip_prefix(start).is_some_and(|left| left.char_indices().map(|(i, _)| i).chain([left.len()]).any(|i| fits(rest, &left[i..])))
+                || (rest.is_empty() && start.strip_suffix(' ') == Some(path)),
+        }
+    }
+    let edit = config("free", "edits", &[])["agent"]["build"]["permission"]["edit"].clone();
+    let rule = |path: &str| edit.as_object().unwrap().iter().rfind(|(p, _)| fits(p, path)).unwrap().1.clone();
+    for path in [".git", ".git/hooks/pre-commit", "a/b/.claude/settings.json", "a/.git", ".claude./x", "a/.claude /x", "../.git/config", ".git::$INDEX_ALLOCATION/x", "CLAUDE~1/x".to_lowercase().as_str()] {
+        assert_eq!(rule(path), "ask", "{path}");
+    }
+    for path in ["src/a.rs", ".gitignore", ".github/workflows/a.yml", "a/claude/x", "my.git/x"] {
+        assert_eq!(rule(path), "allow", "{path}");
+    }
     assert!(environment("kimi", "edits", &[perplexity()]).get("PERPLEXITY_API_KEY").is_none());
     assert_eq!(talk_options("free", "read-only", "zai/glm-4.7-flash", ""), json!({ "mode": "plan", "autoEdits": false, "signIn": false, "config": [["model", "free-zai/glm-4.7-flash"]] }));
 }

@@ -1,5 +1,5 @@
-use crate::{Done, Host, Timer, approvals::{Details, Requests, TOO_LATE, denial}, gemini::{describe_tool, only_looks}, parse::{describe, first}};
-use base::{extra::works_like_extra, fail, files::resolve, gemini::model_id, is_ok, js::{self, assign, has, number, replace, string, test, text, truthy}, proc::Stdin, re};
+use crate::{Done, Host, Timer, approvals::{Details, Requests, TOO_LATE, denial, with_reason}, gemini::{describe_tool, only_looks}, parse::{describe, first}};
+use base::{extra::{is_guarded, works_like_extra}, fail, files::resolve, gemini::model_id, is_ok, js::{self, assign, has, number, replace, string, test, text, truthy}, proc::Stdin, re};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -43,6 +43,10 @@ fn below(root: &Path, path: &Path) -> Option<usize> {
 fn same_place(a: &str, b: &str) -> bool {
     let full = |path| resolve(Path::new(""), path);
     below(&full(a), &full(b)) == Some(0)
+}
+/// Shown when a command would run in another folder than the task's.
+fn runs_in(folder: &Path) -> String {
+    format!("Runs in: {}", folder.display())
 }
 /// Attached images, as a type and their path.
 fn images(files: &[Value]) -> impl Iterator<Item = &str> {
@@ -334,7 +338,8 @@ impl Protocol for Codex {
                 let same = !truthy(&params["cwd"]) || same_place(text(params, "cwd"), &self.line.options.cwd);
                 let kind = &params["kind"];
                 let rule = if !truthy(host) && same && (!truthy(kind) || kind == "command") { command.clone() } else { String::new() };
-                self.line.request(Details { tool: "Command".into(), command, rule, ..details }, false, decide)
+                let reason = if same { details.reason } else { with_reason(&details.reason, &runs_in(Path::new(text(params, "cwd")))) };
+                self.line.request(Details { tool: "Command".into(), command, rule, reason, ..details }, false, decide)
             }
             "item/fileChange/requestApproval" => {
                 let files = self.changes.borrow().get(text(params, "itemId")).cloned().unwrap_or_default();
@@ -710,9 +715,11 @@ impl Protocol for Acp {
             }
         }
         // Every place has to be below the project folder, not the folder itself.
-        let mut places = list(&tool["locations"]).map(|place| depth(clean(text(place, "path")))).peekable();
+        let inside = |path: &str| depth(path).is_some_and(|d| d > 0
+            && !resolve(cwd, path).components().rev().take(d).any(|part| is_guarded(&part.as_os_str().to_string_lossy())));
+        let mut places = list(&tool["locations"]).map(|place| clean(text(place, "path"))).peekable();
         if truthy(&options.settings["autoEdits"]) && !options.read_only && command.is_empty() && kind == "edit" && places.peek().is_some()
-            && places.all(|depth| depth.is_some_and(|d| d > 0)) {
+            && places.all(inside) {
             return answer(true, "");
         }
         if gemini && name == "read_file" && kind == "read" && command.is_empty()
@@ -727,11 +734,12 @@ impl Protocol for Acp {
             "execute" => "Command", "edit" => "Edit", "delete" => "Delete", "move" => "Move", "read" => "Read", "fetch" => "Web page", "search" => "Search",
             _ => "Tool",
         };
+        let here = place.is_empty() || depth(clean(place)) == Some(0);
         let details = Details { id: id.clone(), tool: label.into(),
             file: if command.is_empty() { Self::file(&input, &["Path", "path", "AbsolutePath"], tool).into() } else { String::new() },
             command: if !command.is_empty() { command.into() } else if title.is_empty() { format!("{input:#}") } else { format!("{title}\n{input:#}") },
-            rule: if place.is_empty() || same_place(place, &options.cwd) { command.into() } else { String::new() },
-            reason: String::new() };
+            rule: if here { command.into() } else { String::new() },
+            reason: if here || command.is_empty() { String::new() } else { runs_in(&resolve(cwd, clean(place))) } };
         self.line.request(details, ["read", "search", "fetch"].contains(&kind), answer)
     }
     fn withdrawn<'a>(&self, _method: &str, _params: &'a Value) -> Option<&'a Value> {

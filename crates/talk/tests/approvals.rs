@@ -141,6 +141,38 @@ fn no_answer_denies_with_a_message_instead_of_hanging() {
 }
 
 #[test]
+fn the_time_to_answer_starts_when_a_request_is_shown() {
+    local(async {
+        let mut c = claude(|o| o.wait = Some(Duration::from_millis(400)));
+        c.host.row(&request("1", "a", json!([])));
+        c.host.row(&request("2", "b", json!([])));
+        wait(250).await;
+        assert!(c.answer("1", "once"));
+        wait(250).await;
+        assert_eq!(c.shown.borrow().last().unwrap()["id"], "2");
+        wait(400).await;
+        assert_eq!(c.answers()[1]["behavior"], "deny");
+        assert_eq!(c.shown.borrow().last(), Some(&Value::Null));
+    })
+}
+
+#[test]
+fn claude_without_a_result_has_not_finished() {
+    local(async {
+        for (stopped, result, status, said) in [(false, false, "failed", "Claude ended without an answer."), (true, false, "stopped", "Working on it"), (false, true, "done", "Fine.")] {
+            let c = start("claude", Setup::default());
+            c.send(json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "Working on it" }] } }));
+            if result {
+                c.send(json!({ "type": "result", "result": "Fine." }));
+            }
+            c.host.close();
+            c.parser.end(0, "", stopped);
+            assert_eq!((&c.job()["status"], &c.job()["result"]), (&json!(status), &json!(said)));
+        }
+    })
+}
+
+#[test]
 fn always_allow_saves_the_narrow_rule_through_claude_or_in_the_project() {
     local(async {
         let mut normal = claude(|_| {});
@@ -209,6 +241,10 @@ fn read_only_tasks_cannot_leave_plan_mode_or_edit_and_unknown_requests_are_answe
         c.host.row(&json!({ "type": "control_request", "request_id": "x", "request": { "subtype": "other" } }));
         assert_eq!(rows(&mut c.input)[0]["response"]["subtype"], "error");
         assert!(c.shown.borrow().is_empty());
+        c.host.row(&request("b", "git log", rule("Bash", json!("git log *"))));
+        let need = c.shown.borrow()[0].clone();
+        assert_eq!((&need["reason"], &need["rule"]), (&json!("This task is read-only.\nThis command requires approval"), &json!("")));
+        assert!(!c.answer("b", "always") && c.answer("b", "once"));
     })
 }
 

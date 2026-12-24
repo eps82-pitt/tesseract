@@ -1,6 +1,6 @@
 //! Reads what an agent prints, one JSON row per line, and keeps its task up to date.
 use crate::{Host, gemini};
-use base::{Job, agents::valid_id, conversation::{append_message, keep_answer}, job::{add_step, finish, limit, short, usage_message},
+use base::{Job, agents::valid_id, conversation::{append_message, keep_answer}, job::{add_step, finish, limit, says_limit_reached, short, usage_message},
     js::{self, iso, map_text, now, number, parse_date, replace, string, test, text, truthy}, proc::Utf8, re,
     titles::{answer_text, set_title}};
 use fancy_regex::Captures;
@@ -243,6 +243,9 @@ impl Parser {
             let reason = crate::trim(stderr);
             self.error(&if reason.is_empty() { format!("The agent exited with code {code}") } else { reason.into() });
         }
+        if !stopped && !self.failed.get() && self.agent() == "claude" && self.events.host.as_ref().is_some_and(|host| !host.over()) {
+            self.error("Claude ended without an answer.");
+        }
         if self.failed.get() {
             self.check_limit(stderr);
         }
@@ -301,15 +304,17 @@ impl Parser {
         if crate::trim(&said).is_empty() {
             return;
         }
-        if self.agent() == "claude" {
-            self.check_limit(&said);
-        }
         self.job.borrow_mut()["result"] = json!(said);
         self.step("say", &said, &said, Some(true));
     }
     fn error(&self, message: &str) {
         self.failed.set(true);
         self.check_limit(message);
+        // Claude can say why in its last message only.
+        let last = text(&self.job.borrow(), "result").to_string();
+        if self.agent() == "claude" && says_limit_reached(&last) {
+            self.check_limit(&last);
+        }
         let message = if message.is_empty() { "The agent reported an error" } else { message };
         self.job.borrow_mut()["result"] = json!(message);
         self.step("error", message, message, Some(false));

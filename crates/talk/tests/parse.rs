@@ -178,6 +178,18 @@ fn limits_are_shown_for_failed_tasks_and_never_read_from_a_good_answer() {
     let claude = fixture("claude");
     claude.send(&[json!({ "type": "result", "is_error": true, "result": "You've hit your limit · resets 6pm (America/New_York)" })]);
     assert_eq!(claude.job()["result"], "Claude reached its usage limit. It resets at 6:00 PM.");
+    let ended = |messages: &[&str], error: &str| {
+        let f = fixture("claude");
+        messages.iter().for_each(|m| f.stream.record(&says(m)));
+        f.stream.end(1, error, false);
+        f.job()["result"].clone()
+    };
+    for said in ["You've hit your limit · resets 3pm", "5-hour limit reached ∙ resets 3pm", "Claude usage limit reached. Your limit resets at 3pm."] {
+        assert_eq!(ended(&[said], ""), "Claude reached its usage limit. It resets at 3:00 PM.", "{said}");
+    }
+    assert_eq!(ended(&["I added a rate limit to the server."], "Out of memory"), "Out of memory");
+    assert_eq!(ended(&["You've hit your limit", "Going on."], "Out of memory"), "Out of memory");
+    assert_eq!(ended(&["Working."], "429 rate limit"), "Claude reached its usage limit.");
     let copilot = fixture("copilot");
     copilot.stream.write(b"You have exceeded your premium request allowance.\nnoise");
     copilot.stream.end(1, "", false);

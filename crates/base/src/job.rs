@@ -50,11 +50,14 @@ pub fn create_job(id: &str, source: &str, agent: &str, project: &str, prompt: &s
         "usage": { "input": 0, "output": 0, "costUsd": null }, "canReply": false })
 }
 
+/// Whether the text says that a limit was reached, and not only mentions one.
+pub fn says_limit_reached(value: &str) -> bool {
+    test(re!(r"(?i)(?:hit|reached|exceeded) (?:your |the )?(?:[\w-]+ ){0,3}(?:limit|quota|allowance)|(?:usage|session|weekly|monthly|hour) limit reached|(?:quota|credits?|premium requests?) (?:has been |are )?(?:exceeded|exhausted|used up)|out of (?:credits|premium requests)"), value)
+}
 /// "Claude reached its usage limit. …" when the text says so, otherwise "".
 pub fn usage_message(agent: &str, value: &str) -> String {
     let limit = re!(r"(?i)(?:usage|rate|session|weekly|monthly|plan|spending|request)[ _-]limit|too many requests");
-    let exhausted = re!(r"(?i)(?:hit|reached|exceeded) (?:your |the )?(?:[\w-]+ ){0,3}(?:limit|quota|allowance)|(?:quota|credits?|premium requests?) (?:has been |are )?(?:exceeded|exhausted|used up)|out of (?:credits|premium requests)");
-    if !test(limit, value) && !test(exhausted, value) {
+    if !test(limit, value) && !says_limit_reached(value) {
         return String::new();
     }
     let time = matches(re!(r"(?i)(?:try again|resets?)(?: at| on)?\s+(?:[^\n]{0,40}?\bat\s+)?([0-9]{1,2})(?::([0-5][0-9]))?\s*(am|pm)\b"), value);

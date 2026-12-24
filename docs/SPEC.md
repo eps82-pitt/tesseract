@@ -72,12 +72,14 @@ Claude runs with `--input-format stream-json --permission-prompt-tool stdio`, th
 - The job stays `running` with `need:{kind:'approval', id, tool, command, reason, rule, text}`; the call waits. Several requests are shown one at a time.
 - Allow once, Always allow, Deny. "Always" saves the rule Claude suggests in the project's `.claude/settings.local.json`, but only a narrow one: never a whole tool, nor a `*` rule for something that runs other code (python, node, npx, npm run). Then it falls back to that exact command, or is not offered.
 - A branch copy lacks that file, so Tesseract saves the rule in the project itself and passes the file with `--settings`.
-- No answer in 15 minutes: denied with a message, and Claude continues. Read-only tasks never get to edit or leave plan mode.
+- No answer within 15 minutes of being shown: denied with a message, and Claude continues. Read-only tasks never get to edit or leave plan mode; their other requests say so and can only be allowed once.
+- Claude ending without a result is a failure, whatever its exit code.
 - stdin stays open until Claude has answered and has no background work left, because later requests need it.
 
 For the others, `talk.rs`, with the same card and choices:
 - Codex asks when a command needs to leave its sandbox (`approvalPolicy: on-request`), Gemini and Copilot when their own rules do not already allow it. Read-only tasks are refused without asking, Allow everything never asks. Gemini has no tools of its own for listing and searching, so read-only Gemini may run `ls`, `git ls-files` and `git grep` in a few exact forms inside the project (`onlyLooks` in `gemini.rs`).
-- These agents cannot remember a choice for one project, so Tesseract does: "Always" saves that exact command for that agent in `projects[path].allowedCommands`, never taken from an imported file. It is not offered for another folder, a website or typed input.
+- These agents cannot remember a choice for one project, so Tesseract does: "Always" saves that exact command for that agent in `projects[path].allowedCommands`, never taken from an imported file. It is not offered for another folder, a website or typed input. For another folder the card says "Runs in: <folder>".
+- Automatic edits of Kimi and of everything that runs in OpenCode still ask for paths with a `.git` or `.claude` folder in them (`extra.rs`), because hooks and rules there could let later tasks run commands without asking. Copilot has no option to ask for some paths only.
 - Gemini helpers may read Markdown instructions directly inside the user's `.codex` folder when the task names the file and the user's own `.codex/AGENTS.md` explicitly imports it by absolute path. Project instructions cannot grant that access. Read-only Git searches may cover multiple project paths.
 - Gemini and Copilot end their turn after a refusal, so Tesseract tells them to go on without it.
 - Settings > Projects lists everything always allowed in a project, Claude's own rules included, each with a remove button (`rules(project)`, `removeRule({project, agent, rule})`). Removing one also counts for tasks already running.

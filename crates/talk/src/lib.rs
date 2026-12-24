@@ -22,7 +22,7 @@ pub trait Host {
     /// The user's choice: `once`, `always` or `deny`.
     fn answer(&self, request: &Value, choice: &str) -> Value;
     fn close(&self);
-    /// Whether the agent finished its work. Always false for Claude, whose exit code says so.
+    /// Whether the agent finished its work. For Claude, whether it gave a result; its exit code says if that was good.
     fn over(&self) -> bool;
 }
 

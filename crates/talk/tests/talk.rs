@@ -188,6 +188,11 @@ fn automatic_edits_stay_below_the_project_folder() {
         for outside in [&[][..], &["."], &["", "a"], &["../a"], &["a", "C:\\dev\\demo2\\a"], &["D:\\dev\\demo\\a"], &["src/../../x"], &["\\\\host\\share\\a"]] {
             assert_eq!(edit(&a, outside, json!({})), "", "{outside:?}");
         }
+        for guarded in [&[".git/hooks/pre-commit"][..], &["a", "src/.CLAUDE/settings.json"], &["C:\\dev\\demo\\.Git\\config"], &[".claude./x"], &["a/.git /x"], &[".git"],
+            &["src/../.claude/x"], &["CLAUDE~1/settings.json"], &[".git::$INDEX_ALLOCATION/x"]] {
+            assert_eq!(edit(&a, guarded, json!({})), "", "{guarded:?}");
+        }
+        assert_eq!(edit(&a, &[".gitignore", ".github/a.yml"], json!({})), "yes");
         assert_eq!(edit(&a, &["a"], json!({ "kind": "delete" })), "");
         assert_eq!(edit(&a, &["a"], json!({ "rawInput": { "command": "x" } })), "");
         let strict = start("kimi", Setup { settings: Some(settings), read_only: true, ..Default::default() });
@@ -218,6 +223,9 @@ fn codex_never_saves_a_rule_for_another_folder_a_website_or_typed_input() {
             request("codex", &a, "npm run build", more);
             assert_eq!(a.need()["rule"], rule);
         }
+        let a = start("codex", Setup::default());
+        request("codex", &a, "npm run build", json!({ "cwd": "C:\\elsewhere", "reason": "Needs network" }));
+        assert_eq!(a.need()["reason"], "Needs network\nRuns in: C:\\elsewhere");
         let a = start("codex", Setup::default());
         a.notify("item/started", json!({ "item": { "type": "fileChange", "id": "f", "status": "inProgress",
             "changes": [{ "path": "C:\\out\\a.txt", "kind": { "type": "add" }, "diff": "hello" }] } }));
@@ -295,7 +303,10 @@ fn a_saved_command_does_not_count_for_another_folder() {
         let a = start("copilot", Setup { rules: Some(Rc::new(RefCell::new(vec!["npm test".into()]))), ..Default::default() });
         assert_eq!(a.answer(request("copilot", &a, "npm test", json!({}))), "yes");
         assert_eq!(a.answer(request("copilot", &a, "npm test", json!({ "rawInput": { "command": "npm test", "cwd": "D:\\other" } }))), "");
-        assert_eq!(a.need()["rule"], "");
+        assert_eq!((&a.need()["rule"], &a.need()["reason"]), (&json!(""), &json!("Runs in: D:\\other")));
+        let b = start("copilot", Setup::default());
+        request("copilot", &b, "npm test", json!({ "rawInput": { "command": "npm test", "cwd": "." } }));
+        assert_eq!((&b.need()["rule"], &b.need()["reason"]), (&json!("npm test"), &json!("")));
     })
 }
 
