@@ -478,6 +478,9 @@ impl Engine {
         out
     }
     fn changed(self: &Rc<Self>, id: &str) {
+        if let Some(proc) = self.active.borrow().get(id) {
+            proc.dirty.set(true);
+        }
         if !self.pending.borrow_mut().insert(id.into()) {
             return;
         }
@@ -1735,6 +1738,14 @@ impl Engine {
         let limits = self.limits.clone();
         spawn_local(async move { limits.start().await });
         self.store.prune(self.history_size());
+        let me = self.me.clone();
+        spawn_local(async move {
+            loop {
+                tokio::time::sleep(TICK).await;
+                let Some(this) = me.upgrade().filter(|e| !e.closed.get()) else { break };
+                this.tick(now_ms()).await;
+            }
+        });
         self.ready.set(true);
         self.drain();
     }
@@ -1760,6 +1771,11 @@ impl Engine {
         let mut ok = true;
         for stop in stops {
             ok &= stop.await.unwrap_or(false);
+        }
+        // Each task is saved when its program has ended, which must happen before the app does.
+        let end = now_ms() + 5000;
+        while ok && !self.active.borrow().is_empty() && now_ms() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         self.stopping.set(false);
         if !ok {

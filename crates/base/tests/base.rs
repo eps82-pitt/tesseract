@@ -38,6 +38,10 @@ fn a_question_needs_the_user() {
     j["result"] = json!("Done.\n\nShall I go on?");
     job::finish(&mut j, "done", &now(), "");
     assert_eq!((text(&j, "status"), text(&j["need"], "text")), ("needs-you", "Shall I go on?"));
+    // A subagent has nobody to ask but its parent, which reads its result.
+    j["subagent"] = json!(true);
+    job::finish(&mut j, "done", &now(), "");
+    assert_eq!((text(&j, "status"), &j["need"]), ("done", &Value::Null));
     assert_eq!(job::usage_message("claude", "You've hit your limit · resets 3pm"), "Claude reached its usage limit. It resets at 3:00 PM.");
 }
 #[test]
@@ -51,6 +55,28 @@ fn cmd_arguments_stay_text() {
         assert!(out.starts_with("x y & echo bad|--ok"), "{out}");
         assert!(run_tool(&file, &["a\"b".into()], options()).await.is_err());
         assert_eq!(run_tool(Path::new("nope"), &[], options()).await.unwrap_err().code, "ENOENT");
+    })
+}
+#[test]
+fn slow_saves_never_replace_newer_ones_and_a_branch_copy_keeps_its_task() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let mut value = job::create_job("a", "app", "claude", "p", "hi", None);
+        value["result"] = json!("half");
+        let task: Job = std::rc::Rc::new(std::cell::RefCell::new(value.clone()));
+        let saved = || store::read_json(&dir.path().join("jobs/a.json")).unwrap()["result"].clone();
+        assert!(store.save_progress(&task).await.unwrap() && saved() == "half");
+        value["result"] = json!("whole");
+        let (late, _) = tokio::join!(biased; store.save_progress(&task), async { store.save(&value).unwrap() });
+        assert_eq!((late.unwrap(), saved()), (false, json!("whole")));
+
+        js::assign(&mut value, json!({ "status": "done", "folder": dir.path().to_string_lossy(), "worktree": {} }));
+        store.remember(&std::rc::Rc::new(std::cell::RefCell::new(value.clone())));
+        assert_eq!((store.prune(0), store.clear_history().unwrap()["count"].clone()), (0, json!(0)));
+        value["folder"] = json!(dir.path().join("gone").to_string_lossy());
+        store.remember(&std::rc::Rc::new(std::cell::RefCell::new(value)));
+        assert_eq!(store.prune(0), 1);
     })
 }
 #[test]

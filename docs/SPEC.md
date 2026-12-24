@@ -55,7 +55,7 @@ Job:
   result (final answer, markdown text), steps:[Step], filesChanged:[path], usage:{input,output,costUsd|null}, canReply:boolean }
 ```
 Step: `{ id, at, kind:'read'|'edit'|'run'|'search'|'handoff'|'say'|'error', text, detail, ok:boolean|null }`. `text` is plain English: "Edited feed.js", "Ran the tests", "Searched for login". `detail` holds the command, diff or output, capped at 20 KB.
-A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as blocked steps (`blocked:true`), apart from ones that ran and failed, and the task finishes normally. An answer that was cut off or interrupted counts as failed. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`.
+A final message ending in a question gives need.kind `question` and status `needs-you`. Commands Claude was refused do not: they show as blocked steps (`blocked:true`), apart from ones that ran and failed, and the task finishes normally. An answer that was cut off or interrupted counts as failed. Finished jobs persist in Electron's userData as one JSON file per job; keep the latest 300. On startup, app jobs left `running` become `stopped`. Running jobs are saved every 15 seconds when they changed, so a crash loses little. Clearing and pruning the history skip a task whose branch copy still exists, and removing one is refused.
 
 App chats start with the first line of the prompt as a placeholder. Tesseract uses agent session titles or a leading `Tesseract title:` line from the agent's response, removed before displaying or saving the answer. Agents can rename the chat when the goal changes. The task panel keeps the full request under **Original prompt**. Subagents keep the name their parent gave them.
 
@@ -63,7 +63,9 @@ App chats start with the first line of the prompt as a placeholder. Tesseract us
 App tasks keep `messages: [{role:'user'|'assistant', text, at}]` apart from the steps, which lose their middle after 500 (`conversation.rs`). The first request stays in `prompt`. The task panel shows them under **Conversation** with its own search; a match from the task list search opens it.
 
 ## Agents that get stuck
-`stuck.rs` looks at the last 12 steps: 5 missing files in a row, or the same command failing 3 times (other tools 5), sets `job.stuck: {count, kind, message}`. Failing tests and refused steps do not count. The task keeps running, moves to Needs you and notifies once per run. It clears after a step that works, a reply, or when the run ends.
+`stuck.rs` looks at the last 12 steps: 5 missing files in a row, or the same command failing 3 times (other tools 5), sets `job.stuck: {count, kind, message}`. Failing tests and refused steps do not count. The task keeps running, moves to Needs you and notifies once per run. It clears after a step that works, a reply, or when the run ends. A task without output for 10 minutes gets the same with kind `silent`, until output returns, unless it waits for permission or its subagents work. Nothing is ever ended for this.
+
+A run ends when its program does; output that something left behind keeps open is read for 2 more seconds. Claude is ended 10 seconds after its final answer if it does not exit, which counts as success.
 
 ## Permission requests
 Pending approval replaces the message box. The details scroll independently so the decision buttons stay visible.
@@ -120,7 +122,7 @@ The app itself (with its WebView2 processes, not the agents) stays under 250 MB 
 - The interface shows 40 "Earlier" rows and a "Show more" button, and drops a job's details when its panel closes.
 
 ## Running at once
-Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it.
+Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it. A follow-up that waits is saved as `job.followUp: {text, files, before}`; when it is cancelled or the app restarts, its text joins the conversation and the task is as it was before. Tasks whose project has a branch operation running wait for its end.
 
 ## Choosing a model
 The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto": `autoEffort` in `savings.rs` picks Low, Medium or High from the text of the task, without asking a model. A harder reply can raise it, never lower it. The job keeps the level as `effort` and `autoEffort: true`, and the task shows it.
@@ -213,9 +215,9 @@ Calls: `list_subagents()` gives each enabled, installed agent with its models, o
 - A subagent works in its parent's folder (`job.folder` for a branch copy) and uses its own agent's permission setting, not its parent's. A read-only or plan parent only gets read-only subagents.
 - A main agent may allow or deny a permission request of its own subagents, once; "Always allow" stays with the user. The user sees the same request and may answer first. Requests from read-only subagents, and ones over 20 KB, are only for the user (`waitingForUser`).
 - Disabled agents, signed-out agents and agents at 100% of a limit are refused with a sentence the main agent can act on.
-- Stopping or losing the parent stops its subagents. Quitting too.
+- Stopping or losing the parent stops its subagents. Quitting too. A main task at a usage limit only pauses: its subagents go on, unless `onLimit` is `stop` or the user stops it, and its continuation tells it to collect their results.
 - The agent's own built-in subagents are off (Claude: disallow its agent tool; Codex: `agents.enabled=false`; Copilot: `--excluded-tools`), so nothing works out of sight. Gemini has no switch for one run, so it is told not to use them, and any use shows as a step.
-- A subagent hitting a limit ends as failed with that reason, so the main agent can choose another. It never becomes a needs-you card or an automatic continuation.
+- A subagent hitting a limit ends as failed with that reason, so the main agent can choose another. It never becomes a needs-you card or an automatic continuation. A question at the end of its report does not either: its parent reads it.
 
 **Prompt.** With the switch on, the main agent gets `PROMPT` and each subagent the text for its role, see Teams. Follow-ups to the main agent get a one-line reminder to decide again with fresh limits.
 
@@ -234,7 +236,7 @@ Calls: `list_subagents()` gives each enabled, installed agent with its models, o
 
 **Free models** can lead and be subagents, only in projects that allow them.
 
-**Ending.** A stopped or failed task at any level stops everything under it. Finished tasks of a team that still works are kept, whatever the history size. A finished subagent whose own subagents still work reports `stillWorking: n`.
+**Ending.** A stopped or failed task at any level stops everything under it, except a main task waiting at a limit. A task that finishes while its subagents still work is resumed once, when the last one below it has ended, and told to collect their results; not if it was stopped, continued or waits for the user. A finished subagent cannot be removed while the task that started it may still need it. Finished tasks of a team that still works are kept, whatever the history size. A finished subagent whose own subagents still work reports `stillWorking: n`.
 
 **Prompts** (`broker.rs`), from published results on multi-agent coding: settle shared decisions first, one owner per file, strong models for leading and review and cheaper ones for clear work, a fresh reviewer who does not edit, from another company than the author when possible, at most two rounds of fixes. With Save usage on, workers get at most medium effort and managers high.
 

@@ -71,6 +71,10 @@ impl Child {
     pub fn exit(&self, code: i32) {
         self.tell(json!({ "exit": code }));
     }
+    pub async fn leave_a_program(&self) {
+        self.tell(json!({ "leave": true }));
+        until!(self.rows.borrow().iter().any(|r| r["left"] == true));
+    }
     pub fn finish(&self, said: &str) {
         self.say(said);
         self.complete(json!({}));
