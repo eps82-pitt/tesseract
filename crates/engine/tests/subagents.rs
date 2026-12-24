@@ -176,6 +176,45 @@ fn managers_run_teams_of_any_depth_and_stop_with_everything_under_them() {
 }
 
 #[test]
+fn agents_of_one_task_can_message_each_other() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let (a, b) = (connected(&f, &l.sub("codex").await).await, connected(&f, &l.sub("claude").await).await);
+        let stranger = lead(&f, &app, claude()).await;
+        a.child.params("turn/start").await;
+        let working = a.list().await;
+        assert_eq!(working["you"], json!(a.id));
+        let mut found: Vec<_> = working["working"].as_array().unwrap().iter().map(|j| (text(j, "id").to_string(), text(j, "role").to_string())).collect();
+        let mut expected = vec![(l.id.clone(), "lead".to_string()), (b.id.clone(), "worker".to_string())];
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected);
+        let send = async |from: &Lead, to: &str, said: &str, wait: bool| from.call("send_message", json!({ "to": to, "text": said, "waitForReply": wait })).await;
+        for to in [&stranger.id, &a.id, "nobody"] {
+            assert_eq!(send(&a, to, "hi", false).await["error"], "Choose the ID of another agent on this task from list_subagents.");
+        }
+        assert!(text(&send(&a, &b.id, &"x".repeat(4001), false).await, "error").starts_with("Provide a message"));
+        // The answer ends the wait, and neither message looks like the user's.
+        let (asked, answered) = tokio::join!(send(&a, &b.id, "Which port?", true), async {
+            until!(b.child.prompts().iter().any(|p| p.contains("Which port?")));
+            send(&b, &a.id, "4100", false).await
+        });
+        assert_eq!((&asked["result"]["newMessage"], &answered["result"]["sent"]), (&json!(true), &json!(true)));
+        let steer = a.child.params("turn/steer").await.to_string();
+        assert!(steer.contains("4100") && steer.contains("not from the user") && steer.contains(&b.id));
+        let job = app.job(&b.id).await;
+        assert!(job["steps"].as_array().unwrap().iter().any(|s| text(s, "text").starts_with("Message from Helper (worker") && text(s, "detail").contains("Which port?")));
+        assert!(!job["messages"].to_string().contains("Which port?"));
+        // A finished agent stays finished.
+        a.child.finish("Done");
+        until!(app.status(&a.id).await == "done");
+        assert!(text(&send(&b, &a.id, "Thanks", false).await, "error").starts_with("That agent has finished."));
+        assert_eq!(app.status(&a.id).await, "done");
+    });
+}
+
+#[test]
 fn stopping_a_lead_reaches_workers_whose_manager_has_finished() {
     run(|f| async move {
         let app = f.open();
@@ -211,6 +250,7 @@ fn a_lead_that_became_read_only_cannot_use_a_writing_subagent() {
         let child = f.turn(&l.id, 1).await;
         let l = Lead { id: l.id, pipe: child.env("MC_SUBAGENT_PIPE").into(), token: child.env("MC_SUBAGENT_TOKEN").into(), child };
         assert_eq!(l.call("message_subagent", json!({ "id": writer, "text": "Write it" })).await["error"], "This task is read-only, so it can only message read-only subagents.");
+        assert_eq!(l.call("send_message", json!({ "to": writer, "text": "Write it" })).await["error"], "This task is read-only, so it can only message read-only subagents.");
         let reader = l.sub("codex").await;
         f.child(&reader).await.params("turn/start").await;
         assert_eq!(l.call("message_subagent", json!({ "id": reader, "text": "Look again" })).await["ok"], true);
@@ -576,7 +616,7 @@ fn the_tool_speaks_mcp_over_the_real_pipe() {
         assert_eq!(ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await, None);
         assert_eq!(ask(request("ping", json!({}))).await.unwrap()["result"], json!({}));
         let tools = ask(request("tools/list", json!({}))).await.unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent"]);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message"]);
         for (message, code) in [(json!([]), -32600), (request("other", json!({})), -32601), (request("tools/call", json!({ "name": "rm" })), -32602)] {
             assert_eq!(ask(message).await.unwrap()["error"]["code"], code);
         }

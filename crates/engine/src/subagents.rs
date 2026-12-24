@@ -7,11 +7,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-const CALLS: [&str; 5] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent"];
+const CALLS: [&str; 6] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message"];
 
 fn tools() -> Value {
     json!([
-        { "name": "list_subagents", "description": "List available agents, models, strengths and usage limits.",
+        { "name": "list_subagents", "description": "List available agents, models, strengths and usage limits, and who else is working on this task.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
         { "name": "start_subagent", "description": "Start a subagent task in the background and return its ID immediately.",
             "inputSchema": { "type": "object", "properties": {
@@ -38,7 +38,13 @@ fn tools() -> Value {
                 "id": { "type": "string", "description": "Subagent task ID." },
                 "request": { "type": "string", "description": "The approval's request value from wait_for_subagents." },
                 "choice": { "type": "string", "enum": ["allow", "deny"] } },
-                "required": ["id", "request", "choice"], "additionalProperties": false } }
+                "required": ["id", "request", "choice"], "additionalProperties": false } },
+        { "name": "send_message", "description": "Text any other agent working on this task: a question, an answer, or a fact it needs now. Replies arrive as messages.",
+            "inputSchema": { "type": "object", "properties": {
+                "to": { "type": "string", "description": "Its ID, from working in list_subagents or from its message." },
+                "text": { "type": "string", "description": "Short and specific, up to 4000 characters." },
+                "waitForReply": { "type": "boolean", "description": "Wait, up to a few minutes, for the next message to you. Only when you cannot go on without it." } },
+                "required": ["to", "text"], "additionalProperties": false } }
     ])
 }
 
@@ -167,7 +173,7 @@ pub fn main(args: &[String]) -> i32 {
         1
     };
     if !CALLS.contains(&call.as_str()) {
-        return stop("Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, or --mcp.");
+        return stop("Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message, or --mcp.");
     }
     let rest = &args[1..];
     let mut input = json!({});

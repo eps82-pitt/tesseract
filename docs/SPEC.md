@@ -230,6 +230,8 @@ Calls: `list_subagents()` gives each enabled, installed agent with its models, o
 
 **Tool.** `start_subagent` also takes `team?` and `role?` (default `worker`). `message_subagent({id, text})` sends a follow-up to a subagent of the caller, running or finished, in the same conversation, so fixes go back to whoever wrote the code. Each task only reaches the subagents it started itself: a permission request goes to the direct parent, or to the user. Windows notifications come only from main tasks and from requests no parent can answer.
 
+**Messages.** `send_message({to, text, waitForReply?})` texts any other working agent under the same main task, whoever started it, up to 4,000 characters. `list_subagents` gives the caller's own id (`you`) and who else is at work (`working`). The text arrives during the other agent's turn, says who sent it and that it is not from the user, and shows as a step in that task, never as a message from the user. It ends that agent's wait. It never wakes a finished agent. With `waitForReply` the call returns on the next message to the caller, when the other agent ends, or after the same time as a wait. In a read-only main task it only reaches read-only subagents. Agents that cannot read while they work (Grok, Kimi, free models) can send but not receive; the sender is told.
+
 **Free models** can lead and be subagents, only in projects that allow them.
 
 **Ending.** A stopped or failed task at any level stops everything under it. Finished tasks of a team that still works are kept, whatever the history size. A finished subagent whose own subagents still work reports `stillWorking: n`.

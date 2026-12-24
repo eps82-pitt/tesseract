@@ -52,7 +52,7 @@ fn main() {
         }
         let (code, out, _) = tool(&child, &["wait_for_subagents"], "").await;
         assert_eq!((code, parsed(&out)), (1, json!({ "ok": false, "error": "Provide 1 to 50 subagent IDs." })));
-        for (args, error) in [(vec!["other"], "Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, or --mcp."),
+        for (args, error) in [(vec!["other"], "Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message, or --mcp."),
             (vec!["start_subagent", "{"], "Arguments must be valid JSON."), (vec!["start_subagent", "a", "b"], "Pass a single JSON argument or pipe JSON on stdin.")] {
             let (code, _, err) = tool(&child, &args, "").await;
             assert_eq!((code, parsed(&err)), (1, json!({ "ok": false, "error": error })));

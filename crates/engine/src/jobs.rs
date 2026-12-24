@@ -345,7 +345,9 @@ impl Engine {
         let mut env = self.env.with(&profile).with(&extra::environment(agent, "read-only", &self.services.keyed(agent)));
         env.set("MISSION_CONTROL_JOB", "usage");
         env.set("MISSION_CONTROL_HANDOFF", "off");
-        let result = self.models.load(agent, Load { file: self.services.files.borrow().get(agent).cloned(), env }, force).await;
+        // On its own line, so that the borrow ends before the wait.
+        let file = self.services.files.borrow().get(agent).cloned();
+        let result = self.models.load(agent, Load { file, env }, force).await;
         let Some(result) = result.filter(|_| agent == "copilot" || is_extra(agent)) else { return };
         // Copilot has no command that says whether it is signed in.
         let state = if truthy(&result["signedOut"]) { "signed-out" }
@@ -1031,7 +1033,7 @@ impl Engine {
         add_step(&mut job, json!({ "at": at, "kind": "say", "text": "You replied", "detail": limit(reply), "ok": true }));
     }
     /// Adds a message to a task that is still working.
-    async fn say_to(self: &Rc<Self>, proc: &Rc<Proc>, host: Rc<dyn Host>, message: &str, ids: &Value) -> Value {
+    async fn say_to(self: &Rc<Self>, proc: &Rc<Proc>, host: Rc<dyn Host>, message: &str, ids: &Value, from: Option<&str>) -> Value {
         let files = match self.attachments.resolve(ids) {
             Ok(files) => match self.attachments.move_to(files, &uuid::Uuid::new_v4().to_string()) {
                 Ok(files) => files,
@@ -1045,7 +1047,10 @@ impl Engine {
         let result = receive.await.unwrap_or_else(|_| fail("The task ended before this message arrived."));
         if is_ok(&result) {
             self.attachments.sent(&files);
-            self.you_replied(&proc.job, message);
+            match from {
+                Some(from) => { add_step(&mut proc.job.borrow_mut(), json!({ "at": now(), "kind": "handoff", "text": format!("Message from {from}"), "detail": limit(message), "ok": true })); }
+                None => self.you_replied(&proc.job, message),
+            }
             self.changed(&id_of(&proc.job));
         }
         result
@@ -1300,7 +1305,7 @@ impl Engine {
             // The user may have changed what is allowed since the task started.
             return match self.denied(&row) {
                 Some(denied) => denied,
-                None => self.say_to(proc, host, text(input, "text"), &input["files"]).await,
+                None => self.say_to(proc, host, text(input, "text"), &input["files"], None).await,
             };
         }
         let can = proc.is_none() && self.store.session(id).is_some() && self.store.get(id).is_some_and(|j| {
@@ -1317,6 +1322,19 @@ impl Engine {
             Some(job) => self.run(job, Some(text(input, "text").into()), input["files"].clone()).await,
             None => fail("Could not load job"),
         }
+    }
+    async fn tell(self: &Rc<Self>, id: &str, from: &str, said: &str) -> Value {
+        let Some(proc) = self.active.borrow().get(id).cloned().filter(|p| !p.stopping.get()) else { return fail("That agent has finished.") };
+        let Some(host) = proc.host.get().cloned() else { return fail("That agent is still starting. Send this again in a moment.") };
+        let row = proc.job.borrow().clone();
+        if !row["need"].is_null() {
+            return fail("That agent is waiting for permission. Send this again later.");
+        }
+        if let Some(denied) = self.denied(&row) {
+            return denied;
+        }
+        let message = format!("Message from {from}, not from the user. Your task, files and permissions stay the same. Answer with send_message only if it needs an answer.\n\n{said}");
+        self.say_to(&proc, host, &message, &json!([]), Some(from)).await
     }
     /// Everything that no longer asks in one project, Claude's own rules included.
     fn rules(&self, project: &str) -> Value {
@@ -1637,6 +1655,15 @@ impl Lead for Engine {
         Box::pin(async move {
             match me {
                 Some(this) => this.reply(&input).await,
+                None => fail("Tesseract is closing."),
+            }
+        })
+    }
+    fn tell(&self, id: &str, from: &str, text: &str) -> Later<Value> {
+        let (me, id, from, text) = (self.me.upgrade(), id.to_string(), from.to_string(), text.to_string());
+        Box::pin(async move {
+            match me {
+                Some(this) => this.tell(&id, &from, &text).await,
                 None => fail("Tesseract is closing."),
             }
         })

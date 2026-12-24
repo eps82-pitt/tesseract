@@ -24,10 +24,12 @@ const AGENTS: [(&str, &str); 7] = [
 // Keeps one answer, at up to 20 KB per result, below what the tool accepts.
 const MAX_WAIT: usize = 50;
 const MAX_REQUEST: usize = 1024 * 1024;
+/// Between agents, in UTF-16 units. Longer things belong in a file or a report.
+const MAX_TEXT: usize = 4000;
 const NOT_OWN: &str = "The ID must belong to a subagent started by this task.";
 
 /// For the main agent, which leads.
-pub const PROMPT: &str = "Subagents are enabled: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent.
+pub const PROMPT: &str = "Subagents are enabled: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message.
 You lead a company of agents and answer for the result. Hand out work without being asked; never ask whether to use subagents.
 - Small, sequential or same-file work: do it yourself or use one worker. Every agent costs tokens, so split only independent parts. There is no fixed limit on how many or how deep.
 - For an area that needs several workers, start a manager (role \"manager\") with its team, such as Design, Frontend, Backend, Quality assurance, Security or Docs. Start only the teams this task needs. For a single job, start a worker.
@@ -35,23 +37,26 @@ You lead a company of agents and answer for the result. Hand out work without be
 - Pick the best agent and model for each part, whichever that is, your own agent and model included: strong ones for managing, design and review, economical ones for searches, tests and clear edits. Use agents from several companies where their strengths fit, not only your own kind. Prefer agents with more limits left and never use one at its limit.
 - Make each brief self-contained: goal and why, the user's relevant words, files it owns, decisions already made, how to check it is done, what to report.
 - Run independent parts in parallel and dependent ones in order. Use wait_for_subagents on pending IDs only.
+- Agents on this task can text each other with send_message; list_subagents shows who is working. When parts touch, tell those agents whom to ask about what.
 - When a waiting subagent shows an approval, answer it with answer_subagent: allow only what its task needs and the user would accept, otherwise deny.
 - After larger work, let a fresh reviewer that does not edit, from another company than the author when possible, compare the result with the request. Send findings to the agent that did the work with message_subagent, at most two rounds. Check the result yourself before you report.";
 
 /// Before the task of a subagent.
 pub fn role_prompt(role: &str, team: &str) -> String {
     if role == "manager" {
-        return format!("You manage the {team} team and report to the agent that gave you this task. Your tools: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent.
+        return format!("You manage the {team} team and report to the agent that gave you this task. Your tools: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message.
 - Deliver the task through workers. Do it yourself when it is one piece of work or explaining it would cost more. There is no fixed limit on workers, but each one costs tokens. Start another manager only for an area too large to brief directly.
 - Give each worker its own files and a self-contained brief: goal, decisions already made, how to check it, what to report. Choose agents by strength and limits left, from several companies where it fits, and economical models for clear work.
 - Check results by reading the changes and running the checks. Send problems back once with message_subagent; after that, report them.
 - Answer a worker's approval with answer_subagent: allow only what its task needs and the user would accept.
+- Settle details shared with another team by send_message, and tell your workers whom to ask about what; list_subagents shows who is working. Do not chat or send thanks.
 - If your task is wrong or needs another team's files, stop and report. Do not work around it.
 - Finish only when all your subagents have ended. Report what is done, files changed, checks and their results, decisions, and open risks.");
     }
     let team = if team.is_empty() { String::new() } else { format!(" in the {team} team") };
     format!("You are a worker{team}. Do exactly this task yourself. Others are working in this folder: edit only files your task covers, and never reset, stash, check out or commit unless it says so. \
-        If the task is wrong or needs other files, stop and report that. Start subagents (list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent) only when it splits into large independent parts.")
+        If the task is wrong or needs other files, stop and report that. \
+        When your part touches another agent's, ask or tell that agent with send_message (list_subagents shows who is working); do not chat or send thanks. Start subagents (list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message) only when it splits into large independent parts.")
 }
 
 /// What the broker needs from the engine.
@@ -75,6 +80,8 @@ pub trait Lead {
     fn run(&self, job: Job) -> Pin<Box<dyn Future<Output = Value>>>;
     /// Sends a message, as the user would in the window.
     fn reply(&self, id: &str, text: &str) -> Pin<Box<dyn Future<Output = Value>>>;
+    /// Passes a message from another agent on to a task that is working.
+    fn tell(&self, id: &str, from: &str, text: &str) -> Pin<Box<dyn Future<Output = Value>>>;
 }
 
 pub struct Broker {
@@ -101,6 +108,9 @@ fn same(a: &str, b: &str) -> bool {
 pub fn children_of(store: &Store, parent: &str) -> impl Iterator<Item = String> {
     let own = |j: &Value| text(j, "parentId") == parent && truthy(&j["subagent"]);
     store.all().iter().map(|j| j.borrow()).filter(|j| own(j)).map(|j| text(&j, "id").to_string()).collect::<Vec<_>>().into_iter()
+}
+fn role_of(job: &Value) -> &str {
+    if !truthy(&job["subagent"]) { "lead" } else if job["role"] == "manager" { "manager" } else { "worker" }
 }
 fn random(blocks: usize) -> String {
     (0..blocks).map(|_| uuid::Uuid::new_v4().simple().to_string()).collect()
@@ -306,6 +316,7 @@ impl Broker {
             "message_subagent" => self.message(&*lead, &parent, args).await,
             "wait_for_subagents" => self.wait_for(parent_id, args).await,
             "answer_subagent" => self.answer(&*lead, parent_id, args),
+            "send_message" => self.send(&*lead, &parent, args).await,
             _ => fail("Unknown subagent call."),
         }
     }
@@ -333,7 +344,80 @@ impl Broker {
             let models: Vec<Value> = models.iter().map(|m| json!({ "id": m["id"], "name": m["name"], "efforts": m["efforts"] })).collect();
             list.push(json!({ "id": id, "name": name(id), "bestFor": best_for, "models": models, "limits": limits }));
         }
-        json!({ "ok": true, "result": { "agents": list, "readOnlyOnly": lead.is_read_only(parent) } })
+        let you = text(parent, "id");
+        let main = self.main_of(you);
+        let working: Vec<Value> = self.store.all().iter().map(|j| j.borrow())
+            .filter(|j| text(j, "id") != you && lead.is_active(text(j, "id")) && self.main_of(text(j, "id")) == main)
+            .map(|j| json!({ "id": j["id"], "title": j["title"], "agent": j["agent"], "role": role_of(&j), "team": text(&j, "team"), "now": text(&j, "now") })).collect();
+        json!({ "ok": true, "result": { "agents": list, "readOnlyOnly": lead.is_read_only(parent), "you": you, "working": working } })
+    }
+
+    /// The main task at the top of a subagent's family.
+    fn main_of(&self, id: &str) -> String {
+        let (mut id, mut seen) = (id.to_string(), HashSet::new());
+        while seen.insert(id.clone()) {
+            let Some(job) = self.store.get(&id) else { break };
+            let job = job.borrow();
+            if !truthy(&job["subagent"]) {
+                break;
+            }
+            id = text(&job, "parentId").into();
+        }
+        id
+    }
+
+    /// A message between any two working agents of one main task. It never wakes a finished one: that would cost a turn nobody asked for.
+    async fn send(&self, lead: &dyn Lead, from: &Value, args: &Value) -> Value {
+        let (me, to, said) = (text(from, "id"), text(args, "to"), text(args, "text"));
+        if said.trim().is_empty() || said.contains('\0') || js::len(said) > MAX_TEXT {
+            return fail(format!("Provide a message (up to {MAX_TEXT} characters). Put longer things in your report."));
+        }
+        if args.get("waitForReply").is_some_and(|v| !v.is_boolean()) {
+            return fail("waitForReply must be true or false.");
+        }
+        let main = self.main_of(me);
+        let Some(target) = self.store.get(to).filter(|_| valid_id(to) && to != me && self.main_of(to) == main) else {
+            return fail("Choose the ID of another agent on this task from list_subagents.");
+        };
+        // A read-only main task must not get anything written through a subagent from before.
+        if self.store.get(&main).is_some_and(|j| lead.is_read_only(&j.borrow())) && !lead.is_read_only(&target.borrow()) {
+            return fail("This task is read-only, so it can only message read-only subagents.");
+        }
+        if !lead.is_active(to) {
+            return fail("That agent has finished. Tell the agent that started you if it still matters.");
+        }
+        // Before sending, so that a quick answer is not missed.
+        let answered = self.tokens.borrow().get(me).map(|(_, signal)| signal.subscribe());
+        let mut ended = self.ended.subscribe();
+        let name = format!("{} ({}, ID {me})", text(from, "title"), role_of(from));
+        let result = lead.tell(to, &name, said).await;
+        if !is_ok(&result) {
+            return result;
+        }
+        let mut sent = json!({ "to": to, "sent": true });
+        if args["waitForReply"] == true {
+            let reply = async {
+                match answered {
+                    Some(mut signal) => signal.changed().await.is_ok(),
+                    None => false,
+                }
+            };
+            let over = async {
+                while !self.is_done(to) && ended.changed().await.is_ok() {}
+            };
+            sent["newMessage"] = json!(tokio::select! {
+                biased;
+                came = reply => came,
+                _ = over => false,
+                _ = tokio::time::sleep(self.patience(me)) => false,
+            });
+        }
+        json!({ "ok": true, "result": sent })
+    }
+    /// Each new wait costs the agent another turn. The others may give up on a tool that takes over a minute.
+    fn patience(&self, id: &str) -> Duration {
+        let patient = self.store.get(id).is_some_and(|j| ["claude", "codex"].contains(&text(&j.borrow(), "agent")));
+        if patient { self.wait * 5 } else { self.wait }
     }
 
     async fn start(&self, lead: &dyn Lead, parent: &Value, parent_id: &str, args: &Value) -> Value {
@@ -488,9 +572,6 @@ impl Broker {
         if all_done() || ids.iter().any(|id| self.is_done(id) && !self.was_reported(id) || self.has_news(id)) {
             return build();
         }
-        // Each new wait costs the agent another turn. The others may give up on a tool that takes over a minute.
-        let patient = self.store.get(parent_id).is_some_and(|j| ["claude", "codex"].contains(&text(&j.borrow(), "agent")));
-        let wait = if patient { self.wait * 5 } else { self.wait };
         let before: Vec<bool> = ids.iter().map(|id| self.is_done(id)).collect();
         let mut ended = self.ended.subscribe();
         let revoked = self.tokens.borrow().get(parent_id).map(|(_, signal)| signal.subscribe());
@@ -509,7 +590,7 @@ impl Broker {
         tokio::select! {
             _ = finished => {}
             _ = cancelled => {}
-            _ = tokio::time::sleep(wait) => {}
+            _ = tokio::time::sleep(self.patience(parent_id)) => {}
         }
         build()
     }

@@ -105,7 +105,7 @@ fn toml_path(value: &str) -> Result<String, String> {
     Ok(format!("'''{normal}'''"))
 }
 
-const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__message_subagent,mcp__tesseract__wait_for_subagents,mcp__tesseract__answer_subagent";
+const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__message_subagent,mcp__tesseract__wait_for_subagents,mcp__tesseract__answer_subagent,mcp__tesseract__send_message";
 /// Tests run often and only use the project's own code, so they do not ask each time.
 /// Some setups rewrite commands to start with rtk, which condenses their output.
 fn claude_test_tools() -> String {
@@ -204,7 +204,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
                 "--model", if model.is_empty() { "auto" } else { model }]);
             add(&directory);
             if subagent.enabled {
-                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(message_subagent)", "--allow-tool=tesseract(wait_for_subagents)", "--allow-tool=tesseract(answer_subagent)"]);
+                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(message_subagent)", "--allow-tool=tesseract(wait_for_subagents)", "--allow-tool=tesseract(answer_subagent)", "--allow-tool=tesseract(send_message)"]);
             }
         }
         "gemini" => {

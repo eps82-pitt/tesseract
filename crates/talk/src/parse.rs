@@ -122,6 +122,7 @@ pub fn describe(name: &str, input: &Value) -> Described {
         "wait_for_subagents" | "mcp__tesseract__wait_for_subagents" => shown("handoff", "Waited for subagents".into(), input.to_string()),
         "answer_subagent" | "mcp__tesseract__answer_subagent" =>
             shown("handoff", format!("{} a subagent's request", if input["choice"] == "allow" { "Allowed" } else { "Denied" }), input.to_string()),
+        "send_message" | "mcp__tesseract__send_message" => shown("handoff", "Sent a message to another agent".into(), input.to_string()),
         "Bash" | "PowerShell" | "command_execution" => {
             let found = |re| js::matches(re, cmd).and_then(|m| m[1].clone());
             if test(re!(r"(?i)\b(?:handoff|mission-control[\\/].*helper)\b"), cmd) {

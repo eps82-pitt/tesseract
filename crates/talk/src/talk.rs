@@ -8,7 +8,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-const OWN_TOOLS: [&str; 5] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent"];
+const OWN_TOOLS: [&str; 6] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message"];
 const UNREADABLE: &str = "Could not read an attached image. Attach it again.";
 const NOT_READY: &str = "The agent is still starting. Send this again in a moment.";
 const BAD_KEY: &str = "Perplexity did not accept the API key. Check it under Settings > Accounts.";
