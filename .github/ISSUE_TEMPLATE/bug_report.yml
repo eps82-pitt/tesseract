@@ -1,0 +1,35 @@
+name: Bug report
+description: Something in Tesseract does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+      description: The steps that lead to the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: saw
+    attributes:
+      label: What did you see?
+      description: Include any error message, and what you expected instead. Remove keys and private code first.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tesseract version
+      placeholder: 0.2.3
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options: [Not about one agent, Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi, OpenCode]
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
