@@ -79,6 +79,10 @@ struct Proc {
     /// Settings may change while a task runs, but its own rights don't.
     read_only: Cell<Option<bool>>,
     stopping: Cell<bool>,
+    /// The program is gone; the last of its output may still come.
+    exited: Cell<bool>,
+    /// Changed since its progress was last saved.
+    dirty: Cell<bool>,
     subagent: bool,
     host: OnceCell<Rc<dyn Host>>,
     /// The result of ending the program, once someone asked for it.
@@ -833,6 +837,7 @@ impl Engine {
 
         let read_only = self.read_only(&row);
         let proc = Rc::new(Proc { job: job.clone(), pid: Cell::new(child.pid), read_only: Cell::new(Some(read_only)), stopping: Cell::new(false),
+            exited: Cell::new(false), dirty: Cell::new(false),
             subagent, host: OnceCell::new(), killing: Default::default() });
         self.active.borrow_mut().insert(id.clone(), proc.clone());
         if let Some(reply) = &reply {
@@ -956,6 +961,7 @@ impl Engine {
     fn follow(self: &Rc<Self>, child: Running, proc: Rc<Proc>, stream: Rc<Parser>, sanitize: Option<Rc<dyn Fn(&str) -> String>>, token: String) {
         let this = self.clone();
         let Running { mut stdout, mut stderr, mut child, .. } = child;
+        let claude = is(&proc.job, "agent", "claude");
         spawn_local(async move {
             let output = async {
                 let mut part = vec![0; 64 * 1024];
@@ -963,16 +969,48 @@ impl Engine {
                     stream.write(&part[..size]);
                 }
             };
+            let said = RefCell::new(String::new());
             let errors = async {
-                let (mut part, mut text, mut all) = (vec![0; 16 * 1024], Utf8::default(), String::new());
+                let (mut part, mut text) = (vec![0; 16 * 1024], Utf8::default());
                 while let Ok(size @ 1..) = stderr.read(&mut part).await {
-                    all += &text.write(&part[..size]);
-                    all.truncate(limit(&all).len());
+                    let mut all = said.borrow_mut();
+                    all.push_str(&text.write(&part[..size]));
+                    let end = limit(&all).len();
+                    all.truncate(end);
                 }
-                all + &text.end()
+                said.borrow_mut().push_str(&text.end());
             };
-            let (_, errors) = tokio::join!(output, errors);
-            let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(1);
+            // The other agents are ended by `talk`.
+            let overdue = async {
+                let mut waited = Duration::ZERO;
+                while waited < Duration::from_secs(10) {
+                    let step = Duration::from_millis(500);
+                    tokio::time::sleep(step).await;
+                    let over = claude && proc.host.get().is_some_and(|host| host.over());
+                    waited = if over { waited + step } else { Duration::ZERO };
+                }
+            };
+            let mut reading = std::pin::pin!(async { tokio::join!(output, errors); });
+            let mut overdue = std::pin::pin!(overdue);
+            let (mut open, mut forced) = (true, false);
+            let status = loop {
+                tokio::select! {
+                    _ = &mut reading, if open => open = false,
+                    status = child.wait() => break status,
+                    _ = &mut overdue, if claude && !forced => {
+                        forced = true;
+                        kill_tree(proc.pid.get(), &this.env).await;
+                    }
+                }
+            };
+            proc.exited.set(true);
+            // Something the agent left behind, such as a server, may keep the output open for ever.
+            if open {
+                let _ = tokio::time::timeout(Duration::from_secs(2), &mut reading).await;
+            }
+            // It had given its answer, so being ended here is no failure.
+            let code = if forced { 0 } else { status.ok().and_then(|s| s.code()).unwrap_or(1) };
+            let errors = said.borrow().clone();
             this.ended(&proc, &stream, code, &errors, sanitize, &token);
         });
     }
@@ -1110,6 +1148,9 @@ impl Engine {
     }
     async fn kill(&self, proc: &Rc<Proc>) -> bool {
         proc.stopping.set(true);
+        if proc.exited.get() {
+            return true;
+        }
         if proc.pid.get() == 0 {
             // It is still starting and looks at `stopping` before it goes on.
             return proc.host.get().is_none();
@@ -1121,7 +1162,12 @@ impl Engine {
         }
         let (send, receive) = watch::channel(None);
         *proc.killing.borrow_mut() = Some(receive);
-        let ok = kill_tree(proc.pid.get(), &self.env).await;
+        let mut ok = kill_tree(proc.pid.get(), &self.env).await;
+        if !ok {
+            // It may have ended by itself just before.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            ok = proc.exited.get();
+        }
         send.send_replace(Some(ok));
         if !ok {
             // Allow a retry if Windows refused to end the tree.
