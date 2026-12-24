@@ -134,6 +134,24 @@ fn a_profile_is_removed_only_after_signing_out() {
 }
 
 #[test]
+fn after_account_does_not_switch_when_remove_returns_ok_false() {
+    let s = setup(&["claude"]);
+    let id = s.action(json!({ "agent": "claude", "action": "add", "name": "Work" }))["profile"]["id"].as_str().unwrap().to_string();
+    let folder = s.dir.path().join("data").join("accounts").join("claude").join(&id);
+    assert_eq!(s.action(json!({ "agent": "claude", "action": "remove", "profile": id }))["ok"], true);
+    // Replace the profile folder with a regular file so accounts.remove returns Ok({ok: false}).
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::fs::write(&folder, "not a folder").unwrap();
+    s.told();
+    s.exit(0);
+    assert_eq!(s.told(), ["refresh"]);
+    assert!(folder.exists());
+}
+
+#[test]
 fn copilot_profiles_need_a_confirmed_sign_out() {
     let s = setup(&["copilot"]);
     let id = s.action(json!({ "agent": "copilot", "action": "add", "name": "Work" }))["profile"]["id"].clone();

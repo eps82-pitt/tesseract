@@ -148,6 +148,16 @@ fn a_damaged_settings_file_is_kept() {
 }
 
 #[test]
+fn non_object_settings_json_is_treated_as_damaged() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("data")).unwrap();
+    std::fs::write(temp.path().join("data/settings.json"), "[1,2,3]").unwrap();
+    let config = settings(temp.path());
+    assert_eq!(std::fs::read_to_string(temp.path().join("data/settings.json.damaged")).unwrap(), "[1,2,3]");
+    assert_eq!(config.get("historySize"), 1000);
+}
+
+#[test]
 fn new_project_names_are_safe() {
     let root = Path::new(if cfg!(windows) { "C:\\dev" } else { "/dev" });
     assert_eq!(project_path(root, "my app"), Some(root.join("my app")));

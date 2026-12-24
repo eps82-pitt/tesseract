@@ -3,6 +3,7 @@ use crate::http::{Fetch, Request, Response};
 use crate::keys::{Cipher, Key};
 use base::{Value, extra::Keyed, files::is_link, is_ok, js::text};
 use config::{models::Models, providers::{PROVIDERS, Provider, provider_of}};
+use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -10,8 +11,19 @@ use std::time::Duration;
 const REFUSED: &str = "The service did not accept this key.";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+struct Entry {
+    service: &'static Provider,
+    key: Key,
+    unreadable: Cell<bool>,
+}
+impl Entry {
+    fn saved(&self) -> bool {
+        !self.unreadable.get() && self.key.has()
+    }
+}
+
 pub struct FreeKeys {
-    keys: Vec<(&'static Provider, Key)>,
+    keys: Vec<Entry>,
     fetch: Fetch,
     models: Rc<Models>,
 }
@@ -33,30 +45,44 @@ impl FreeKeys {
         remove_omniroute(data);
         let keys: Vec<_> = PROVIDERS.iter().map(|service| {
             let key = Key::new(data.join(format!("{}-key.bin", service.id)), service.name, cipher.clone());
+            let entry = Entry { service, unreadable: Cell::new(key.has() && key.read().is_err()), key };
             // The key decides, also when the saved list is damaged or left over.
-            if !key.has() {
+            if !entry.saved() {
                 models.set_free(service, None);
             } else if models.free_of(service).is_empty() {
                 models.set_free(service, Some(service.known()));
             }
-            (service, key)
+            entry
         }).collect();
         FreeKeys { keys, fetch, models }
     }
-    fn key(&self, id: &str) -> Result<(&'static Provider, &Key), String> {
-        self.keys.iter().find(|(service, _)| service.id == id).map(|(service, key)| (*service, key)).ok_or_else(|| "Choose a known service.".into())
+    fn entry(&self, id: &str) -> Result<&Entry, String> {
+        self.keys.iter().find(|entry| entry.service.id == id).ok_or_else(|| "Choose a known service.".into())
     }
     pub fn any(&self) -> bool {
-        self.keys.iter().any(|(_, key)| key.has())
+        self.keys.iter().any(Entry::saved)
     }
     pub fn can_use(&self, model: &str) -> bool {
-        provider_of(model).is_some_and(|service| self.key(service.id).is_ok_and(|(_, key)| key.has()))
+        provider_of(model).is_some_and(|service| self.entry(service.id).is_ok_and(Entry::saved))
     }
     pub fn rows(&self) -> Vec<Value> {
-        self.keys.iter().map(|(service, key)| service.row(key.has(), &self.models.free_of(service))).collect()
+        self.keys.iter().map(|entry| entry.service.row(entry.saved(), &self.models.free_of(entry.service))).collect()
     }
     pub fn keyed(&self) -> Vec<Keyed> {
-        self.keys.iter().filter_map(|(service, key)| Some(service.keyed(key.read().ok()??, &self.models.free_of(service)))).collect()
+        self.keys.iter().filter_map(|entry| {
+            if entry.unreadable.get() {
+                return None;
+            }
+            match entry.key.read() {
+                Ok(Some(secret)) => Some(entry.service.keyed(secret, &self.models.free_of(entry.service))),
+                Ok(None) => None,
+                Err(_) => {
+                    entry.unreadable.set(true);
+                    self.models.set_free(entry.service, None);
+                    None
+                }
+            }
+        }).collect()
     }
 
     async fn get(&self, service: &Provider, url: &str, key: &str) -> Result<Response, String> {
@@ -96,7 +122,8 @@ impl FreeKeys {
 
     /// Saves a key once the service has accepted it. Returns what the user should know about it.
     pub async fn save(&self, id: &str, key: &Value) -> Result<Option<String>, String> {
-        let (service, file) = self.key(id)?;
+        let entry = self.entry(id)?;
+        let (service, file) = (entry.service, &entry.key);
         let key = file.check(key)?;
         if !key.chars().all(|c| c.is_ascii_graphic()) {
             return Err(format!("Enter a valid {} API key.", service.name));
@@ -106,12 +133,25 @@ impl FreeKeys {
         if !is_ok(&saved) {
             return Err(text(&saved, "error").into());
         }
+        entry.unreadable.set(false);
         self.models.set_free(service, Some(models));
         Ok(Self::note(service))
     }
     pub async fn test(&self, id: &str) -> Result<Option<String>, String> {
-        let (service, file) = self.key(id)?;
-        let key = file.read()?.ok_or("Save a key for this service first.")?;
+        let entry = self.entry(id)?;
+        let (service, file) = (entry.service, &entry.key);
+        let key = match file.read() {
+            Ok(Some(key)) => {
+                entry.unreadable.set(false);
+                key
+            }
+            Ok(None) => return Err("Save a key for this service first.".into()),
+            Err(err) => {
+                entry.unreadable.set(true);
+                self.models.set_free(service, None);
+                return Err(err);
+            }
+        };
         let models = self.ask(service, &key).await?;
         // It may have been removed meanwhile.
         if file.has() {
@@ -120,9 +160,10 @@ impl FreeKeys {
         Ok(Self::note(service))
     }
     pub fn remove(&self, id: &str) -> Result<Option<String>, String> {
-        let (service, file) = self.key(id)?;
-        file.remove().map_err(|_| "Could not remove the key. Try again.")?;
-        self.models.set_free(service, None);
+        let entry = self.entry(id)?;
+        entry.key.remove().map_err(|_| "Could not remove the key. Try again.")?;
+        entry.unreadable.set(false);
+        self.models.set_free(entry.service, None);
         Ok(None)
     }
 }

@@ -164,7 +164,7 @@ pub struct Models {
     copilot: Vec<Value>,
     /// What each account's tool listed last, by "agent/profile".
     found: RefCell<Map<String, Value>>,
-    account: RefCell<Rc<Account>>,
+    account: Rc<RefCell<Rc<Account>>>,
     codex: RefCell<Option<(String, Vec<Value>)>>,
     watcher: RefCell<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -175,6 +175,10 @@ fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
 }
 fn list_of(value: &Value) -> Vec<Value> {
     value.as_array().cloned().unwrap_or_default()
+}
+fn codex_cache(home: &Path, account: &Account) -> PathBuf {
+    let folder = (account.codex_home)().filter(|f| !f.is_empty());
+    folder.map_or_else(|| home.join(".codex"), PathBuf::from).join("models_cache.json")
 }
 
 impl Models {
@@ -202,7 +206,7 @@ impl Models {
         let account = Account { chosen: Box::new(js::object), profile: Box::new(|_| "default".into()), codex_home: Box::new(|| None) };
         let models = Models { home: home.into(), data: data.into(), saved, refresh, claude: RefCell::new(claude.into()),
             copilot: vec![json!({ "id": "auto", "name": "Auto", "note": "", "efforts": [] })], found: RefCell::new(found),
-            account: RefCell::new(Rc::new(account)), codex: Default::default(), watcher: Default::default() };
+            account: Rc::new(RefCell::new(Rc::new(account))), codex: Default::default(), watcher: Default::default() };
         let mut jobs: Vec<Value> = jobs.iter().map(|j| {
             let j = j.borrow();
             json!({ "at": j["lastActivity"], "agent": j["agent"], "model": j["model"], "id": j["reportedModel"] })
@@ -229,15 +233,23 @@ impl Models {
 
     /// Watches Codex's own list of models. Must be called inside the engine's `LocalSet`.
     pub fn start(&self) {
-        let file = self.home.join(".codex").join("models_cache.json");
-        let refresh = self.refresh.clone();
-        let mut last = stamp(&file);
+        let (home, refresh) = (self.home.clone(), self.refresh.clone());
+        let account = Rc::downgrade(&self.account);
+        let mut last_file = codex_cache(&home, &self.account());
+        let mut last = stamp(&last_file);
         self.close();
         *self.watcher.borrow_mut() = Some(tokio::task::spawn_local(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(5)).await;
+                let Some(account) = account.upgrade() else { return };
+                let current = account.borrow().clone();
+                drop(account);
+                let file = codex_cache(&home, &current);
                 let next = stamp(&file);
-                if next != last {
+                if file != last_file {
+                    last_file = file;
+                    last = next;
+                } else if next != last {
                     last = next;
                     refresh();
                 }
@@ -321,8 +333,7 @@ impl Models {
         if agent != "codex" {
             return vec![];
         }
-        let folder = (self.account().codex_home)().filter(|f| !f.is_empty());
-        let file = folder.map_or_else(|| self.home.join(".codex"), PathBuf::from).join("models_cache.json");
+        let file = codex_cache(&self.home, &self.account());
         let next = format!("{}{:?}", file.display(), stamp(&file));
         if let Some((last, models)) = &*self.codex.borrow() && *last == next {
             return models.clone();

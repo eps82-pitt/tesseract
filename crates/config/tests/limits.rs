@@ -176,6 +176,34 @@ fn old_samples_move_to_default_codex_reads_the_chosen_profile_and_gemini_polls()
 }
 
 #[test]
+fn gemini_poll_in_flight_is_dropped_after_switch() {
+    run(async {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let (at, resets) = (now_ms(), now_ms() + 3600000);
+        let clock = Rc::new(Cell::new(at));
+        let (send, recv) = tokio::sync::oneshot::channel::<String>();
+        let pending = Rc::new(RefCell::new(Some(recv)));
+        let mut o = options(home, &clock);
+        o.window_open = Box::new(|| true);
+        o.enabled = Box::new(|agent| agent == "gemini");
+        o.ask_gemini = Some(Box::new(move || {
+            let rx = pending.borrow_mut().take();
+            Box::pin(async move { rx?.await.ok() })
+        }));
+        let limits = Limits::new(o);
+        limits.poll().await;
+        limits.switched("gemini");
+        let output = json!({ "command": { "data": { "groups": [{ "buckets": [
+            { "window": "5h", "remaining_fraction": 0.25, "reset_time": iso(resets) }] }] } } });
+        send.send(output.to_string()).unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(limits.state()["gemini"]["windows"], json!([]));
+    });
+}
+
+#[test]
 fn claude_usage_text_gives_both_limits_with_local_reset_times() {
     use chrono::{Local, TimeZone};
     let at = |y, m, d, h, min| Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap().timestamp();

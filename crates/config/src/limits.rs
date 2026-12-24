@@ -201,6 +201,7 @@ pub struct Limits {
     next_claude: Cell<f64>,
     next_gemini: Cell<f64>,
     github_revision: Cell<u32>,
+    gemini_revision: Cell<u32>,
     timer: RefCell<Option<tokio::task::JoinHandle<()>>>,
     me: Weak<Limits>,
 }
@@ -210,7 +211,7 @@ impl Limits {
         let file = options.data.join("limits.json");
         let limits = Rc::new_cyclic(|me| Limits { file, o: options, history: Default::default(), notes: Default::default(),
             dirty: Cell::new(false), closed: Cell::new(false), polling: Cell::new(false), next_copilot: Cell::new(0.0),
-            next_claude: Cell::new(0.0), next_gemini: Cell::new(0.0), github_revision: Cell::new(0), timer: Default::default(),
+            next_claude: Cell::new(0.0), next_gemini: Cell::new(0.0), github_revision: Cell::new(0), gemini_revision: Cell::new(0), timer: Default::default(),
             me: me.clone() });
         let saved = read_json(&limits.file).filter(js::truthy);
         for (key, samples) in saved.iter().flat_map(|s| s.as_object()).flatten() {
@@ -413,10 +414,13 @@ impl Limits {
             });
         }
         if let Some(ask) = &self.o.ask_gemini && due("gemini", &self.next_gemini, 5.0) {
+            let revision = self.gemini_revision.get();
             let (answer, me) = (ask(), self.me.clone());
             tokio::task::spawn_local(async move {
                 let output = answer.await;
-                if let (Some(output), Some(me)) = (output, me.upgrade()) && !me.closed.get() {
+                if let (Some(output), Some(me)) = (output, me.upgrade())
+                    && !me.closed.get() && revision == me.gemini_revision.get()
+                {
                     me.gemini(&output);
                 }
             });
@@ -487,6 +491,7 @@ impl Limits {
         }
         if agent == "gemini" {
             // Gemini has one sign-in, so the old numbers belong to somebody else.
+            self.gemini_revision.set(self.gemini_revision.get().wrapping_add(1));
             forget("gemini/");
             self.next_gemini.set(0.0);
         }

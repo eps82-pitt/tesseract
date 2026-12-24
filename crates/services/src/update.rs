@@ -95,7 +95,12 @@ impl Updater {
                 let mut file = std::fs::File::create(&copy.file).map_err(|e| e.to_string())?;
                 io::copy(&mut res.body, &mut file).map_err(|e| e.to_string())?;
                 drop(file);
-                if verified(&copy) { Ok(()) } else { Err("Downloaded file does not match".to_string()) }
+                if verified(&copy) {
+                    Ok(())
+                } else {
+                    let _ = std::fs::remove_file(&copy.file);
+                    Err("Downloaded file does not match".to_string())
+                }
             }).await??;
         }
         self.ready.replace(Some(found));
@@ -128,8 +133,18 @@ impl Updater {
             return None;
         }
         let name = format!("Tesseract-Setup-{}.exe", &tag[1..]);
-        let asset = release["assets"].as_array()?.iter().find(|a| text(a, "name") == name)?;
-        let hash = matches(re!(r"^sha256:([0-9a-f]{64})\z"), text(asset, "digest"))?.remove(1)?;
+        let missing = || {
+            if self.ready.borrow().is_none() {
+                self.set("Update is not ready yet. Tesseract will try again later.".into());
+            }
+            None
+        };
+        let Some(asset) = release["assets"].as_array().and_then(|assets| assets.iter().find(|a| text(a, "name") == name)) else {
+            return missing();
+        };
+        let Some(hash) = matches(re!(r"^sha256:([0-9a-f]{64})\z"), text(asset, "digest")).and_then(|mut m| m.remove(1)) else {
+            return missing();
+        };
         Some(Release { tag: tag.into(), name, hash })
     }
 
