@@ -200,7 +200,7 @@ const terminalPanel = (() => {
   }
   async function start(runSaved = false, targetProject) {
     if (opening) return;
-    const project = targetProject || filter || currentProject;
+    const project = targetProject || filter || openProject();
     opening = add.disabled = true;
     await attempt(async () => {
       const had = sessions.size;
@@ -248,7 +248,7 @@ const terminalPanel = (() => {
       const seen = early;
       const list = await bridge.terminals();
       const item = Array.isArray(list) ? list.find(s => s.id === id) : null;
-      const project = item?.project || filter || currentProject || data.settings.projectsFolder;
+      const project = item?.project || filter || openProject() || data.settings.projectsFolder;
       const session = make(project);
       session.name = title;
       connect(session, item || {id, title:title || 'Command', buffer:''});

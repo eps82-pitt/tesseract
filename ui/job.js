@@ -540,6 +540,7 @@ function openTask(id) {
     grow($('#message'));
     $('#review').scrollTop = 0;
     showChanges(j);
+    gitView.count(filter || openProject());
     layout();
   }
   rows.get(id)?.scrollIntoView({block:'nearest'});
@@ -554,6 +555,7 @@ function closeTask(restore = true) {
   teamView.refresh();
   clearPanel();
   $('aside').hidden = true;
+  gitView.count(filter || openProject());
   layout();
   if (restore && !teamView.focus(closed)) (view === 'tasks' ? row || promptBox : $('#tabs [aria-selected=true]')).focus({preventScroll:true});
 }

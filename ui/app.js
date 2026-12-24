@@ -228,8 +228,13 @@ function editorInfo() {
   return { id: entry ? entry.id : 'vscode', name: entry?.name || 'VS Code' };
 }
 let view = 'tasks';
+// Under All projects, an open task says which project is meant.
+function openProject() {
+  const path = jobs.get(selected)?.project;
+  return data?.projects.some(p => p.path === path) ? path : currentProject;
+}
 async function switchView(next, path = filter, changeProject = false) {
-  const project = path || currentProject;
+  const project = path || openProject();
   const anyProject = next === 'tasks' || next === 'team';
   if (!anyProject && !project) {
     if (typeof settingsView !== 'undefined' && settingsView.isOpen()) settingsView.close();
