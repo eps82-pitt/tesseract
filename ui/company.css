@@ -1,6 +1,6 @@
 /* Team tab: the lead on top, its reports side by side, everyone deeper stacked under their manager. */
 #company {
-  --card:15.5rem; --indent:26px; --gap:14px; --drop:44px; --wire:var(--edge);
+  --card:15.5rem; --indent:26px; --gap:14px; --drop:28px; --wire:var(--edge);
   flex:1; min-height:0; display:flex; flex-direction:column;
 }
 main:has(#terminal:not([hidden])) #company {min-height:min(140px,20vh)}
@@ -19,27 +19,30 @@ main:has(#settings-view:not([hidden])) #company {display:none}
 }
 #company-chart.panning {cursor:grabbing}
 #company ul {list-style:none; margin:0; padding:0}
-ul#company-tree {width:max-content; margin:0 auto; padding:14px 16px 36px calc(16px + var(--tail)*var(--indent))}
-.company-cell {position:relative; width:var(--card)}
+ul#company-tree {padding:10px 28px 16px}
+.company-cell {position:relative; min-width:9rem}
 
 /* Lead */
-#company-tree>li>.company-cell {margin:0 auto; translate:calc(var(--tail)*var(--indent)/-2)}
-#company-tree>li>ul {display:flex; align-items:flex-start; padding-top:var(--drop); position:relative}
-#company-tree>li>ul::before {
-  content:""; position:absolute; top:0; height:calc(var(--drop)/2); width:2px;
-  left:calc(50% - var(--tail)*var(--indent)/2 - 1px); background:var(--wire);
+#company-tree>li>.company-cell {width:min(100%,var(--card)); margin:0 auto}
+/* Its reports share the width, in as many rows as they need. company.js sets --cols, --rows and --deep. */
+#company-tree>li>ul {
+  display:grid; justify-content:center; gap:var(--drop) var(--gap); padding-top:var(--drop); position:relative;
+  grid-template-columns:repeat(var(--cols),minmax(0,calc(var(--card) + var(--deep)*var(--indent))));
 }
-/* Its reports */
-#company-tree>li>ul>li {position:relative; flex:none; padding-right:var(--gap)}
-#company-tree>li>ul>li:last-child {padding-right:0}
-#company-tree>li>ul>li::before,#company-tree>li>ul>li::after {
-  content:""; position:absolute; top:calc(var(--drop)/-2); background:var(--wire);
+#company-tree>li>ul::before,#company-tree>li>ul>li::before,#company-tree>li>ul>li::after,#company-tree>li>ul.rows::after {
+  content:""; position:absolute; background:var(--wire);
 }
-#company-tree>li>ul>li::before {left:0; right:0; height:2px}
-#company-tree>li>ul>li:first-child::before {left:calc(var(--card)/2 - 1px)}
-#company-tree>li>ul>li:last-child::before {right:auto; width:calc(var(--card)/2 + 1px)}
-#company-tree>li>ul>li:only-child::before {display:none}
-#company-tree>li>ul>li::after {left:calc(var(--card)/2 - 1px); width:2px; height:calc(var(--drop)/2)}
+#company-tree>li>ul::before {top:0; left:calc(50% - 1px); width:2px; height:calc(var(--drop)/2)}
+#company-tree>li>ul>li {position:relative; min-width:0}
+#company-tree>li>ul>li::before {top:calc(var(--drop)/-2); height:2px; left:calc(var(--gap)/-2); right:calc(var(--gap)/-2)}
+#company-tree>li>ul>li.row-start::before {left:calc(50% - 1px)}
+#company-tree>li>ul.rows>li.row-start::before {left:-15px}
+#company-tree>li>ul>li.row-end::before {right:calc(50% - 1px)}
+#company-tree>li>ul>li::after {top:calc(var(--drop)/-2); left:calc(50% - 1px); width:2px; height:calc(var(--drop)/2)}
+/* Joins the rows: from the line above the first one to the line above the last one. */
+#company-tree>li>ul.rows::after {
+  grid-area:1/1/var(--rows)/2; left:-15px; width:2px; top:calc(var(--drop)/-2); bottom:calc(var(--drop)/-2);
+}
 /* Everyone deeper */
 #company ul ul ul {padding-left:var(--indent)}
 #company ul ul ul>li {position:relative; padding-top:10px}
@@ -52,8 +55,8 @@ ul#company-tree {width:max-content; margin:0 auto; padding:14px 16px 36px calc(1
 }
 
 .company-card {
-  width:100%; display:grid; grid-template-columns:18px minmax(0,1fr) auto; gap:4px 9px; align-items:center;
-  padding:10px 12px; border:1px solid var(--edge); background:var(--field); scroll-margin:24px;
+  width:100%; display:grid; grid-template-columns:18px minmax(0,1fr) auto; gap:3px 9px; align-items:center;
+  padding:9px 12px; border:1px solid var(--edge); background:var(--field); scroll-margin:24px;
   font-size:var(--mid); line-height:1.4;
 }
 .company-place {font-size:var(--sm); color:var(--muted)}

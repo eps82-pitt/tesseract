@@ -5,7 +5,7 @@ const teamView = (() => {
   const picker = $('#company-picker'), select = picker.querySelector('select'), stopAll = $('#company-stop');
   const compact = new Intl.NumberFormat('en',{notation:'compact',maximumSignificantDigits:3});
   const live = j => j.status === 'running' || j.status === 'queued';
-  let current = '', shown = '', marked = null, tabStop = '', frame = 0;
+  let current = '', shown = '', marked = null, tabStop = '', frame = 0, cols = 1;
   let nodes = new Map();
 
   function families() {
@@ -98,6 +98,26 @@ const teamView = (() => {
     for (const card of cards()) card.tabIndex = card.nextElementSibling.tabIndex = card.dataset.id === tabStop ? 0 : -1;
   }
 
+  // Side by side while there is room, then in even rows. Shrinks a little when it is too tall.
+  function fit(root) {
+    const list = tree.firstElementChild.lastElementChild, count = root.kids.length, deep = levels(root)-1;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const lay = zoom => {
+      const least = 12*rem + deep*26 + 14, room = chart.clientWidth/zoom - 56 + 14;
+      const rows = Math.ceil(count/Math.max(1,Math.floor(room/least)));
+      cols = Math.ceil(count/rows);
+      tree.style.zoom = zoom;
+      for (const [name,value] of [['--cols',cols],['--rows',rows],['--deep',deep]]) list.style.setProperty(name,value);
+      list.classList.toggle('rows',rows > 1);
+      [...list.children].forEach((item,i) => {
+        item.classList.toggle('row-start',i % cols === 0);
+        item.classList.toggle('row-end',i % cols === cols-1 || i === count-1);
+      });
+      return chart.scrollHeight <= chart.clientHeight;
+    };
+    [1,.9,.8].some(lay);
+  }
+
   function draw() {
     frame = 0;
     if (!data || view !== 'team' || !panel.offsetWidth) return;
@@ -125,15 +145,12 @@ const teamView = (() => {
       waiting && waiting + (waiting === 1 ? ' needs you' : ' need you'),
       tokens && compact.format(tokens).replace('K','k') + ' tokens'].filter(Boolean).join(' · '));
     stopAll.hidden = !stoppable(root).length;
-    // Deeper levels widen the last team to the right only; the lead stays centered over the managers.
-    tree.style.setProperty('--tail',levels(root.kids.at(-1)));
     sync(tree,[root],n => n.job.id,build,update);
+    fit(root);
     if (shown !== current) {
       shown = current;
       marked = null;
-      const lead = find(current).getBoundingClientRect(), box = chart.getBoundingClientRect();
       chart.scrollTop = 0;
-      chart.scrollLeft += lead.left + lead.width/2 - box.left - chart.clientWidth/2;
     }
     tabStops();
     if (selected !== marked) {
@@ -147,11 +164,11 @@ const teamView = (() => {
   // Also runs when the tab opens or Settings closes.
   new ResizeObserver(refresh).observe(panel);
 
-  // Side by side under the lead, stacked below that.
+  // In rows under the lead, stacked below that.
   function target(node,key) {
     const beside = step => node.parent?.kids[node.parent.kids.indexOf(node) + step];
     if (!node.parent) return key === 'ArrowDown' ? node.kids[0] : null;
-    if (!node.parent.parent) return {ArrowUp:node.parent,ArrowDown:node.kids[0],ArrowLeft:beside(-1),ArrowRight:beside(1)}[key];
+    if (!node.parent.parent) return {ArrowUp:beside(-cols) || node.parent,ArrowDown:node.kids[0] || beside(cols),ArrowLeft:beside(-1),ArrowRight:beside(1)}[key];
     const all = [...nodes.values()], next = all[node.at+1];
     return {ArrowUp:all[node.at-1],ArrowDown:next?.parent?.parent ? next : null,ArrowLeft:node.parent,ArrowRight:node.kids[0]}[key];
   }
