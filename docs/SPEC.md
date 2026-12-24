@@ -190,13 +190,25 @@ In the composer and the reply box: paste an image, drop files, or press the pape
 - `start` and `reply` accept `files:[id]`. The prompt gets a closing "Attached files:" list of `original name: full path`. claude: `--add-dir <attachments>`. codex: images as `localImage` input. gemini and copilot: `--add-dir <attachments>` and images inside the message. When launching a `.cmd`, pass such paths through environment variables like `MC_LAUNCHER`, never as raw text on the command line. Queued jobs keep their files.
 
 ### Commit and push
-The Changes view: branch name, a checkbox per changed file (all on), click a file for its diff, a message box, **Commit**, and **Push** with the number of commits waiting. "New branch" asks for a name. After a push to a GitHub remote on a branch other than the default, show "Open pull request" linking to `https://github.com/<owner>/<repo>/compare/<branch>?expand=1`.
-- `gitState(project) -> {ok, isGit, branch, detached, ahead, behind, upstream, remote, pullRequestUrl, files}`; never return credentials embedded in a remote URL.
-- `commit({project, files, message}) -> {ok, error?}`: only the chosen files (`git add -A -- <files>` then `git commit --only -F - -- <files>`, message on stdin; include both names of a rename). Hooks run. Never `--no-verify`. Other staged files stay staged.
-- `push(project) -> {ok, error?, pullRequestUrl?}`: `git push`, or `git push -u origin HEAD` without an upstream. Never force. `GIT_TERMINAL_PROMPT=0`, two-minute limit. A rejected push says the remote has newer commits; no automatic pull.
+The Changes view: branch name, a checkbox per changed file (all on; unticked files stay unticked when the view is left), click a file for its diff, a message box, **Commit**, and **Push** with the number of commits waiting. "New branch" asks for a name. After a push to a GitHub remote on a branch other than the default, show "Open pull request" linking to `https://github.com/<owner>/<repo>/compare/<branch>?expand=1`.
+- `gitState(project) -> {ok, isGit, branch, detached, ahead, behind, upstream, remote, pullRequestUrl, files, more?}`; at most 1,000 files, `more` counts the others, which a commit leaves out; never return credentials embedded in a remote URL.
+- `commit({project, files, message}) -> {ok, error?}`: only the chosen files (`git add -A -- <files>` then `git commit --only -F - -- <files>`, message on stdin, names through `--pathspec-from-file`; include both names of a rename). Ten-minute limit, because hooks run. Without a configured name and email it returns `needsIdentity:true`; the page asks and saves them with `setIdentity({project, name, email})` (`git config --local`). Never `--no-verify`. Other staged files stay staged.
+- `push(project) -> {ok, error?, pullRequestUrl?}`: `git push`, or `git push -u origin HEAD` without an upstream. Never force. `GIT_TERMINAL_PROMPT=0`, two-minute limit. A rejected push says the remote has newer commits (`rejected:true`) and offers Pull. Disabled without a remote.
+- `pull(project) -> {ok, error?}`: `git fetch`, then `git merge --ff-only`. Refused when both sides have new commits or uncommitted changes are in the way. Never merges, rebases or discards.
 - `newBranch({project, name}) -> {ok, error?}`: `git check-ref-format --branch`, then `git switch -c`.
 - Warn before committing files that look like secrets (`.env*`, `*.pem`, `credentials*.json`) and leave them unticked.
 - Refuse commit and branch actions while a merge or rebase is in progress, and show git's own message in short on failure.
+
+### Undo the last turn
+"Undo changes" in a finished main task puts back the files its last turn changed, subagents included.
+- `work::undo` saves the folder (tracked and untracked, not ignored) as commits under `refs/tesseract/<task id>/before` and `after`, through a temporary index. The user's index, stash, HEAD and files are not touched. The agent gets its prompt only after `before` is saved; `after` is saved when the whole family has ended. `job.undo = {files, shared}` shows the button.
+- Not saved without `.git`, with more than 50 MB of untracked files, or when it takes over 20 seconds (that folder is then skipped until the app restarts).
+- `undoChanges(id) -> {ok, restored, kept, failed}`: only files that still equal `after`; the others are named in `kept`. New files are deleted, unless they were ignored before the turn. Commits stay. Everything is written to a temporary folder first, then replaced file by file.
+- Refused while the family runs, while another task works in the folder, or when another task worked there during that turn.
+- The refs go when the task leaves the history.
+
+### Branch copies
+Ignored files are counted apart (`ignored`) from `uncommitted`, and only matter before the copy is removed. After a merge conflict (always aborted), "Ask the agent to resolve" sends the task a message to merge the base branch into its copy.
 
 ## Subagents (asked for by the user on 2026-12-21; replaces "Claude handoffs" everywhere)
 **What the user gets.** A "Subagents" switch in the composer, beside effort. On: the main agent may start other agents and chooses which agent and model suits each part. Off: it works alone. Every subagent is its own task, shown branching under the task that asked for it, however it was started.

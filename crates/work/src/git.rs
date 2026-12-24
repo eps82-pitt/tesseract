@@ -1,6 +1,7 @@
 use base::files::{is_link, is_real_dir, safe_file};
 use base::js::{compare_names, encode_uri, matches, replace_all, string, test, text};
 use base::proc::{ToolError, ToolOptions, kill_tree, launch, run_bytes};
+use crate::undo::Temp;
 use base::{Env, Value, agents::find_cli, fail, job::limit_to, json, re};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,7 +9,10 @@ use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
+const MAX_LISTED: usize = 1000;
 const MAX_DIFF: usize = 200 * 1024;
+/// Hooks may format or test the whole project.
+const COMMIT_SECONDS: u64 = 600;
 const NOT_INSTALLED: &str = "Git is not installed. Install it from git-scm.com, then restart Tesseract.";
 
 /// Never sent to an agent as an attachment. The user can still see and edit these files.
@@ -94,11 +98,12 @@ pub fn tracked(body: &str) -> BTreeMap<String, Entry> {
     files
 }
 
-async fn additions(file: &Path) -> u64 {
-    let Ok(mut file) = tokio::fs::File::open(file).await else { return 0 };
+fn additions(file: &Path) -> u64 {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(file) else { return 0 };
     let (mut count, mut last, mut part) = (0, b'\n', vec![0; 64 * 1024]);
     loop {
-        match file.read(&mut part).await {
+        match file.read(&mut part) {
             Err(_) => return 0,
             Ok(0) => return count + u64::from(last != b'\n'),
             Ok(size) => {
@@ -137,9 +142,15 @@ impl Git {
         Ok((file, all, env))
     }
     async fn run_with(&self, root: &str, args: &[&str], input: Option<&str>, seconds: u64) -> Result<String, String> {
-        let (file, args, env) = self.prepare(root, args)?;
-        let options = ToolOptions { env, cwd: root.into(), timeout: Duration::from_secs(seconds), max: 16 * 1024 * 1024,
-            input: input.map(|i| i.as_bytes().to_vec()) };
+        self.run_in(root, args, input.map(str::as_bytes), Duration::from_secs(seconds), None).await
+    }
+    /// `index` replaces the user's own staging area.
+    pub(crate) async fn run_in(&self, root: &str, args: &[&str], input: Option<&[u8]>, timeout: Duration, index: Option<&Path>) -> Result<String, String> {
+        let (file, args, mut env) = self.prepare(root, args)?;
+        if let Some(index) = index {
+            env.set("GIT_INDEX_FILE", index.to_string_lossy());
+        }
+        let options = ToolOptions { env, cwd: root.into(), timeout, max: 16 * 1024 * 1024, input: input.map(<[u8]>::to_vec) };
         match run_bytes(&file, &args, options).await {
             Ok(out) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
             Err(ToolError { code, .. }) if code == "ETIMEDOUT" => Err("Git timed out.".into()),
@@ -195,23 +206,36 @@ impl Git {
         }
         list.extend(["--", "."]);
         let (body, others) = tokio::try_join!(diff, self.run(root, &list))?;
-        let mut files = tracked(&body);
-        for name in others.split('\0') {
-            if safe_file(root, name).is_some() && Path::new(root).join(name).exists() {
-                files.insert(name.into(), NEW);
+        let root = root.to_string();
+        // Thousands of checks on the disk must not hold up everything else.
+        tokio::task::spawn_blocking(move || {
+            let mut files = tracked(&body);
+            for name in others.split('\0') {
+                if safe_file(&root, name).is_some() && Path::new(&root).join(name).exists() {
+                    files.insert(name.into(), NEW);
+                }
             }
-        }
-        Ok(files)
+            files
+        }).await.map_err(|e| e.to_string())
     }
-    async fn changed_files(&self, root: &str) -> Result<Vec<Value>, String> {
-        let mut entries: Vec<_> = self.index(root).await?.into_iter().collect();
-        entries.sort_by(|a, b| compare_names(&a.0, &b.0));
-        let mut files = vec![];
-        for (path, entry) in entries {
-            let added = if entry.from.is_some() { entry.additions } else { additions(&Path::new(root).join(&path)).await };
-            files.push(json!({ "path": path, "status": entry.status, "additions": added, "deletions": entry.deletions }));
-        }
-        Ok(files)
+    /// The first files, and how many more there are.
+    async fn changed_files(&self, root: &str) -> Result<(Vec<Value>, usize), String> {
+        let entries = self.index(root).await?;
+        let root = root.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut entries: Vec<_> = entries.into_iter().collect();
+            entries.sort_by(|a, b| compare_names(&a.0, &b.0));
+            let more = entries.len().saturating_sub(MAX_LISTED);
+            entries.truncate(MAX_LISTED);
+            (entries.into_iter().map(|(path, entry)| {
+                let added = if entry.from.is_some() { entry.additions } else { additions(&Path::new(&root).join(&path)) };
+                json!({ "path": path, "status": entry.status, "additions": added, "deletions": entry.deletions })
+            }).collect(), more)
+        }).await.map_err(|e| e.to_string())
+    }
+    /// Every changed file, however many there are.
+    pub(crate) async fn changed_paths(&self, root: &str) -> Result<Vec<String>, String> {
+        Ok(self.index(root).await?.into_keys().collect())
     }
 
     async fn in_progress(&self, root: &str) -> Result<bool, String> {
@@ -260,8 +284,11 @@ impl Git {
             Ok(_) => {}
         }
         match tokio::try_join!(self.branch_info(root), self.changed_files(root), self.in_progress(root)) {
-            Ok((info, files, busy)) => {
+            Ok((info, (files, more), busy)) => {
                 let mut state = json!({ "ok": true, "isGit": true, "files": files, "inProgress": busy });
+                if more > 0 {
+                    state["more"] = json!(more);
+                }
                 base::js::assign(&mut state, info.state);
                 state
             }
@@ -272,20 +299,53 @@ impl Git {
     /// `{project, files, message}`
     pub async fn commit(&self, input: &Value) -> Value {
         match self.try_commit(input).await {
-            Ok(()) => json!({ "ok": true }),
+            Ok(None) => json!({ "ok": true }),
+            Ok(Some(missing)) => missing,
             Err(e) => failure(&e),
         }
     }
-    async fn try_commit(&self, input: &Value) -> Result<(), String> {
+    /// What to ask the user when Git does not know who they are. Git's own guess from the computer's name does not count.
+    async fn missing_identity(&self, root: &str) -> Option<Value> {
+        let known = async |who: &str| self.run(root, &["-c", "user.useConfigOnly=true", "var", who]).await.is_ok();
+        if known("GIT_AUTHOR_IDENT").await && known("GIT_COMMITTER_IDENT").await {
+            return None;
+        }
+        let mut result = fail("Git needs your name and email to commit.");
+        result["needsIdentity"] = json!(true);
+        for key in ["name", "email"] {
+            result[key] = json!(self.read(root, &["config", "--get", &format!("user.{key}")]).await);
+        }
+        Some(result)
+    }
+    /// `{project, name, email}`, for this repository only.
+    pub async fn set_identity(&self, input: &Value) -> Value {
+        let (project, name, email) = (text(input, "project"), text(input, "name").trim(), text(input, "email").trim());
+        if name.is_empty() || name.len() > 200 || name.starts_with('-') || name.contains(|c: char| c.is_control() || c == '<' || c == '>') {
+            return fail("Enter your name.");
+        }
+        if email.len() > 200 || !test(re!(r"^[^\s<>@-][^\s<>@]*@[^\s<>@]+$"), email) {
+            return fail("Enter a valid email address.");
+        }
+        for (key, value) in [("user.name", name), ("user.email", email)] {
+            if let Err(e) = self.run(project, &["config", "--local", key, value]).await {
+                return failure(&e);
+            }
+        }
+        json!({ "ok": true })
+    }
+    async fn try_commit(&self, input: &Value) -> Result<Option<Value>, String> {
         let (project, message) = (text(input, "project"), text(input, "message"));
         if message.trim().is_empty() || message.contains('\0') {
             return Err("Enter a commit message.".into());
         }
         let files = input["files"].as_array().filter(|f| !f.is_empty()).ok_or("Choose files to commit.")?;
         self.check_operation(project).await?;
+        if let Some(missing) = self.missing_identity(project).await {
+            return Ok(Some(missing));
+        }
         let entries = self.index(project).await?;
-        let mut selected: Vec<String> = vec![];
-        let mut select = |name: &str| if !selected.iter().any(|s| s == name) { selected.push(name.into()) };
+        let mut selected = std::collections::BTreeSet::new();
+        let chosen: HashSet<&str> = files.iter().map(string).collect();
         for file in files {
             let wrong = "Choose a changed file inside the project.";
             let name = safe_file(project, string(file)).ok_or(wrong)?;
@@ -294,12 +354,12 @@ impl Git {
                 if safe_file(project, from).is_none() {
                     return Err(wrong.into());
                 }
-                if *from != name && entries.contains_key(from) && !files.iter().any(|f| f == from.as_str()) {
+                if *from != name && entries.contains_key(from) && !chosen.contains(from.as_str()) {
                     return Err(format!("{name} was renamed and a new file has its old name, {from}. Choose both."));
                 }
-                select(from);
+                selected.insert(from.clone());
             }
-            select(&name);
+            selected.insert(name);
         }
         // Already staged deletions (including git mv sources) no longer match git add.
         let cached = self.run(project, &["ls-files", "-z", "--cached"]).await?;
@@ -307,13 +367,18 @@ impl Git {
         if selected.iter().any(|name| safe_file(project, name).is_none()) {
             return Err("The selected files changed. Review them again.".into());
         }
-        let selected: Vec<&str> = selected.iter().map(String::as_str).collect();
-        let stage: Vec<&str> = selected.iter().copied().filter(|name| cached.contains(name) || Path::new(project).join(name).exists()).collect();
+        // The names go through a file and the input: Windows limits how long a command can be.
+        let listed = |names: Vec<&str>| names.iter().map(|n| format!("{n}\0")).collect::<String>();
+        let stage = listed(selected.iter().map(String::as_str).filter(|n| cached.contains(n) || Path::new(project).join(n).exists()).collect());
         if !stage.is_empty() {
-            self.run(project, &[&["add", "-A", "--"], &stage[..]].concat()).await?;
+            self.run_with(project, &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(&stage), COMMIT_SECONDS).await?;
         }
-        self.run_with(project, &[&["commit", "--only", "-F", "-", "--"], &selected[..]].concat(), Some(message), 10).await?;
-        Ok(())
+        let temp = Temp::new()?;
+        let names = temp.0.join("names");
+        std::fs::write(&names, listed(selected.iter().map(String::as_str).collect())).map_err(|e| e.to_string())?;
+        self.run_with(project, &["commit", "--only", "-F", "-", &format!("--pathspec-from-file={}", names.to_string_lossy()), "--pathspec-file-nul"],
+            Some(message), COMMIT_SECONDS).await?;
+        Ok(None)
     }
 
     /// `{project, name}`
@@ -355,7 +420,32 @@ impl Git {
         match work.await {
             Ok(done) => done,
             Err(e) if test(re!(r"(?i)non-fast-forward|fetch first|\[rejected\]"), &e) =>
-                fail("The remote has newer commits. Pull those changes before pushing again."),
+                json!({ "ok": false, "rejected": true, "error": "The remote has newer commits. Pull those changes before pushing again." }),
+            Err(e) => failure(&e),
+        }
+    }
+
+    /// Only moves the branch forward to the remote's commits. Never merges, rebases or drops anything.
+    pub async fn pull(&self, root: &str) -> Value {
+        let work = async {
+            self.check_operation(root).await?;
+            let Branch { name, state, .. } = self.branch_info(root).await?;
+            let upstream = text(&state, "upstream");
+            if upstream.is_empty() || !test(re!(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$"), &name) {
+                return Err("This branch has no remote branch to pull from.".to_string());
+            }
+            self.run_with(root, &["fetch", &name], None, 120).await?;
+            let to = format!("refs/remotes/{upstream}");
+            if self.run(root, &["merge-base", "--is-ancestor", "HEAD", &to]).await.is_err() {
+                return Err("This branch and the remote both have new commits, so they can’t be pulled automatically. Ask an agent to merge them.".into());
+            }
+            self.run_with(root, &["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", &to], None, 120).await
+                .map_err(|e| if test(re!(r"(?i)would be overwritten|not uptodate|not up to date"), &e) {
+                    "Your uncommitted changes are in the same files. Commit them or undo them first.".into()
+                } else { e })
+        };
+        match work.await {
+            Ok(_) => json!({ "ok": true }),
             Err(e) => failure(&e),
         }
     }
@@ -363,7 +453,13 @@ impl Git {
     pub async fn changes(&self, root: &str) -> Value {
         let (files, branch) = tokio::join!(self.changed_files(root), self.run(root, &["symbolic-ref", "--short", "-q", "HEAD"]));
         match files {
-            Ok(files) => json!({ "isGit": true, "branch": branch.as_deref().unwrap_or("HEAD").trim(), "files": files }),
+            Ok((files, more)) => {
+                let mut result = json!({ "isGit": true, "branch": branch.as_deref().unwrap_or("HEAD").trim(), "files": files });
+                if more > 0 {
+                    result["more"] = json!(more);
+                }
+                result
+            }
             Err(_) => json!({ "isGit": false, "branch": "", "files": [] }),
         }
     }

@@ -22,7 +22,9 @@ use talk::{Host, approvals::{self, ApprovalOptions, Approvals}, gemini::imported
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, spawn_local};
-use work::{Later, attachments::{Attached, Attachments}, copies::{Copies, CopiesOptions}, desktop::{Desktop, DesktopOptions, detect}, files::Files, git::Git};
+use work::{Later, attachments::{Attached, Attachments}, copies::{Copies, CopiesOptions}, desktop::{Desktop, DesktopOptions, detect}, files::Files, git::Git, undo::Undo};
+
+mod undo;
 
 /// What the window offers the engine.
 pub struct Hooks {
@@ -55,13 +57,13 @@ pub struct Options {
 }
 
 /// Every bridge method with its number of arguments. `attach` travels apart, because it carries a file.
-const ARGUMENTS: [(&str, usize); 45] = [("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
+const ARGUMENTS: [(&str, usize); 48] = [("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
     ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
     ("termInput", 1), ("termResize", 1), ("termClose", 1), ("terminals", 0), ("files", 1), ("readFile", 2), ("writeFile", 1),
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
     ("accountAction", 1), ("freeModels", 1), ("projectSettings", 1), ("limitChoice", 1), ("worktree", 1), ("clearHistory", 0),
     ("searchJobs", 1), ("exportSettings", 1), ("importSettings", 0), ("versions", 0), ("restartToUpdate", 0), ("answerPermission", 1),
-    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1)];
+    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1), ("undoChanges", 1), ("pull", 1), ("setIdentity", 1)];
 pub const METHODS: &[&str] = &{
     let mut names = [""; ARGUMENTS.len()];
     let mut i = 0;
@@ -83,6 +85,8 @@ struct Proc {
     exited: Cell<bool>,
     /// Changed since its progress was last saved.
     dirty: Cell<bool>,
+    /// It has not been given its task yet.
+    starting: Cell<bool>,
     subagent: bool,
     host: OnceCell<Rc<dyn Host>>,
     /// The result of ending the program, once someone asked for it.
@@ -113,6 +117,8 @@ pub struct Engine {
     updater: Option<Rc<Updater>>,
     git: Rc<Git>,
     copies: Rc<Copies>,
+    undo: Rc<Undo>,
+    turns: RefCell<std::collections::HashMap<String, undo::Turn>>,
     workspace: Rc<Files>,
     attachments: Rc<Attachments>,
     broker: OnceCell<Rc<Broker>>,
@@ -251,7 +257,7 @@ impl Engine {
         let attachments = Attachments::new(&data, hooks.pick_files.clone());
         let engine = Rc::new_cyclic(|me| Engine {
             me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
-            config, notices, desktop, services, limits, updater, git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
+            config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
             active: Default::default(), queued: Default::default(), early: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
         });
@@ -514,6 +520,7 @@ impl Engine {
             self.notices.deliver(job);
         }
         if self.store.prune(self.history_size()) > 0 {
+            self.sweep_undo();
             self.refresh();
         }
     }
@@ -959,7 +966,7 @@ impl Engine {
 
         let read_only = self.read_only(&row);
         let proc = Rc::new(Proc { job: job.clone(), pid: Cell::new(child.pid), read_only: Cell::new(Some(read_only)), stopping: Cell::new(false),
-            exited: Cell::new(false), dirty: Cell::new(false),
+            starting: Cell::new(false), exited: Cell::new(false), dirty: Cell::new(false),
             subagent, host: OnceCell::new(), killing: Default::default() });
         self.active.borrow_mut().insert(id.clone(), proc.clone());
         if let Some(reply) = &reply {
@@ -967,7 +974,7 @@ impl Engine {
         }
         {
             let mut job = job.borrow_mut();
-            for key in ["notBefore", "stuck", "followUp"] {
+            for key in ["notBefore", "stuck", "followUp", "undo"] {
                 delete(&mut job, key);
             }
             js::assign(&mut job, json!({ "status": "running", "lastActivity": now(), "now": "Starting", "need": null, "result": "", "ended": null, "canReply": false }));
@@ -1011,8 +1018,10 @@ impl Engine {
         let _ = proc.host.set(host.clone());
         let stream = Parser::new(job.clone(), self.events(job, &id, &agent, host.clone(), sanitize.clone()));
         let _ = parser.set(Rc::downgrade(&stream));
-        self.follow(child, proc, stream, sanitize, token);
-        host.start(&prompt, &file_values(&files));
+        self.follow(child, proc.clone(), stream, sanitize, token);
+        // Going on by itself is still the turn the user asked for.
+        let same_turn = reply.as_ref().is_some_and(|r| r.starts_with(CONTINUATION) || r == TEAM_ENDED);
+        self.begin_turn(&proc, same_turn, move || host.start(&prompt, &file_values(&files)));
         Ok(json!({ "ok": true, "id": id }))
     }
 
@@ -1150,6 +1159,7 @@ impl Engine {
             over
         });
         self.broker().revoke(&id);
+        self.end_turn(&id);
         let errors = sanitize.map_or_else(|| errors.to_string(), |clean| clean(errors));
         let code = if agent == "claude" { code } else if over { 0 } else if code == 0 { 1 } else { code };
         stream.end(code, &errors, proc.stopping.get());
@@ -1487,6 +1497,7 @@ impl Engine {
             // The user may have changed what is allowed since the task started.
             return match self.denied(&row) {
                 Some(denied) => denied,
+                None if proc.starting.get() => fail("This task is still starting. Send this again in a moment."),
                 None => self.say_to(proc, host, text(input, "text"), &input["files"], None).await,
             };
         }
@@ -1508,7 +1519,7 @@ impl Engine {
     }
     async fn tell(self: &Rc<Self>, id: &str, from: &str, said: &str) -> Value {
         let Some(proc) = self.active.borrow().get(id).cloned().filter(|p| !p.stopping.get()) else { return fail("That agent has finished.") };
-        let Some(host) = proc.host.get().cloned() else { return fail("That agent is still starting. Send this again in a moment.") };
+        let Some(host) = proc.host.get().filter(|_| !proc.starting.get()).cloned() else { return fail("That agent is still starting. Send this again in a moment.") };
         let row = proc.job.borrow().clone();
         if !row["need"].is_null() {
             return fail("That agent is waiting for permission. Send this again later.");
@@ -1562,6 +1573,7 @@ impl Engine {
         if !ended || self.store.remove(id, true).is_err() {
             return json!({ "ok": false });
         }
+        self.sweep_undo();
         self.refresh();
         json!({ "ok": true })
     }
@@ -1634,8 +1646,8 @@ impl Engine {
         let project = text(input, "project");
         // Methods that work in a project folder need one that is known and still there.
         let folder = match method {
-            "files" | "readFile" | "gitState" | "push" | "openIn" => Some(id),
-            "writeFile" | "search" | "commit" | "newBranch" | "termOpen" => Some(project),
+            "files" | "readFile" | "gitState" | "push" | "pull" | "openIn" => Some(id),
+            "writeFile" | "search" | "commit" | "newBranch" | "setIdentity" | "termOpen" => Some(project),
             _ => None,
         };
         if folder.is_some_and(|f| !self.is_available(f)) {
@@ -1668,8 +1680,11 @@ impl Engine {
             "search" => self.workspace.search(input).await,
             "pickFiles" => self.attachments.pick().await,
             "gitState" => self.git.git_state(id).await,
-            "commit" => self.git.commit(input).await,
+            "commit" => Box::pin(self.git.commit(input)).await,
             "push" => self.git.push(id).await,
+            "pull" => Box::pin(self.git.pull(id)).await,
+            "setIdentity" => self.git.set_identity(input).await,
+            "undoChanges" => Box::pin(self.undo_changes(id)).await,
             "newBranch" => self.git.new_branch(input).await,
             "closeNow" => (self.hooks.close_now)(),
             "accounts" => json!(self.services.accounts().await),
@@ -1680,12 +1695,13 @@ impl Engine {
             "projectSettings" => json!({ "ok": true, "settings": self.save_settings(&json!({ "projects": { project: input["values"] } }))? }),
             "limitChoice" => self.limit_choice(input),
             "worktree" => {
-                let result = self.copies.worktree(input).await;
+                let result = Box::pin(self.copies.worktree(input)).await;
                 self.drain();
                 result
             }
             "clearHistory" => {
                 let result = self.store.clear_history().unwrap_or_else(|_| fail("Could not clear all finished tasks. Check the history folder."));
+                self.sweep_undo();
                 self.refresh();
                 result
             }
@@ -1738,6 +1754,7 @@ impl Engine {
         let limits = self.limits.clone();
         spawn_local(async move { limits.start().await });
         self.store.prune(self.history_size());
+        self.sweep_undo();
         let me = self.me.clone();
         spawn_local(async move {
             loop {

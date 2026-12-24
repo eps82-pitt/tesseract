@@ -160,10 +160,12 @@ impl Worktrees {
             self.read(folder, &["rev-parse", "--verify", "HEAD"]), self.read(folder, &["symbolic-ref", "--short", "-q", "HEAD"]));
         Some(Repo { top, prefix: prefix.unwrap_or_default(), head: head.filter(|h| !h.is_empty()), branch: branch.filter(|b| !b.is_empty()) })
     }
-    async fn dirty(&self, cwd: &str, ignored: bool) -> Result<u64, String> {
-        let args = ["status", "--porcelain", "-uall", "--ignored=matching"];
-        let out = self.run(cwd, if ignored { &args } else { &args[..3] }).await?;
-        Ok(out.lines().filter(|l| !l.is_empty()).count() as u64)
+    async fn dirty(&self, cwd: &str) -> Result<u64, String> {
+        Ok(self.run(cwd, &["status", "--porcelain", "-uall"]).await?.lines().filter(|l| !l.is_empty()).count() as u64)
+    }
+    /// Files and whole folders that Git ignores.
+    async fn ignored(&self, cwd: &str) -> Result<u64, String> {
+        Ok(self.run(cwd, &["status", "--porcelain", "-unormal", "--ignored=matching"]).await?.lines().filter(|l| l.starts_with("!! ")).count() as u64)
     }
 
     /// `job` holds project, id, title and agent.
@@ -194,7 +196,7 @@ impl Worktrees {
         if path.exists() {
             return Err("A branch copy for this task already exists.".into());
         }
-        let (dirty, refs) = tokio::try_join!(self.dirty(&info.top, false),
+        let (dirty, refs) = tokio::try_join!(self.dirty(&info.top),
             self.run(&info.top, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]))?;
         if dirty > 0 && !confirmed {
             return Ok(json!({ "ok": false, "needsConfirm": true, "error": "Uncommitted changes in the main folder will not be carried over." }));
@@ -219,7 +221,7 @@ impl Worktrees {
         let folder = target.to_string_lossy();
         let info = if target.exists() { self.repo_info(&folder).await } else { None };
         let Some(info) = info else {
-            return Ok(json!({ "ok": true, "missing": true, "uncommitted": 0, "unmerged": 0, "branch": some(&copy.branch) }));
+            return Ok(json!({ "ok": true, "missing": true, "uncommitted": 0, "ignored": 0, "unmerged": 0, "branch": some(&copy.branch) }));
         };
         if !copy.branch.is_empty() && info.branch.as_deref() != Some(&copy.branch) {
             return Ok(fail("The task branch changed. Switch the copy back to its original branch before removal."));
@@ -228,8 +230,8 @@ impl Worktrees {
             if copy.project.is_empty() { some(&copy.base_branch).map(String::from) }
             else { self.read(&copy.project, &["rev-parse", "--verify", "HEAD"]).await.filter(|h| !h.is_empty()) }
         };
-        let (dirty, compare) = tokio::join!(self.dirty(&folder, true), main);
-        let dirty = dirty?;
+        let (dirty, ignored, compare) = tokio::join!(self.dirty(&folder), self.ignored(&folder), main);
+        let (dirty, ignored) = (dirty?, ignored?);
         if !copy.project.is_empty() && compare.is_none() {
             return Ok(fail("Could not check the main commit. The copy was kept."));
         }
@@ -241,7 +243,7 @@ impl Worktrees {
                 None => return Ok(fail("Could not check for unmerged commits.")),
             }
         }
-        Ok(json!({ "ok": true, "missing": false, "uncommitted": dirty, "unmerged": unmerged,
+        Ok(json!({ "ok": true, "missing": false, "uncommitted": dirty, "ignored": ignored, "unmerged": unmerged,
             "branch": info.branch.as_deref().or(some(&copy.branch)) }))
     }
 
@@ -267,7 +269,7 @@ impl Worktrees {
         let Some(main_branch) = &main.branch else {
             return Ok(fail("The main folder is not on a branch (detached HEAD). Switch to a branch before merging."));
         };
-        if self.dirty(&main.top, false).await? > 0 {
+        if self.dirty(&main.top).await? > 0 {
             return Ok(fail("The main folder has uncommitted changes. Commit or stash them before merging."));
         }
         let folder = target.to_string_lossy();
@@ -276,7 +278,7 @@ impl Worktrees {
             return Ok(fail("The task branch changed. Check the branch copy first."));
         }
         // Agents often leave their work uncommitted, and a merge would silently skip it.
-        let waiting = self.dirty(&folder, false).await?;
+        let waiting = self.dirty(&folder).await?;
         if waiting > 0 {
             return Ok(json!({ "ok": false, "needsCommit": true, "uncommitted": waiting, "error": format!(
                 "This task has {}. Commit in the task's copy first, or that work would be left out.", plural(waiting, "uncommitted change")) }));
@@ -297,7 +299,7 @@ impl Worktrees {
             let _ = self.run(&main.top, &["merge", "--abort"]).await;
         }
         let (head, busy, dirty, branch) = tokio::join!(self.read(&main.top, &["rev-parse", "--verify", "HEAD"]), self.in_progress(&main.top),
-            self.dirty(&main.top, false), self.read(&main.top, &["symbolic-ref", "--short", "-q", "HEAD"]));
+            self.dirty(&main.top), self.read(&main.top, &["symbolic-ref", "--short", "-q", "HEAD"]));
         let verified = branch == main.branch && head == main.head && busy == Ok(None) && dirty == Ok(0);
         let message = match (conflict, verified) {
             (false, _) => error,
@@ -329,17 +331,19 @@ impl Worktrees {
             }
             return Ok(json!({ "ok": true, "missing": true }));
         }
-        let (uncommitted, unmerged) = (state["uncommitted"].as_u64().unwrap_or(0), state["unmerged"].as_u64().unwrap_or(0));
-        if !confirmed && (uncommitted > 0 || unmerged > 0) {
+        let [uncommitted, unmerged, ignored] = ["uncommitted", "unmerged", "ignored"].map(|key| state[key].as_u64().unwrap_or(0));
+        if !confirmed && (uncommitted > 0 || unmerged > 0 || ignored > 0) {
             let parts: Vec<String> = [(uncommitted, "uncommitted change"), (unmerged, "unmerged commit")].iter()
-                .filter(|(count, _)| *count > 0).map(|(count, one)| plural(*count, one)).collect();
-            return Ok(json!({ "ok": false, "needsConfirm": true, "uncommitted": uncommitted, "unmerged": unmerged, "error": format!(
+                .filter(|(count, _)| *count > 0).map(|(count, one)| plural(*count, one))
+                // One of these can be a whole folder, so a number would mislead.
+                .chain((ignored > 0).then(|| "ignored files".into())).collect();
+            return Ok(json!({ "ok": false, "needsConfirm": true, "uncommitted": uncommitted, "unmerged": unmerged, "ignored": ignored, "error": format!(
                 "This branch copy has {}. Confirm removal to delete the copy (the branch will be kept).", parts.join(" and ")) }));
         }
         let Some(owner) = owner else { return Ok(fail("Main project folder is required to remove the worktree.")) };
         let folder = target.to_string_lossy();
         let mut args = vec!["worktree", "remove"];
-        if confirmed && uncommitted > 0 {
+        if confirmed && (uncommitted > 0 || ignored > 0) {
             args.push("--force");
         }
         args.extend(["--", &folder]);

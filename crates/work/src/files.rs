@@ -108,23 +108,29 @@ impl Records {
     }
 }
 
-enum Names {
+enum Source {
     Git(Records),
     /// The open folders, each with its path inside the project.
     Walk(Vec<(String, tokio::fs::ReadDir)>),
+}
+/// Names wait here so that the disk is checked for many at once, away from the engine's thread.
+struct Names {
+    source: Source,
+    ready: std::vec::IntoIter<String>,
 }
 impl Names {
     async fn new(project: &str, env: &Env, repo: bool) -> Result<Self, String> {
         if repo {
             let args = strings(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-            return Records::new(project, env, &args, 0).map(Names::Git);
+            return Records::new(project, env, &args, 0).map(|r| Names { source: Source::Git(r), ready: Default::default() });
         }
-        Ok(Names::Walk(vec![(String::new(), tokio::fs::read_dir(project).await.map_err(|e| e.to_string())?)]))
+        let folder = tokio::fs::read_dir(project).await.map_err(|e| e.to_string())?;
+        Ok(Names { source: Source::Walk(vec![(String::new(), folder)]), ready: Default::default() })
     }
     async fn any(&mut self, project: &str) -> Result<Option<String>, String> {
-        let open = match self {
-            Names::Git(records) => return records.next().await,
-            Names::Walk(open) => open,
+        let open = match &mut self.source {
+            Source::Git(records) => return records.next().await,
+            Source::Walk(open) => open,
         };
         while let Some((folder, entries)) = open.last_mut() {
             let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? else {
@@ -148,12 +154,23 @@ impl Names {
     }
     /// The next file that exists and may be opened.
     async fn next(&mut self, project: &str) -> Result<Option<String>, String> {
-        while let Some(name) = self.any(project).await? {
-            if safe_file(project, &name).as_ref() == Some(&name) && Path::new(project).join(&name).exists() {
+        loop {
+            if let Some(name) = self.ready.next() {
                 return Ok(Some(name));
             }
+            let mut batch = vec![];
+            while batch.len() < 500 && let Some(name) = self.any(project).await? {
+                batch.push(name);
+            }
+            if batch.is_empty() {
+                return Ok(None);
+            }
+            let project = project.to_string();
+            self.ready = tokio::task::spawn_blocking(move || {
+                batch.retain(|name| safe_file(&project, name).as_ref() == Some(name) && Path::new(&project).join(name).exists());
+                batch.into_iter()
+            }).await.map_err(|e| e.to_string())?;
         }
-        Ok(None)
     }
 }
 

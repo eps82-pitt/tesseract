@@ -185,7 +185,7 @@
     }),
     job('forecast',well,'claude','Simplify the weekly forecast',166,130,
       '## Weekly forecast\n\nDaily highs and lows now come first.\n\n| Day | High | Low |\n| --- | --- | --- |\n| Mon | 54° | 43° |\n| Tue | 57° | 46° |\n\nForecast data comes from the [National Weather Service](https://www.weather.gov/).'),
-    job('scene',town,'codex','Smooth the opening camera move',235,202,'Set the opening pan to `4 seconds`.\n\n```lua\nlocal duration = 4\n```'),
+    job('scene',town,'codex','Smooth the opening camera move',235,202,'Set the opening pan to `4 seconds`.\n\n```lua\nlocal duration = 4\n```',{undo:{files:1,shared:false}}),
     job('remind',bot,'claude','Check reminder times',372,355,'All reminders use the restaurant’s local time.')
   ];
   // The Team tab's demo. README pictures use #sample, which stays without it.
@@ -313,7 +313,7 @@
     privacy:'Your prompts and code go to ' + name + ', which may keep them.',
     steps:['Create an account at ' + name + '.','Open the key page and create a key.','Paste the key below and press Connect.']}))};
   const worktreeState = new Map([
-    ['wt-task',{branch:'claude/add-keyboard-shortcuts',uncommitted:2,unmerged:1,merged:false,removed:false}]
+    ['wt-task',{branch:'claude/add-keyboard-shortcuts',uncommitted:2,ignored:1,unmerged:1,merged:false,removed:false}]
   ]);
   function repo(project) {
     if (repositories.has(project)) return repositories.get(project);
@@ -489,7 +489,7 @@
     },
     async gitState(project) {
       const {ahead,remote,branch,upstream} = repo(project);
-      return {ok:true,...await sample.changes(project),detached:false,ahead,behind:0,remote,
+      return {ok:true,...await sample.changes(project),detached:false,ahead,behind:repo(project).behind || 0,remote,
         upstream:upstream && remote ? 'origin/' + branch : '',pullRequestUrl:remote && branch !== 'main' ? remote + '/compare/' + encodeURIComponent(branch) + '?expand=1' : ''};
     },
     async commit({project,files,message}) {
@@ -505,6 +505,19 @@
       r.ahead = 0;
       r.upstream = true;
       return {ok:true,pullRequestUrl:(await sample.gitState(project)).pullRequestUrl};
+    },
+    async pull(project) {
+      repo(project).behind = 0;
+      return success;
+    },
+    async setIdentity({name,email}) {
+      return name.trim() && email.includes('@') ? success : fail('Enter your name and a valid email address.');
+    },
+    async undoChanges(id) {
+      const j = find(id), {files} = j.undo;
+      delete j.undo;
+      emit(j);
+      return {ok:true,restored:files,kept:[],failed:[]};
     },
     async newBranch({project,name}) {
       const r = repo(project);
@@ -759,7 +772,7 @@
       }
       if (action === 'remove') {
         if (wt.uncommitted > 0 || wt.unmerged > 0) {
-          return {ok:false,needsConfirm:true,uncommitted:wt.uncommitted,unmerged:wt.unmerged,error:'This branch copy has uncommitted or unmerged work.'};
+          return {ok:false,needsConfirm:true,uncommitted:wt.uncommitted,unmerged:wt.unmerged,ignored:wt.ignored,error:'This branch copy has uncommitted or unmerged work.'};
         }
         wt.removed = true; delete j.worktree; delete j.folder; emit(j);
         return {ok:true,removed:true,branch:wt.branch};

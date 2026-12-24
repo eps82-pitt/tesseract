@@ -353,7 +353,7 @@ impl Broker {
     }
 
     /// The main task at the top of a subagent's family.
-    fn main_of(&self, id: &str) -> String {
+    pub(crate) fn main_of(&self, id: &str) -> String {
         let (mut id, mut seen) = (id.to_string(), HashSet::new());
         while seen.insert(id.clone()) {
             let Some(job) = self.store.get(&id) else { break };

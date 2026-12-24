@@ -79,7 +79,7 @@ fn create_status_merge_and_remove_keep_the_branch_and_warn_about_a_changed_main_
         commit(folder, "feature.txt", "hello\n", "add feature");
         let copy = s.copy(text(&created, "path"));
         assert_eq!(s.manager.status(&copy).await.unwrap(),
-            json!({ "ok": true, "missing": false, "uncommitted": 1, "unmerged": 1, "branch": "claude/add-feature" }));
+            json!({ "ok": true, "missing": false, "uncommitted": 1, "ignored": 0, "unmerged": 1, "branch": "claude/add-feature" }));
         has(&s.manager.merge(&copy).await.unwrap(), "uncommitted");
 
         std::fs::remove_file(s.repo.join("dirty.txt")).unwrap();
@@ -203,7 +203,12 @@ fn ignored_files_need_confirmation_and_another_branch_blocks_merge() {
         let folder = Path::new(text(&made, "folder"));
         write(&folder.join("ignored"), "keep");
         let copy = Copy { branch: text(&made, "branch").into(), ..s.copy(text(&made, "path")) };
-        assert_eq!(s.manager.remove(&copy, false).await.unwrap()["needsConfirm"], true);
+        let status = s.manager.status(&copy).await.unwrap();
+        assert_eq!((&status["uncommitted"], &status["ignored"]), (&json!(0), &json!(1)));
+        assert_eq!(s.manager.merge(&copy).await.unwrap()["ok"], true);
+        let refuse = s.manager.remove(&copy, false).await.unwrap();
+        assert_eq!(refuse["needsConfirm"], true);
+        has(&refuse, "has ignored files.");
         assert!(folder.join("ignored").exists());
         git(folder, &["switch", "-qc", "moved"]);
         assert_eq!(s.manager.merge(&copy).await.unwrap()["ok"], false);

@@ -399,6 +399,35 @@ fn subagents_go_on_while_their_lead_waits_at_a_limit() {
 }
 
 #[test]
+fn undo_covers_what_the_team_did_before_its_lead_was_resumed() {
+    run(|f| async move {
+        let project = std::path::Path::new(&f.project);
+        std::fs::remove_dir(project.join(".git")).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(project).output().unwrap().status.success());
+        let file = project.join("file");
+        std::fs::write(&file, "mine").unwrap();
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        l.child.prompt().await;
+        let worker = l.sub("codex").await;
+        let helper = f.child(&worker).await;
+        helper.params("turn/start").await;
+        l.child.send(json!({ "type": "result", "result": "Started everything", "session_id": "abc" }));
+        l.child.exit(0);
+        until!(app.status(&l.id).await == "done");
+        std::fs::write(&file, "team").unwrap();
+        helper.finish("Built");
+        let again = f.turn(&l.id, 1).await;
+        again.prompt().await;
+        again.send(json!({ "type": "result", "result": "All done", "session_id": "abc" }));
+        again.exit(0);
+        until!(app.job(&l.id).await["undo"] == json!({ "files": 1, "shared": false }));
+        assert_eq!(app.one("undoChanges", json!(l.id)).await["restored"], 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    });
+}
+
+#[test]
 fn a_task_that_ended_before_its_team_is_resumed_once() {
     const ENDED: &str = "Your subagents have finished. Collect their results with wait_for_subagents and finish the task.";
     run(|f| async move {

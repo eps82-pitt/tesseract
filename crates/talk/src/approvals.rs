@@ -368,6 +368,9 @@ impl Host for Approvals {
     fn over(&self) -> bool {
         self.resting.get() && self.options.stdin.ended()
     }
+    fn answered(&self) -> bool {
+        self.answered.get()
+    }
 }
 
 /// The rules in a project's own Claude file, to show and remove them.
