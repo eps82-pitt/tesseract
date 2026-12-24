@@ -5,7 +5,7 @@ use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, i
     js::{self, date_value, delete, matches, now, now_ms, text, truthy}, json,
     proc::{Running, ToolOptions, Utf8, kill_tree, launch, run_tool}, re,
     rules::{continue_after_reset, is_continuation_due}, savings::{HELPER_CONTEXT, SAVE_CONTEXT, auto_effort},
-    store::{Store, usage}, stuck::detect_stall, titles::ASK_FOR_TITLE};
+    store::{Store, has_copy, usage, withdraw}, stuck::detect_stall, titles::ASK_FOR_TITLE};
 use chrono::{Duration as Days, Local, TimeZone};
 use config::{limits::{self, Limits}, models::{Account, Load, Models}, notifications::Notifications, settings::{Settings, project_path}};
 use indexmap::IndexMap;
@@ -528,6 +528,11 @@ impl Engine {
         let waits = {
             let mut job = job.borrow_mut();
             let at = date_value(&job["notBefore"]).map(|ms| js::local(ms).format("%-I:%M %p").to_string());
+            if let Some(reply) = reply.as_ref().filter(|_| at.is_none() && !job["followUp"].is_object()) {
+                let before = json!({ "status": job["status"], "now": job["now"], "lastActivity": job["lastActivity"], "ended": job["ended"],
+                    "need": job["need"], "canReply": job["canReply"] });
+                job["followUp"] = json!({ "text": reply, "files": files, "before": before });
+            }
             js::assign(&mut job, json!({ "status": "queued", "now": at.as_ref().map_or("Waiting for a free slot".into(), |at| format!("Continues at {at}")),
                 "lastActivity": now(), "ended": null, "need": null, "canReply": false }));
             at.is_some()
@@ -567,18 +572,25 @@ impl Engine {
     fn end_waiting(self: &Rc<Self>, id: &str, error: Option<&str>) {
         self.queued.borrow_mut().shift_remove(id);
         let Some(job) = self.store.full(id).or_else(|| self.store.get(id)) else { return };
-        {
+        let as_before = {
             let mut job = job.borrow_mut();
             delete(&mut job, "notBefore");
+            let as_before = withdraw(&mut job) && error.is_none();
             if let Some(error) = error {
                 job["result"] = json!(error);
             }
-            finish(&mut job, if error.is_some() { "failed" } else { "stopped" }, &now(), "");
+            if !as_before {
+                finish(&mut job, if error.is_some() { "failed" } else { "stopped" }, &now(), "");
+            }
             job["canReply"] = json!(self.store.session(id).is_some());
-        }
+            as_before
+        };
         self.persist(&job);
         self.changed(id);
-        self.completed(&job);
+        // Its end was already announced.
+        if !as_before {
+            self.completed(&job);
+        }
     }
     fn drain(self: &Rc<Self>) {
         if self.closed.get() || self.stopping.get() {
@@ -591,6 +603,10 @@ impl Engine {
             }
             let at = self.not_before(&id);
             if truthy(&at) && !is_continuation_due(&at, now_ms()) {
+                continue;
+            }
+            // `worktree` drains again once its branch operation has ended.
+            if self.store.get(&id).is_some_and(|j| self.copies.is_busy(text(&j.borrow(), "project"))) {
                 continue;
             }
             // Something above may have started or stopped it already.
@@ -845,8 +861,9 @@ impl Engine {
         }
         {
             let mut job = job.borrow_mut();
-            delete(&mut job, "notBefore");
-            delete(&mut job, "stuck");
+            for key in ["notBefore", "stuck", "followUp"] {
+                delete(&mut job, key);
+            }
             js::assign(&mut job, json!({ "status": "running", "lastActivity": now(), "now": "Starting", "need": null, "result": "", "ended": null, "canReply": false }));
         }
         self.persist(job);
@@ -1531,7 +1548,11 @@ impl Engine {
             "projectSettings" if !input["values"].is_object() => fail("Choose project settings."),
             "projectSettings" => json!({ "ok": true, "settings": self.save_settings(&json!({ "projects": { project: input["values"] } }))? }),
             "limitChoice" => self.limit_choice(input),
-            "worktree" => self.copies.worktree(input).await,
+            "worktree" => {
+                let result = self.copies.worktree(input).await;
+                self.drain();
+                result
+            }
             "clearHistory" => {
                 let result = self.store.clear_history().unwrap_or_else(|_| fail("Could not clear all finished tasks. Check the history folder."));
                 self.refresh();
