@@ -11,7 +11,7 @@ use config::{limits::{self, Limits}, models::{Account, Load, Models}, notificati
 use indexmap::IndexMap;
 use services::{http, keys::{Cipher, UserCipher}, services::{Options as ServiceOptions, Services}, update::Updater};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -119,6 +119,11 @@ pub struct Engine {
     watcher: OnceCell<Rc<Watcher>>,
     active: RefCell<IndexMap<String, Rc<Proc>>>,
     queued: RefCell<IndexMap<String, Waiting>>,
+    /// Tasks that ended before their subagents did. True: they are resumed once all of those have ended. False: that was done already.
+    early: RefCell<HashMap<String, bool>>,
+    /// When the running tasks were last looked after, and since when without a break.
+    ticked: Cell<i64>,
+    awake: Cell<i64>,
     /// Tasks with an update on its way to the page.
     pending: RefCell<HashSet<String>>,
     open: RefCell<String>,
@@ -130,6 +135,10 @@ pub struct Engine {
 }
 
 const CONTINUATION: &str = "Continue the previous task from where you stopped.";
+const TEAM_ENDED: &str = "Your subagents have finished. Collect their results with wait_for_subagents and finish the task.";
+/// How often running tasks are looked after. A longer break means that the computer slept.
+const TICK: Duration = Duration::from_secs(15);
+const SILENCE: i64 = 10 * 60_000;
 const CHOOSE_PROJECT: &str = "Choose a known project.";
 
 fn is_message(value: &Value) -> bool {
@@ -146,6 +155,11 @@ fn mode_key_of(agent: &str) -> String {
 }
 fn is(job: &Job, key: &str, value: &str) -> bool {
     text(&job.borrow(), key) == value
+}
+/// Subagents keep working while the task that started them waits at a limit.
+fn continuation(store: &Store, id: &str) -> String {
+    let team = if children_of(store, id).next().is_some() { " Collect the results of your subagents with wait_for_subagents." } else { "" };
+    format!("{CONTINUATION}{team}")
 }
 fn id_of(job: &Job) -> String {
     text(&job.borrow(), "id").to_string()
@@ -238,7 +252,7 @@ impl Engine {
         let engine = Rc::new_cyclic(|me| Engine {
             me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
             config, notices, desktop, services, limits, updater, git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
-            active: Default::default(), queued: Default::default(), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
+            active: Default::default(), queued: Default::default(), early: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
         });
         let _ = link.set(engine.me.clone());
@@ -250,7 +264,7 @@ impl Engine {
             let job = job.borrow();
             if text(&job, "source") == "app" && text(&job, "status") == "queued" && !text(&job, "notBefore").is_empty() {
                 let id = text(&job, "id").to_string();
-                let reply = store.session(&id).map(|_| CONTINUATION.to_string());
+                let reply = store.session(&id).map(|_| continuation(&store, &id));
                 engine.queued.borrow_mut().insert(id, Waiting { reply, files: json!([]) });
             }
         }
@@ -518,6 +532,94 @@ impl Engine {
         }
     }
 
+    /// Looks after the running tasks: saves their progress, so that a crash loses little of it, and points out silent ones.
+    pub async fn tick(self: &Rc<Self>, now: i64) {
+        if now - self.ticked.replace(now) > 4 * TICK.as_millis() as i64 {
+            self.awake.set(now);
+        }
+        let all: Vec<Rc<Proc>> = self.active.borrow().values().cloned().collect();
+        for proc in &all {
+            self.check_silence(proc, now);
+        }
+        for proc in all {
+            let runs = self.active.borrow().get(&id_of(&proc.job)).is_some_and(|p| Rc::ptr_eq(p, &proc));
+            if runs && proc.dirty.replace(false) && !self.store.save_progress(&proc.job).await.unwrap_or(false) {
+                proc.dirty.set(true);
+            }
+        }
+    }
+    /// Only tells the user; the agent may be busy with something long.
+    fn check_silence(self: &Rc<Self>, proc: &Rc<Proc>, now: i64) {
+        let id = id_of(&proc.job);
+        // Waiting for subagents or messages is never silent for this long: those calls return within four minutes.
+        let (silent, shown, other) = {
+            let job = proc.job.borrow();
+            let last = date_value(&job["lastActivity"]).unwrap_or(now).max(self.awake.get());
+            (now - last >= SILENCE, job["stuck"]["kind"] == "silent", truthy(&job["stuck"]) || !job["need"].is_null())
+        };
+        if shown && !silent {
+            delete(&mut proc.job.borrow_mut(), "stuck");
+        } else if silent && !other && !self.team_works(&id) {
+            proc.job.borrow_mut()["stuck"] = json!({ "count": 1, "kind": "silent", "message": "No output for 10 minutes." });
+            if !proc.subagent {
+                self.notices.deliver(&proc.job);
+            }
+        } else {
+            return;
+        }
+        self.changed(&id);
+    }
+
+    // Tasks that end before their subagents
+
+    /// Whether a subagent at any level below this task is at work.
+    fn team_works(&self, id: &str) -> bool {
+        let (mut next, mut seen) = (vec![id.to_string()], HashSet::new());
+        while let Some(id) = next.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            for child in children_of(&self.store, &id) {
+                if self.active.borrow().contains_key(&child) {
+                    return true;
+                }
+                next.push(child);
+            }
+        }
+        false
+    }
+    /// After this task ended: resumes the nearest one, from here upwards, that ended before its team did, once nobody under it works.
+    fn resume_early(self: &Rc<Self>, id: &str) {
+        let (mut id, mut seen) = (id.to_string(), HashSet::new());
+        while seen.insert(id.clone()) && !self.active.borrow().contains_key(&id) && !self.team_works(&id) {
+            if self.is_early(&id) {
+                let this = self.clone();
+                return eager(async move { this.resume(&id).await });
+            }
+            let Some(job) = self.store.get(&id) else { return };
+            let job = job.borrow();
+            if !truthy(&job["subagent"]) {
+                return;
+            }
+            id = text(&job, "parentId").into();
+        }
+    }
+    fn is_early(&self, id: &str) -> bool {
+        self.early.borrow().get(id) == Some(&true)
+    }
+    async fn resume(self: &Rc<Self>, id: &str) {
+        let project = self.store.get(id).map(|j| text(&j.borrow(), "project").to_string()).unwrap_or_default();
+        while self.copies.is_busy(&project) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        // The user may have continued or stopped it meanwhile.
+        if self.stopping.get() || self.closed.get() || !self.is_early(id) {
+            return;
+        }
+        self.reply(&json!({ "id": id, "text": TEAM_ENDED, "files": [] })).await;
+        self.early.borrow_mut().insert(id.into(), false);
+    }
+
     // Waiting for a slot or a limit
 
     fn slots(&self) -> usize {
@@ -670,7 +772,7 @@ impl Engine {
             target["continuations"] = if automatic { json!(next) } else { json!(old["continuations"].as_i64().unwrap_or(0)) };
             truthy(&target["retry"])
         };
-        let reply = (!retry).then(|| CONTINUATION.to_string());
+        let reply = (!retry).then(|| continuation(&self.store, id));
         let result = self.enqueue(&target, reply, json!([]));
         if is_ok(&result) && again {
             self.end_limit(job);
@@ -684,6 +786,7 @@ impl Engine {
         finish(&mut job.borrow_mut(), "stopped", &now(), "");
         self.persist(job);
         self.changed(&id_of(job));
+        self.stop_team(&id_of(job));
     }
     fn limit_choice(self: &Rc<Self>, input: &Value) -> Value {
         let job = self.store.full(text(input, "id")).filter(|j| is(j, "source", "app") && j.borrow()["need"]["kind"] == "limit");
@@ -1033,7 +1136,7 @@ impl Engine {
     }
     fn ended(self: &Rc<Self>, proc: &Rc<Proc>, stream: &Parser, code: i32, errors: &str, sanitize: Option<Rc<dyn Fn(&str) -> String>>, token: &str) {
         let job = &proc.job;
-        let (id, agent) = { let j = job.borrow(); (text(&j, "id").to_string(), text(&j, "agent").to_string()) };
+        let (id, agent, last) = { let j = job.borrow(); (text(&j, "id").to_string(), text(&j, "agent").to_string(), text(&j, "lastActivity").to_string()) };
         if !self.active.borrow().get(&id).is_some_and(|p| Rc::ptr_eq(p, proc)) {
             return;
         }
@@ -1057,13 +1160,19 @@ impl Engine {
             job["canReply"] = json!(self.store.session(&id).is_some());
             text(&job, "status").to_string()
         };
-        if ["stopped", "failed"].contains(&status.as_str()) {
-            let (this, id) = (self.clone(), id.clone());
-            eager(async move { this.stop_children(&id, &Rc::new(RefCell::new(HashSet::from([id.clone()])))).await; });
+        let on_limit = self.config.get("onLimit");
+        let at_limit = status == "failed" && !stream.usage_error().is_empty() && !proc.subagent;
+        // At a limit the task only pauses, so its subagents go on.
+        if ["stopped", "failed"].contains(&status.as_str()) && (!at_limit || on_limit == "stop") {
+            self.stop_team(&id);
         }
-        if status == "failed" && !stream.usage_error().is_empty() && !proc.subagent {
+        // Also when one ended after the last thing this task said: it cannot know that result.
+        if status == "done" && (self.team_works(&id) || children_of(&self.store, &id).any(|child|
+            self.store.get(&child).is_some_and(|j| text(&j.borrow(), "ended") > last.as_str()))) {
+            self.early.borrow_mut().entry(id.clone()).or_insert(true);
+        }
+        if at_limit {
             let resets = self.reset_time(&job.borrow());
-            let on_limit = self.config.get("onLimit");
             {
                 let mut job = job.borrow_mut();
                 let result = job["result"].clone();
@@ -1079,6 +1188,7 @@ impl Engine {
         self.task_changed(job);
         self.broker().notify();
         self.completed(job);
+        self.resume_early(&id);
         self.drain();
     }
 
@@ -1139,6 +1249,11 @@ impl Engine {
             }
         })
     }
+    /// Stops everything under a task that has ended.
+    fn stop_team(self: &Rc<Self>, id: &str) {
+        let (this, id) = (self.clone(), id.to_string());
+        eager(async move { this.stop_children(&id, &Rc::new(RefCell::new(HashSet::from([id.clone()])))).await; });
+    }
     pub async fn stop(self: &Rc<Self>, id: &str) -> bool {
         self.stop_tree(id, &Rc::default()).await
     }
@@ -1147,6 +1262,7 @@ impl Engine {
         if !seen.borrow_mut().insert(id.into()) {
             return true;
         }
+        self.early.borrow_mut().remove(id);
         self.broker().revoke(id);
         // Without its token it cannot start others while everything is being stopped at the same time.
         let own = async {
@@ -1381,6 +1497,7 @@ impl Engine {
         if !is_message(&input["text"]) {
             return fail("Enter a reply");
         }
+        self.early.borrow_mut().remove(id);
         match self.store.full(id) {
             Some(job) => self.run(job, Some(text(input, "text").into()), input["files"].clone()).await,
             None => fail("Could not load job"),

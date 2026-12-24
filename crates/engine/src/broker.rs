@@ -36,7 +36,7 @@ You lead a company of agents and answer for the result. Hand out work without be
 - Before splitting, call list_subagents and settle what the parts share: interfaces, names, look, and who owns which files. No two agents may edit the same files or decide the same question.
 - Pick the best agent and model for each part, whichever that is, your own agent and model included: strong ones for managing, design and review, economical ones for searches, tests and clear edits. Use agents from several companies where their strengths fit, not only your own kind. Prefer agents with more limits left and never use one at its limit.
 - Make each brief self-contained: goal and why, the user's relevant words, files it owns, decisions already made, how to check it is done, what to report.
-- Run independent parts in parallel and dependent ones in order. Use wait_for_subagents on pending IDs only.
+- Run independent parts in parallel and dependent ones in order. Use wait_for_subagents on pending IDs only. Finish only when all your subagents have ended.
 - Agents on this task can text each other with send_message; list_subagents shows who is working. When parts touch, tell those agents whom to ask about what.
 - When a waiting subagent shows an approval, answer it with answer_subagent: allow only what its task needs and the user would accept, otherwise deny.
 - After larger work, let a fresh reviewer that does not edit, from another company than the author when possible, compare the result with the request. Send findings to the agent that did the work with message_subagent, at most two rounds. Check the result yourself before you report.";
@@ -572,12 +572,12 @@ impl Broker {
         if all_done() || ids.iter().any(|id| self.is_done(id) && !self.was_reported(id) || self.has_news(id)) {
             return build();
         }
-        let before: Vec<bool> = ids.iter().map(|id| self.is_done(id)).collect();
         let mut ended = self.ended.subscribe();
         let revoked = self.tokens.borrow().get(parent_id).map(|(_, signal)| signal.subscribe());
         let finished = async {
             while ended.changed().await.is_ok() {
-                if all_done() || ids.iter().zip(&before).any(|(id, was)| !was && self.is_done(id) || self.has_news(id)) {
+                // Also one that had ended before and worked again since.
+                if all_done() || ids.iter().any(|id| self.is_done(id) && !self.was_reported(id) || self.has_news(id)) {
                     break;
                 }
             }
