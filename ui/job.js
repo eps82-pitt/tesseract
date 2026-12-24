@@ -467,17 +467,21 @@ function clearDetails() {
   $('#steps').replaceChildren();
   $('#step-count').textContent = '';
 }
-async function loadTask(id) {
+// A task already on screen is updated in place, which keeps open steps and the scroll position.
+async function loadTask(id,shown = false) {
   const request = ++jobRequest;
-  clearDetails();
-  write($('#loading'),'Loading task…');
-  review(jobs.get(id),true);
+  if (!shown) {
+    clearDetails();
+    write($('#loading'),'Loading task…');
+    review(jobs.get(id),true);
+  }
   let full;
   try { full = await bridge.job(id); }
   catch { /* Missing and unreadable records have the same recovery. */ }
   if (selected !== id || request !== jobRequest) return;
   if (full?.id !== id || !Array.isArray(full.steps)) {
-    write($('#loading'),'Couldn’t load this task. Reopen it to try again.');
+    if (shown) review(jobs.get(id));
+    else write($('#loading'),'Couldn’t load this task. Reopen it to try again.');
     return;
   }
   review(full);
