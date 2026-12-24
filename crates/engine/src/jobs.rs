@@ -1545,6 +1545,17 @@ impl Engine {
     }
     fn remove(&self, id: &str) -> Value {
         let ended = self.store.get(id).is_some_and(|j| !is(&j, "status", "running")) && !self.queued.borrow().contains_key(id) && !self.active.borrow().contains_key(id);
+        if let Some(job) = self.store.get(id).filter(|_| ended) {
+            let job = job.borrow();
+            if has_copy(&job) {
+                return fail("Merge or remove its branch copy first.");
+            }
+            // Its result may not have been collected yet.
+            let parent = text(&job, "parentId");
+            if truthy(&job["subagent"]) && (self.active.borrow().contains_key(parent) || self.queued.borrow().contains_key(parent) || self.is_early(parent)) {
+                return fail("The task that started it still needs it.");
+            }
+        }
         if !ended || self.store.remove(id, true).is_err() {
             return json!({ "ok": false });
         }
