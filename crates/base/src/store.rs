@@ -1,11 +1,11 @@
-use crate::{Job, agents::{NAMES, is_agent, valid_id}, conversation::{keep_answer, messages_of}, extra::EXTRA, fail,
-    files::{is_real_dir, is_real_file}, job::{cap_steps, finish, short}, js::{delete, head, local, now, now_ms, parse_date, text, truthy},
+use crate::{Job, agents::{NAMES, is_agent, valid_id}, conversation::{append_message, keep_answer, messages_of}, extra::EXTRA, fail,
+    files::{is_real_dir, is_real_file}, job::{add_step, cap_steps, finish, limit, short}, js::{assign, delete, head, local, now, now_ms, parse_date, text, truthy},
     titles::{previous_title, set_title}};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -31,6 +31,12 @@ pub fn read_json(file: &Path) -> Option<Value> {
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     retry(|| std::fs::rename(from, to))
 }
+/// On the disk for certain, so that a power cut after the rename cannot leave an empty file.
+fn write_flushed(file: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::File::create(file)?;
+    file.write_all(data)?;
+    file.sync_all()
+}
 pub fn write_atomic(file: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
@@ -38,7 +44,7 @@ pub fn write_atomic(file: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, data)?;
+    write_flushed(&tmp, data)?;
     replace_file(&tmp, file)
 }
 pub fn write_json(file: &Path, value: &Value) -> io::Result<()> {
@@ -52,8 +58,28 @@ pub struct Store {
     jobs: RefCell<IndexMap<String, Job>>,
     sessions: RefCell<IndexMap<String, String>>,
     ignored: RefCell<IndexSet<String>>,
+    /// Counts what was saved or removed, so that a slower save never replaces something newer.
+    saves: Cell<u64>,
 }
 const ENDED: [&str; 3] = ["done", "failed", "stopped"];
+
+/// Whether the task's branch copy is still there. Without the task nobody could merge or remove it.
+pub fn has_copy(job: &Value) -> bool {
+    job["worktree"].is_object() && !text(job, "folder").is_empty() && Path::new(text(job, "folder")).exists()
+}
+/// Takes back a follow-up that still waited for a slot: the task is again as it was before, and the text stays in the conversation.
+pub fn withdraw(job: &mut Value) -> bool {
+    let waiting = job["followUp"].clone();
+    delete(job, "followUp");
+    if !waiting.is_object() {
+        return false;
+    }
+    let (said, at) = (text(&waiting, "text"), now());
+    append_message(job, "user", said, &at);
+    add_step(job, json!({ "at": at, "kind": "say", "text": "Message not sent", "detail": limit(said), "ok": null }));
+    assign(job, waiting["before"].clone());
+    true
+}
 
 impl Store {
     pub fn new(data: &Path) -> io::Result<Rc<Store>> {
@@ -65,7 +91,7 @@ impl Store {
         let ignored_file = data.join("ignored.json");
         let ignored = read_json(&ignored_file).and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
             .filter_map(Value::as_str).filter(|id| valid_id(id)).map(String::from).collect();
-        let store = Store { dir, ignored_file, jobs: Default::default(), sessions: Default::default(), ignored: RefCell::new(ignored) };
+        let store = Store { dir, ignored_file, jobs: Default::default(), sessions: Default::default(), ignored: RefCell::new(ignored), saves: Cell::new(0) };
         for entry in std::fs::read_dir(&store.dir)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else { continue };
@@ -77,7 +103,9 @@ impl Store {
             let status = text(&job, "status").to_string();
             let waiting = status == "queued" && parse_date(text(&job, "notBefore")).is_some();
             if text(&job, "source") == "app" && !waiting && ["running", "queued"].contains(&status.as_str()) {
-                finish(&mut job, "stopped", &now(), "");
+                if !withdraw(&mut job) {
+                    finish(&mut job, "stopped", &now(), "");
+                }
                 job["canReply"] = json!(store.session(id).is_some());
                 store.save(&job)?;
             }
@@ -122,6 +150,7 @@ impl Store {
         let kept = if text(&job.borrow(), "status") == "running" { job.clone() } else {
             let mut copy = job.borrow().clone();
             delete(&mut copy, "messages");
+            delete(&mut copy, "followUp");
             copy["steps"] = json!([]);
             for key in ["prompt", "result"] {
                 copy[key] = json!(head(text(&copy, key), 300));
@@ -156,8 +185,8 @@ impl Store {
                 set_title(&mut job, &title);
             }
         }
-        // Up to 0.1.1 a refused command marked the finished task as needing permission.
-        if text(&job["need"], "kind") == "permission" {
+        // Up to 0.1.1 a refused command marked the finished task as needing permission, and up to 0.3 a subagent could ask the user.
+        if text(&job["need"], "kind") == "permission" || truthy(&job["subagent"]) && text(&job["need"], "kind") == "question" {
             job["need"] = Value::Null;
             job["status"] = json!("done");
             job["now"] = json!("Finished");
@@ -174,13 +203,30 @@ impl Store {
         delete(&mut record, "sessionId");
         Some(Rc::new(RefCell::new(record)))
     }
-    pub fn save(&self, job: &Value) -> io::Result<()> {
-        let id = text(job, "id");
+    fn record(&self, job: &Value) -> Value {
         let mut copy = job.clone();
-        if let Some(session) = self.session(id) {
+        if let Some(session) = self.session(text(job, "id")) {
             copy["sessionId"] = json!(session);
         }
-        write_json(&self.filename(id)?, &copy)
+        copy
+    }
+    pub fn save(&self, job: &Value) -> io::Result<()> {
+        self.saves.set(self.saves.get() + 1);
+        write_json(&self.filename(text(job, "id"))?, &self.record(job))
+    }
+    /// Saves a running task while the engine goes on: only the rename happens on its thread.
+    /// False when something newer was saved in the meantime.
+    pub async fn save_progress(&self, job: &Job) -> io::Result<bool> {
+        let (file, record) = { let job = job.borrow(); (self.filename(text(&job, "id"))?, self.record(&job)) };
+        let (saves, tmp) = (self.saves.get(), file.with_extension("part"));
+        let part = tmp.clone();
+        tokio::task::spawn_blocking(move || write_flushed(&part, record.to_string().as_bytes())).await.map_err(io::Error::other)??;
+        if self.saves.get() != saves {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(false);
+        }
+        replace_file(&tmp, &file)?;
+        Ok(true)
     }
     fn save_ignored(&self) -> io::Result<()> {
         write_json(&self.ignored_file, &json!(self.ignored.borrow().iter().collect::<Vec<_>>()))
@@ -201,6 +247,7 @@ impl Store {
             self.ignore(id);
             self.save_ignored()?;
         }
+        self.saves.set(self.saves.get() + 1);
         match std::fs::remove_file(self.filename(id)?) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -209,7 +256,7 @@ impl Store {
         self.sessions.borrow_mut().shift_remove(id);
         Ok(())
     }
-    /// Finished tasks. Not those of a team that is still at work: its other members need them.
+    /// Finished tasks that may go. Not those of a team that is still at work, whose other members need them, and none with a branch copy.
     fn ended(&self) -> Vec<(String, String)> {
         let all = self.all();
         let parents: HashMap<String, String> = all.iter().map(|j| j.borrow()).map(|j| (text(&j, "id").into(), text(&j, "parentId").into())).collect();
@@ -222,7 +269,7 @@ impl Store {
         };
         let busy: HashSet<String> = all.iter().map(|j| j.borrow()).filter(|j| !ENDED.contains(&text(j, "status")))
             .map(|j| top(text(&j, "id"))).collect();
-        all.iter().map(|j| j.borrow()).filter(|j| ENDED.contains(&text(j, "status")) && !busy.contains(&top(text(j, "id"))))
+        all.iter().map(|j| j.borrow()).filter(|j| ENDED.contains(&text(j, "status")) && !busy.contains(&top(text(j, "id"))) && !has_copy(j))
             .map(|j| (text(&j, "lastActivity").to_string(), text(&j, "id").to_string())).collect()
     }
     pub fn clear_history(&self) -> io::Result<Value> {

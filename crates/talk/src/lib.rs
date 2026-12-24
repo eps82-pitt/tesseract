@@ -22,8 +22,12 @@ pub trait Host {
     /// The user's choice: `once`, `always` or `deny`.
     fn answer(&self, request: &Value, choice: &str) -> Value;
     fn close(&self);
-    /// Whether the agent finished its work. For Claude, whether it gave a result; its exit code says if that was good.
+    /// Whether the agent finished its work. For Claude: it gave its final answer and should exit now.
     fn over(&self) -> bool;
+    /// Whether it gave an answer at all. Only Claude can exit without one and call that a success.
+    fn answered(&self) -> bool {
+        true
+    }
 }
 
 /// Runs something later, unless it is dropped before.

@@ -464,6 +464,85 @@ fn a_waiting_reply_keeps_the_history_and_waiting_tasks_stop_with_a_restart() {
 }
 
 #[test]
+fn a_cancelled_follow_up_leaves_the_task_as_it_was() {
+    run(|f| async move {
+        let app = f.open();
+        app.save(json!({ "maxRunning": 1 })).await;
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.params("turn/start").await;
+        child.finish("answer");
+        until!(app.status(&id).await == "done");
+        f.child(&app.start(codex()).await).await;
+        let same = |job: &Value, last: &str| {
+            assert_eq!((text(job, "status"), text(job, "result"), &job["canReply"], job.get("followUp")), ("done", "answer", &json!(true), None));
+            assert_eq!(job["messages"].as_array().unwrap().last().unwrap()["text"], last);
+        };
+        f.notices.borrow_mut().clear();
+        assert_eq!(app.reply(&id, "never mind").await["ok"], true);
+        assert_eq!(app.status(&id).await, "queued");
+        assert_eq!(app.one("stop", json!(id)).await["ok"], true);
+        same(&app.job(&id).await, "never mind");
+        assert!(f.statuses().is_empty());
+        assert_eq!(app.reply(&id, "after a restart").await["ok"], true);
+        let restart = f.open();
+        same(&restart.job(&id).await, "after a restart");
+    });
+}
+
+#[test]
+fn progress_is_saved_and_silence_is_pointed_out() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.params("turn/start").await;
+        child.say("Half way");
+        until!(app.job(&id).await["result"] == "Half way");
+        let mut now = js::now_ms();
+        app.engine.tick(now).await;
+        assert_eq!(read_json(&f.data.join("jobs").join(format!("{id}.json"))).unwrap()["result"], "Half way");
+        // A computer that slept is no silent agent.
+        now += 3600_000;
+        app.engine.tick(now).await;
+        for _ in 0..39 {
+            now += 15_000;
+            app.engine.tick(now).await;
+        }
+        assert_eq!(app.job(&id).await["stuck"], Value::Null);
+        for _ in 0..3 {
+            now += 15_000;
+            app.engine.tick(now).await;
+        }
+        assert_eq!(app.job(&id).await["stuck"]["kind"], "silent");
+        assert_eq!((app.status(&id).await, f.statuses()), ("running".into(), vec!["needs-you".to_string()]));
+        child.say("Still here");
+        until!(app.job(&id).await["stuck"].is_null());
+    });
+}
+
+#[test]
+fn a_task_ends_with_its_program_whatever_that_leaves_behind() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.params("turn/start").await;
+        child.leave_a_program().await;
+        let start = std::time::Instant::now();
+        child.finish("Server started");
+        until!(app.status(&id).await == "done");
+        assert!(start.elapsed().as_secs() < 6);
+        // Claude gave its answer but does not end.
+        let id = app.start(claude()).await;
+        let child = f.child(&id).await;
+        child.send(json!({ "type": "result", "result": "All done", "session_id": "abc" }));
+        until!(app.status(&id).await == "done");
+        assert!(child.gone.get() && app.job(&id).await["result"] == "All done");
+    });
+}
+
+#[test]
 fn quitting_stops_everything_and_starts_nothing() {
     run(|f| async move {
         let app = f.open();
@@ -475,7 +554,11 @@ fn quitting_stops_everything_and_starts_nothing() {
             f.child(id).await;
         }
         assert!(app.engine.stop_all().await);
-        until!(app.engine.running() == 0);
+        // The app exits right after this, so everything is saved by now.
+        assert_eq!(app.engine.running(), 0);
+        for id in &all {
+            assert_eq!(read_json(&f.data.join("jobs").join(format!("{id}.json"))).unwrap()["status"], "stopped");
+        }
         for id in &all {
             assert_eq!(app.status(id).await, "stopped");
         }
@@ -926,7 +1009,17 @@ fn a_branch_copy_starts_after_a_warning_and_is_merged_back() {
         until!(app.status(&id).await != "running");
         std::fs::write(&file, "before").unwrap();
         std::fs::remove_dir_all(Path::new(&f.project).join(".claude")).unwrap();
-        assert_eq!(action("merge").await["needsCommit"], true);
+        assert_eq!(app.one("remove", json!(id)).await["error"], "Remove its branch copy first.");
+        assert_eq!(app.call("clearHistory", &[]).await["count"], 0);
+        // A task whose turn comes during a branch operation starts after it.
+        Box::pin(app.project(json!({ "branchPerTask": false }))).await;
+        Box::pin(app.save(json!({ "maxRunning": 1 }))).await;
+        f.child(&Box::pin(app.start(claude())).await).await;
+        let waiting = Box::pin(app.start(claude())).await;
+        let (merge, _) = tokio::join!(Box::pin(action("merge")), Box::pin(app.save(json!({ "maxRunning": 2 }))));
+        assert_eq!(merge["needsCommit"], true);
+        f.child(&waiting).await;
+        assert_eq!(app.status(&waiting).await, "running");
         let merged = action("commitAndMerge").await;
         assert_eq!(merged["ok"], true, "{merged}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");

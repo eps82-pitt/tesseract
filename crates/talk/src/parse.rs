@@ -243,7 +243,7 @@ impl Parser {
             let reason = crate::trim(stderr);
             self.error(&if reason.is_empty() { format!("The agent exited with code {code}") } else { reason.into() });
         }
-        if !stopped && !self.failed.get() && self.agent() == "claude" && self.events.host.as_ref().is_some_and(|host| !host.over()) {
+        if !stopped && !self.failed.get() && self.agent() == "claude" && self.events.host.as_ref().is_some_and(|host| !host.answered()) {
             self.error("Claude ended without an answer.");
         }
         if self.failed.get() {

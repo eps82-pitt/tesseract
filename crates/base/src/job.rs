@@ -82,7 +82,8 @@ pub fn finish(job: &mut Value, status: &str, at: &str, usage_error: &str) {
             return;
         }
     }
-    if status == "done" && test(re!(r"[?？]\s*[*_]*\s*$"), &result) {
+    // A subagent answers to its parent, which reads the question as part of the result.
+    if status == "done" && job["subagent"] != true && test(re!(r"[?？]\s*[*_]*\s*$"), &result) {
         let last = re!(r"\n\s*\n").find_iter(result.trim()).filter_map(Result::ok).last().map_or(0, |m| m.end());
         let question = result.trim()[last..].to_string();
         job["now"] = json!(short(&question));

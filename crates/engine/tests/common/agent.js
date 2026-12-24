@@ -35,7 +35,7 @@ if (!job || job === 'usage') {
     if (row.method === 'session/prompt') prompt = row.id
     else if (row.id !== undefined) send({ id: row.id, result: replies[row.method]?.(row.params) || {} })
   }).on('close', () => tell({ ended: true }))
-  lines(socket, ({ row, say, change, method, params, complete, error, exit }) => {
+  lines(socket, ({ row, say, change, method, params, complete, error, exit, leave }) => {
     if (row) send(row)
     if (say && codex) notify('item/completed', { item: { type: 'agentMessage', id: 'm' + ++id, text: say } })
     else if (say) update({ sessionUpdate: 'agent_message_chunk', messageId: 'm' + ++id, content: { type: 'text', text: say } })
@@ -47,6 +47,8 @@ if (!job || job === 'usage') {
     } else if (complete) {
       send({ id: prompt, ...(complete.error ? { error: { code: -32603, message: complete.error } } : { result: { stopReason: 'end_turn', ...complete } }) })
     }
+    // Something that keeps the output open after the agent has ended.
+    if (leave) require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit', detached: true, cwd: path.parse(__dirname).root }).on('spawn', () => tell({ row: { left: true } })).unref()
     if (error) process.stderr.write(error)
     if (exit !== undefined) process.stdout.write('', () => process.stderr.write('', () => process.exit(exit)))
   })

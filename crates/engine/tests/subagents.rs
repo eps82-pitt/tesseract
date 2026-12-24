@@ -1,6 +1,6 @@
 //! Tasks that start other agents, over the real pipe.
 mod common;
-use base::{js, savings::SAVE_CONTEXT, titles::ASK_FOR_TITLE};
+use base::{js, store::{read_json, write_json}, savings::SAVE_CONTEXT, titles::ASK_FOR_TITLE};
 use common::*;
 use engine::subagents::{call_pipe, mcp};
 use std::cell::Cell;
@@ -342,15 +342,118 @@ fn stopping_or_failing_a_lead_stops_its_subagents() {
         }
         assert_eq!((app.status(&other).await, app.status(&others.id).await), ("running".into(), "running".into()));
 
-        app.save(json!({ "onLimit": "wait" })).await;
-        let l = lead(&f, &app, claude()).await;
-        let sub = l.sub("codex").await;
-        l.child.send(json!({ "type": "system", "session_id": "abc" }));
-        l.child.send(used(1.0, 3600));
-        l.child.send(json!({ "type": "result", "is_error": true, "result": "You've hit your limit · resets 11pm" }));
-        l.child.exit(1);
+        // A subagent at its limit has failed, so its own subagents stop.
+        let worker = connected(&f, &others.sub("codex").await).await;
+        let below = worker.sub("copilot").await;
+        worker.child.params("turn/start").await;
+        worker.child.complete(json!({ "error": "You hit your usage limit. Try again at 9:00 PM." }));
+        worker.child.exit(1);
+        until!(app.status(&below).await == "stopped");
+        assert_eq!(app.status(&worker.id).await, "failed");
+    });
+}
+
+#[test]
+fn subagents_go_on_while_their_lead_waits_at_a_limit() {
+    run(|f| async move {
+        let app = f.open();
+        let at_limit = async |status: &str| {
+            let l = lead(&f, &app, claude()).await;
+            let sub = l.sub("codex").await;
+            let child = f.child(&sub).await;
+            child.params("turn/start").await;
+            l.child.send(json!({ "type": "system", "session_id": "abc" }));
+            l.child.send(used(1.0, 3600));
+            l.child.send(json!({ "type": "result", "is_error": true, "result": "You've hit your limit · resets 11pm" }));
+            l.child.exit(1);
+            until!(app.status(&l.id).await == status);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            until!(app.status(&sub).await == if status == "stopped" { "stopped" } else { "running" });
+            (l.id, sub, child)
+        };
+        let (id, sub, _) = at_limit("needs-you").await;
+        assert_eq!(app.one("limitChoice", json!({ "id": id, "choice": "stop" })).await["ok"], true);
         until!(app.status(&sub).await == "stopped");
-        assert_eq!(app.status(&l.id).await, "queued");
+        app.save(json!({ "onLimit": "stop" })).await;
+        at_limit("stopped").await;
+        app.save(json!({ "onLimit": "wait" })).await;
+        let (id, sub, _) = at_limit("queued").await;
+        assert_eq!(app.one("stop", json!(id)).await["ok"], true);
+        until!(app.status(&sub).await == "stopped");
+
+        // The end of its team does not wake it before the reset.
+        let (id, sub, child) = at_limit("queued").await;
+        child.finish("Built");
+        until!(app.status(&sub).await == "done");
+        assert_eq!(app.one("remove", json!(sub)).await["error"], "The task that started it still needs it.");
+        assert_eq!(app.status(&id).await, "queued");
+        app.engine.close();
+        let file = f.data.join("jobs").join(format!("{id}.json"));
+        let mut job = read_json(&file).unwrap();
+        job["notBefore"] = json!(js::iso(js::now_ms() - 1000));
+        write_json(&file, &job).unwrap();
+        let next = f.open();
+        next.engine.start().await;
+        assert!(f.turn(&id, 1).await.prompt().await.ends_with("Continue the previous task from where you stopped. Collect the results of your subagents with wait_for_subagents."));
+    });
+}
+
+#[test]
+fn a_task_that_ended_before_its_team_is_resumed_once() {
+    const ENDED: &str = "Your subagents have finished. Collect their results with wait_for_subagents and finish the task.";
+    run(|f| async move {
+        let app = f.open();
+        let end = async |child: &Child, said: &str| {
+            child.params("turn/start").await;
+            child.finish(said);
+        };
+        let answer = |child: &Child| {
+            child.send(json!({ "type": "result", "result": "Started everything", "session_id": "abc" }));
+            child.exit(0);
+        };
+        let l = lead(&f, &app, claude()).await;
+        let manager = connected(&f, text(&l.begin("codex", json!({ "role": "manager", "team": "Backend" })).await["result"], "id")).await;
+        let worker = manager.sub("codex").await;
+        answer(&l.child);
+        end(&manager.child, "Too early").await;
+        until!(app.status(&l.id).await == "done" && app.status(&manager.id).await == "done");
+        end(&*f.child(&worker).await, "Built").await;
+        let again = f.turn(&manager.id, 1).await;
+        assert_eq!(again.prompt().await, ENDED);
+        assert_eq!(app.status(&l.id).await, "done");
+        // It ends too early once more. Then only the lead hears of it, also once.
+        let again = Lead { id: manager.id.clone(), pipe: again.env("MC_SUBAGENT_PIPE").into(), token: again.env("MC_SUBAGENT_TOKEN").into(), child: again };
+        let second = again.sub("codex").await;
+        end(&again.child, "Early again").await;
+        until!(app.status(&manager.id).await == "done");
+        end(&*f.child(&second).await, "Built").await;
+        let lead_again = f.turn(&l.id, 1).await;
+        assert!(lead_again.prompt().await.ends_with(ENDED));
+        assert_eq!(app.one("remove", json!(manager.id)).await["error"], "The task that started it still needs it.");
+        answer(&lead_again);
+        until!(app.status(&l.id).await == "done");
+
+        // One that ends between the last words of its lead and the end of the program.
+        let late = lead(&f, &app, claude()).await;
+        let sub = late.sub("codex").await;
+        late.child.send(json!({ "type": "result", "result": "Started everything", "session_id": "abc" }));
+        until!(app.job(&late.id).await["result"] == "Started everything");
+        end(&*f.child(&sub).await, "Built").await;
+        until!(app.status(&sub).await == "done");
+        late.child.exit(0);
+        f.turn(&late.id, 1).await;
+
+        // A stopped one stays as it is.
+        let stopped = lead(&f, &app, claude()).await;
+        let sub = stopped.sub("codex").await;
+        f.child(&sub).await;
+        answer(&stopped.child);
+        until!(app.status(&stopped.id).await == "done");
+        app.one("stop", json!(stopped.id)).await;
+        until!(app.status(&sub).await == "stopped");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let turns = |id: &str| f.children.borrow().iter().filter(|c| c.env("MISSION_CONTROL_JOB") == id).count();
+        assert_eq!((turns(&stopped.id), turns(&manager.id), turns(&l.id)), (1, 2, 2));
     });
 }
 

@@ -239,6 +239,8 @@ pub struct Approvals {
     requests: Rc<Requests>,
     background: Cell<usize>,
     answered: Cell<bool>,
+    /// Nothing came after its last answer.
+    resting: Cell<bool>,
     closing: RefCell<Option<Timer>>,
 }
 
@@ -255,7 +257,7 @@ fn deny(message: &str) -> Value {
 impl Approvals {
     pub fn new(options: ApprovalOptions) -> Rc<Self> {
         let requests = Requests::new(options.show.clone(), options.wait);
-        Rc::new(Approvals { options, requests, background: Cell::new(0), answered: Cell::new(false), closing: RefCell::new(None) })
+        Rc::new(Approvals { options, requests, background: Cell::new(0), answered: Cell::new(false), resting: Cell::new(false), closing: RefCell::new(None) })
     }
     fn message(&self, said: &str) -> bool {
         send(&self.options.stdin, json!({ "type": "user", "message": { "role": "user", "content": said } }))
@@ -335,6 +337,7 @@ impl Host for Approvals {
             return vec![];
         }
         if kind == "assistant" || subtype == "init" {
+            self.resting.set(false);
             self.keep_open();
         }
         if let ("background_tasks_changed", Some(tasks)) = (subtype, row["tasks"].as_array()) {
@@ -348,6 +351,7 @@ impl Host for Approvals {
         }
         if kind == "result" {
             self.answered.set(true);
+            self.resting.set(true);
             if self.background.get() == 0 {
                 self.options.stdin.end();
             }
@@ -362,7 +366,7 @@ impl Host for Approvals {
         self.requests.close();
     }
     fn over(&self) -> bool {
-        self.answered.get()
+        self.resting.get() && self.options.stdin.ended()
     }
 }
 
