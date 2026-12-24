@@ -130,9 +130,9 @@ nav button[aria-pressed=true] .glyph {color:var(--text)}
   --grok:#4b4844; --perplexity:#176b78; --kimi:#1562bd; --opencode:#4b4844;
 }
 body.collapsed {--rail:68px}
-.collapsed nav {padding-inline:11px}
-.collapsed nav :is(strong,span,h2,kbd),.collapsed .brand>svg,.collapsed #usage .mark {display:none}
-.collapsed nav button,.collapsed .brand {justify-content:center}
+.collapsed nav:where(:not(#settings-nav)) {padding-inline:11px}
+.collapsed nav:where(:not(#settings-nav)) :is(strong,span,h2,kbd),.collapsed .brand>svg,.collapsed #usage .mark {display:none}
+.collapsed nav:where(:not(#settings-nav)) button,.collapsed .brand {justify-content:center}
 .collapsed .usage-ring {margin:0}
 .collapsed #usage .free .mark {display:block}
 .collapsed .project-actions {flex-direction:column; align-items:stretch}
