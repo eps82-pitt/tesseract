@@ -414,6 +414,7 @@ function review(j, loading = false) {
         if (await chooseProject(res.project || j.project, 'tasks')) {
           attachments.composer.sent(attachments.composer.ids());
           promptBox.value = res.prompt || j.prompt;
+          savePrompt();
           grow(promptBox);
           openModels();
         }
@@ -579,12 +580,16 @@ $('#retry').onclick = async () => {
   if (agent?.models.some(m => m.id === job.model)) remember(job.agent,job.model,job.autoEffort ? '' : job.effort || '');
   attachments.composer.sent(attachments.composer.ids());
   promptBox.value = job.prompt;
+  savePrompt();
   promptBox.focus();
   grow(promptBox);
 };
 const message = $('#message');
 message.oninput = () => {
-  drafts.set(selected,message.value);
+  // Deleting first keeps the newest drafts when the list is cut.
+  drafts.delete(selected);
+  if (message.value) drafts.set(selected,message.value);
+  saveMap('replies',drafts);
   grow(message);
 };
 const sending = new Set();
@@ -604,6 +609,7 @@ $('#reply').onsubmit = async event => {
   if (result?.ok) attachments.reply.sent(files,id);
   if (result?.ok && drafts.get(id)?.trim() === text) {
     drafts.delete(id);
+    saveMap('replies',drafts);
     if (id === selected) {
       message.value = '';
       message.style.height = '';

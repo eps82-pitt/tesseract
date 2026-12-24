@@ -3,7 +3,8 @@ function pickers() {
   const options = data.projects.map(p => ({value:p.path,label:p.name}));
   if (!options.length) options.push({value:'',label:'No projects',disabled:true});
   options.push({value:'new',label:'New project'});
-  setOptions(projectSelect,options,projectSelect.value || filter);
+  // A restored draft goes back to the project it was typed for.
+  setOptions(projectSelect,options,projectSelect.value || filter || (promptBox.value && storage('promptProject')));
   if (!data.projects.length) projectSelect.value = '';
   if (models.matches(':popover-open')) buildModels();
 }
@@ -58,7 +59,8 @@ function showPicks() {
   const runCmd = data.settings.projects?.[filter || path]?.runCommand;
   $('#run-command').hidden = !runCmd;
   if (runCmd) $('#run-command').title = 'Run: ' + runCmd;
-  gitView.count(filter || path);
+  if (path) storage('promptProject',path);
+  gitView.count(filter || openProject());
   attachments.composer.projectChanged();
 }
 $('#subagents-toggle').onclick = () => {
@@ -213,7 +215,13 @@ promptBox.onfocus = () => {
   composer.classList.add('expanded');
   grow(promptBox);
 };
-promptBox.oninput = () => grow(promptBox);
+const savePrompt = () => storage('prompt',promptBox.value);
+promptBox.value = storage('prompt') || '';
+if (promptBox.value) composer.classList.add('expanded');
+promptBox.oninput = () => {
+  grow(promptBox);
+  savePrompt();
+};
 function foldComposer() {
   if (document.body.classList.contains('touring')) return;
   // :focus-within misses open menus, which would move the box under the pointer. A draft also keeps it open.
@@ -306,6 +314,7 @@ composer.onsubmit = async event => {
   attachments.composer.sent(files);
   if (promptBox.value.trim() === prompt) {
     promptBox.value = '';
+    savePrompt();
     promptBox.style.height = '';
     composer.classList.remove('expanded');
   }

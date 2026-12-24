@@ -144,7 +144,15 @@ function stateLabel(el, j) {
 }
 
 let data, selected, filter = '', left = date(bridge.left || storage('left') || Date.now());
-const jobs = new Map(), rows = new Map(), drafts = new Map();
+// Typed text is saved as it is typed: closing for an update need not warn the page.
+function savedMap(key) {
+  try { return new Map(JSON.parse(storage(key) || '[]')); }
+  catch { return new Map(); }
+}
+function saveMap(key,map) {
+  storage(key,JSON.stringify([...map].slice(-30).map(([id,text]) => [id,text.slice(0,20000)])));
+}
+const jobs = new Map(), rows = new Map(), drafts = savedMap('replies');
 const projectName = path => data.projects.find(p => p.path === path)?.name || path.split(/[\\/]/).pop();
 const agentName = id => data.agents.find(a => a.id === id)?.name || id;
 function modelName(job) {
@@ -791,9 +799,11 @@ async function refresh() {
   for (const j of list) jobs.set(j.id,j);
   for (const j of updates.values()) jobs.set(j.id,j);
   for (const id of drafts.keys()) if (!jobs.has(id)) drafts.delete(id);
+  saveMap('replies',drafts);
   attachments.reply.prune();
   pickers();
   render();
+  if (first && promptBox.value) grow(promptBox);
   if (first && bridge.preview === 'usage') showUsage($('#usage .codex'));
   else if (first && bridge.preview === 'models') openModels();
   else if (first && bridge.preview) bridge.showPreview();
