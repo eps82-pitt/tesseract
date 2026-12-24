@@ -80,15 +80,14 @@ impl Copies {
         if check["needsCommit"] != true {
             return Ok(check);
         }
-        let state = git.git_state(&copy.worktree).await;
-        if !is_ok(&state) {
-            return Ok(state);
-        }
-        let files: Vec<&str> = state["files"].as_array().into_iter().flatten().map(|f| text(f, "path")).collect();
+        let files = match git.changed_paths(&copy.worktree).await {
+            Ok(files) => files,
+            Err(e) => return Ok(fail(e)),
+        };
         if Some(files.len() as u64) != check["uncommitted"].as_u64() {
             return Ok(fail("Review all changes in the copy before committing."));
         }
-        let secrets: Vec<&str> = files.iter().copied().filter(|f| secret(f)).collect();
+        let secrets: Vec<&str> = files.iter().map(String::as_str).filter(|f| secret(f)).collect();
         if !secrets.is_empty() {
             return Ok(fail(format!("{} may contain passwords or keys, so nothing was committed. Remove or ignore it in the copy, then try again.",
                 secrets.join(", "))));
@@ -153,6 +152,8 @@ impl Copies {
                     let mut full = full.borrow_mut();
                     delete(&mut full, "worktree");
                     delete(&mut full, "folder");
+                    // Its files were in the copy, not in the main folder.
+                    delete(&mut full, "undo");
                     full["canReply"] = json!(false);
                     // Waiting for the limit would go on in the main folder.
                     if text(&full["need"], "kind") == "limit" {

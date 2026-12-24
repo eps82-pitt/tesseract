@@ -238,3 +238,94 @@ fn files_with_credentials_are_known() {
         assert!(!sensitive(name), "{name}");
     }
 }
+
+#[test]
+fn many_changed_files_are_capped_and_all_that_were_chosen_are_committed() {
+    let root = repo();
+    for n in 0..1200 {
+        root.write(&format!("a folder with a long name/file {n:04}.txt"), "x\n");
+    }
+    let api = Git::new(Env::current());
+    local(async {
+        let state = api.git_state(root.text()).await;
+        assert_eq!((state["files"].as_array().unwrap().len(), &state["more"]), (1000, &json!(200)));
+        assert_eq!(api.changes(root.text()).await["more"], 200);
+        let files: Vec<&Value> = state["files"].as_array().unwrap().iter().map(|f| &f["path"]).collect();
+        assert_eq!(api.commit(&json!({ "project": root.text(), "files": files, "message": "many" })).await, json!({ "ok": true }));
+        let state = api.git_state(root.text()).await;
+        assert_eq!((state["files"].as_array().unwrap().len(), state.get("more")), (200, None));
+    });
+}
+
+#[test]
+fn a_missing_name_is_asked_for_and_saved_for_this_repository_only() {
+    let (root, home) = (Folder::new(), Folder::new());
+    root.git(&["init", "-q", "-b", "demo"]);
+    root.write("a", "x");
+    let mut env = Env::current();
+    for key in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"] {
+        env.set(key, home.text());
+    }
+    for key in ["EMAIL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"] {
+        env.remove(key);
+    }
+    env.set("GIT_CONFIG_GLOBAL", home.path().join("none").to_string_lossy());
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    let api = Git::new(env);
+    local(async {
+        let commit = async || api.commit(&json!({ "project": root.text(), "files": ["a"], "message": "first" })).await;
+        let identity = async |name: &str, email: &str| api.set_identity(&json!({ "project": root.text(), "name": name, "email": email })).await;
+        let asked = commit().await;
+        assert_eq!((&asked["ok"], &asked["needsIdentity"], &asked["name"]), (&json!(false), &json!(true), &json!("")));
+        for (name, email) in [("", "a@b.c"), ("-x", "a@b.c"), ("A\nB", "a@b.c"), ("A", "no address"), ("A", "")] {
+            assert_eq!(identity(name, email).await["ok"], false, "{name:?} {email:?}");
+        }
+        assert_eq!(identity(" Zoë B ", "zoe@example.org").await["ok"], true);
+        assert_eq!(commit().await, json!({ "ok": true }));
+    });
+    assert_eq!(root.git(&["log", "-1", "--format=%an <%ae>"]), "Zoë B <zoe@example.org>");
+    assert_eq!(root.git(&["config", "--local", "user.name"]), "Zoë B");
+    assert!(!home.path().join("none").exists());
+}
+
+#[test]
+fn pull_only_moves_forward_and_never_touches_other_work() {
+    let (root, remote, other) = (repo(), Folder::new(), Folder::new());
+    let api = Git::new(Env::current());
+    remote.git(&["init", "-q", "--bare", "-b", "demo"]);
+    root.git(&["remote", "add", "origin", remote.text()]);
+    root.write("a", "1\n");
+    root.write("b", "1\n");
+    root.git(&["add", "."]);
+    root.git(&["commit", "-qm", "one"]);
+    local(async {
+        has(&api.pull(root.text()).await, "no remote branch");
+        assert_eq!(api.push(root.text()).await["ok"], true);
+        other.git(&["clone", "-q", "-c", "core.autocrlf=false", remote.text(), "."]);
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.org")] {
+            other.git(&["config", key, value]);
+        }
+        let publish = |data: &str| {
+            other.write("a", data);
+            other.git(&["commit", "-qam", data.trim()]);
+            other.git(&["push", "-q"]);
+        };
+        publish("2\n");
+        root.write("a", "mine\n");
+        has(&api.pull(root.text()).await, "uncommitted changes are in the same files");
+        assert_eq!(std::fs::read_to_string(root.path().join("a")).unwrap(), "mine\n");
+        assert_eq!(api.git_state(root.text()).await["behind"], 1);
+        root.git(&["checkout", "-q", "a"]);
+        root.write("b", "mine\n");
+        assert_eq!(api.pull(root.text()).await, json!({ "ok": true }));
+        assert_eq!(std::fs::read_to_string(root.path().join("a")).unwrap(), "2\n");
+        assert_eq!(std::fs::read_to_string(root.path().join("b")).unwrap(), "mine\n");
+        publish("3\n");
+        root.git(&["commit", "-qam", "own"]);
+        let head = root.git(&["rev-parse", "HEAD"]);
+        assert_eq!(api.push(root.text()).await["rejected"], true);
+        has(&api.pull(root.text()).await, "both have new commits");
+        assert_eq!(root.git(&["rev-parse", "HEAD"]), head);
+        assert!(!root.path().join(".git/MERGE_HEAD").exists());
+    });
+}

@@ -5,6 +5,7 @@ pub mod desktop;
 pub mod files;
 pub mod git;
 pub mod terminals;
+pub mod undo;
 pub mod worktrees;
 
 use base::Value;
