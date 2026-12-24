@@ -25,7 +25,7 @@ fn serve(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
     }))
 }
 fn request(url: String, timeout: u64) -> Request {
-    Request { url, headers: vec![("Authorization", "Bearer made-up".into())], timeout: Duration::from_millis(timeout), local: true }
+    Request { url, headers: vec![("Authorization", "Bearer made-up".into())], timeout: Duration::from_millis(timeout), private: true }
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn answers_come_with_their_status_and_body() {
 }
 
 #[test]
-fn a_local_request_is_never_sent_elsewhere_and_never_hangs() {
+fn a_request_with_a_key_is_never_sent_elsewhere_and_never_hangs() {
     let (url, _server) = serve("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\n\r\n");
     assert_eq!(run(fetch()(request(url, 5000))).unwrap().status, 302);
     let (url, _server) = serve("");

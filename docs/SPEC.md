@@ -17,7 +17,7 @@ A Windows desktop app (Rust and Tauri 2, with a page in plain JavaScript, no UI 
 | `talk` | the conversations with the agents, their permission requests, sessions from outside the app |
 | `work` | git, files, attachments, branch copies, terminals, desktop programs |
 | `config` | settings, models, limits, notifications |
-| `services` | keys, OmniRoute, tool versions, app updates, accounts |
+| `services` | keys, free model services, tool versions, app updates, accounts |
 | `engine` | tasks, subagents, and every bridge method |
 
 - The engine runs on one thread: a tokio current-thread runtime with a `LocalSet`. Shared state is `Rc` with `RefCell` or `Cell` inside.
@@ -31,7 +31,7 @@ A Windows desktop app (Rust and Tauri 2, with a page in plain JavaScript, no UI 
 Wherever agents are listed (menus, usage, settings, accounts), the order is always Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi, OpenCode, then Free models. It comes from `names` in `agents.rs`; the interface keeps the order it receives.
 Each runs through its own official CLI, signed in by the user. Never read, copy or forward login tokens. Prompts always go through stdin, never the command line. Strip env vars starting with `CLAUDECODE` or `CLAUDE_CODE_` from children.
 - claude: `claude -p --output-format stream-json --verbose --permission-mode <mode>`; follow-ups add `--resume <sessionId>`. Default mode `auto`, setting may be `acceptEdits` or `plan`. Only "Allow everything" skips the permission checks, see Project access (asked for by the user on 2026-12-21). Except in `plan`, common test commands (`claudeTestTools` in `agents.rs`) are allowed in advance with `--allowedTools`. Other permission requests go to the user, see Permission requests.
-- codex and Free models: `codex app-server`, JSON lines over stdin (`thread/start` or `thread/resume`, then `turn/start`).
+- codex: `codex app-server`, JSON lines over stdin (`thread/start` or `thread/resume`, then `turn/start`).
 - copilot: `copilot --acp --stdio --no-ask-user --no-auto-update --disable-builtin-mcps --allow-tool=write`, the Agent Client Protocol.
 - gemini: Antigravity CLI `agy acp`, the same protocol. If it is not found, `available:false` with `note:"Not set up yet"`.
 - grok, kimi, opencode and perplexity (`extra.rs`): the same protocol, through `grok agent stdio`, `kimi acp` and `opencode acp`. Perplexity has no agent for Windows, so its models run in OpenCode with the user's API key, passed as `PERPLEXITY_API_KEY`. One setting each, `grokMode`, `perplexityMode`, `kimiMode`, `opencodeMode`: `edits` (default), `read-only` or `everything`. OpenCode allows everything by itself, so its rules are always passed in `OPENCODE_CONFIG_CONTENT`. OpenCode's free models start off, because they may keep what they are sent.
@@ -85,9 +85,9 @@ For the others, `talk.rs`, with the same card and choices:
 
 ## Project access
 Two settings per project, both off at first and never taken from an imported file. They apply to every agent and to subagents; read-only tasks and subagents stay read-only.
-- **Allow everything** (asks first, and the composer shows it): Claude `--permission-mode bypassPermissions` (its deny rules still apply), Codex and Free models `danger-full-access`, Gemini `--dangerously-skip-permissions`, Copilot `--allow-all`.
+- **Allow everything** (asks first, and the composer shows it): Claude `--permission-mode bypassPermissions` (its deny rules still apply), Codex `danger-full-access`, Gemini `--dangerously-skip-permissions`, Copilot `--allow-all`.
 - The same choice exists per agent for all projects, in Settings > Agents > Permissions, saved as `'everything'` in `claudeMode`, `codexMode`, `geminiMode`, `copilotEdits` or the four in `extra.rs`. An agent has full access if either one is on. Free models only have the project setting. `effectiveOptions` in `jobs.rs` turns it into the `everything` launch option; it is never passed on as a mode name, and never taken from an imported file.
-- **Other folders**: `--add-dir` for Claude, Gemini and Copilot, `sandbox_workspace_write.writable_roots` for Codex and Free models. Folders that no longer exist are skipped.
+- **Other folders**: `--add-dir` for Claude, Gemini and Copilot, `sandbox_workspace_write.writable_roots` for Codex. Folders that no longer exist are skipped.
 
 ## Bridge: `window.mc` (contextIsolation on, nodeIntegration off, sandbox on)
 ```
@@ -197,25 +197,46 @@ The Changes view: branch name, a checkbox per changed file (all on), click a fil
 ## Subagents (asked for by the user on 2026-12-21; replaces "Claude handoffs" everywhere)
 **What the user gets.** A "Subagents" switch in the composer, beside effort. On: the main agent may start other agents and chooses which agent and model suits each part. Off: it works alone. Every subagent is its own task, shown branching under the task that asked for it, however it was started.
 
-**Switch.** `start({..., subagents:boolean})`, stored as `job.subagents`, kept for replies and automatic continuations. The composer starts from the project's last choice, then from the "Allow subagents by default" setting (stored in the existing `handoffs.enabled`). Remove `handoffs.first` from the interface; old files still load. It works for all four main agents. Free models can't be a main agent with subagents, or a subagent.
+**Switch.** `start({..., subagents:boolean})`, stored as `job.subagents`, kept for replies and automatic continuations. The composer starts from the project's last choice, then from the "Allow subagents by default" setting (stored in the existing `handoffs.enabled`). Remove `handoffs.first` from the interface; old files still load.
 
-**Tool.** `subagents.rs`, run as Tesseract's own executable with `--subagent-tool`. Two faces over the same three calls:
+**Tool.** `subagents.rs`, run as Tesseract's own executable with `--subagent-tool`. Two faces over the same calls:
 - MCP over stdio for Claude (`--mcp-config`, allowed with `--allowedTools`), Codex (`-c mcp_servers...`, forwarding only the needed variables; Codex runs MCP servers outside its sandbox), Gemini and Copilot (`mcpServers` in `session/new`).
 - A plain command, for use by hand and in tests.
-Calls: `list_subagents()` gives each enabled, installed agent with its models, one line on what it is best at and how much of its 5-hour and weekly limit is left. `start_subagent({agent, model?, effort?, title, task, readOnly?})` returns an id at once. `wait_for_subagents({ids})` returns as soon as another one finishes, or after at most 45 seconds. Each result (status, last message, changed files) is sent once while others still run (`resultOmitted` after that), and all of them once every one is done. All three calls include `capacity: {active, maxActive, started, maxTotal, remaining}`, which the task panel shows too.
+Calls: `list_subagents()` gives each enabled, installed agent with its models, one line on what it is best at and how much of its 5-hour and weekly limit is left. `start_subagent({agent, model?, effort?, title, task, readOnly?})` returns an id at once. `wait_for_subagents({ids})` returns as soon as another one finishes, after at most 4 minutes (Claude and Codex, the others 45 seconds), or when the user writes to the waiting task. Each wait costs the agent a turn, so short waits waste usage. Each result (status, last message, changed files) is sent once while others still run (`resultOmitted` after that), and all of them once every one is done. One wait takes up to 50 ids, so its answer stays below the size cap. It also returns when a subagent asks for permission, with `approval: {request, tool, command, reason, text}`, which `answer_subagent({id, request, choice: allow|deny})` answers.
 
 **Connection.** The tool talks to the running app over a named pipe with a random name, using a random token made for each job and passed only by environment. The token dies with the job. The app, not the tool, starts the subagent through the normal job path, so profiles, limits, permissions, logs and Stop all apply. Never put the token in arguments, logs, job files or errors. Validate every field and cap message size.
 
 **Rules enforced by the app, not only by the prompt.**
 - Any main agent may start any agent and model that is on, its own included. Which one is its choice, by what suits the part and what usage is left.
-- One level: a subagent gets no subagent tool and `MISSION_CONTROL_HANDOFF=off`. App jobs always get `off`, so the older delegate script can't be used around the switch.
-- At most 3 subagents at once and 10 in total per task. They don't count towards `maxRunning`, otherwise parents waiting for children could block each other for ever.
+- Any level: a subagent gets the same tool, see Teams. App jobs always get `MISSION_CONTROL_HANDOFF=off`, so the older delegate script can't be used around the switch.
+- No limit on how many subagents a task starts or runs at once; the prompt asks for as many as the task needs without wasting tokens. They don't count towards `maxRunning`, otherwise parents waiting for children could block each other for ever.
 - A subagent works in its parent's folder (`job.folder` for a branch copy) and uses its own agent's permission setting, not its parent's. A read-only or plan parent only gets read-only subagents.
+- A main agent may allow or deny a permission request of its own subagents, once; "Always allow" stays with the user. The user sees the same request and may answer first. Requests from read-only subagents, and ones over 20 KB, are only for the user (`waitingForUser`).
 - Disabled agents, signed-out agents and agents at 100% of a limit are refused with a sentence the main agent can act on.
 - Stopping or losing the parent stops its subagents. Quitting too.
 - The agent's own built-in subagents are off (Claude: disallow its agent tool; Codex: `agents.enabled=false`; Copilot: `--excluded-tools`), so nothing works out of sight. Gemini has no switch for one run, so it is told not to use them, and any use shows as a step.
 - A subagent hitting a limit ends as failed with that reason, so the main agent can choose another. It never becomes a needs-you card or an automatic continuation.
 
-**Prompt.** With the switch on, add a short text (under 200 words): hand out work without being asked, call list_subagents first unless the task is small, give each self-contained part to the agent and model best at it, prefer more remaining limit between good fits, run independent parts at the same time, never let two edit the same files at once, give full context because they know nothing of the conversation, and check their work. Follow-ups get a one-line reminder to decide again with fresh limits.
+**Prompt.** With the switch on, the main agent gets `PROMPT` and each subagent the text for its role, see Teams. Follow-ups to the main agent get a one-line reminder to decide again with fresh limits.
 
 **Branching view.** Children follow their parent with a visible connecting line. A child of a child stays in the same family, indented under its own parent; protect against loops. Each row shows its agent's logo and model. The parent shows "2 subagents · 1 running". The parent's panel lists its subagents and a subagent's panel links back to its parent. A family is grouped by its most urgent member. Chats outside the app count as parents: their helpers' `parent` is `terminal-<session id>`.
+
+## Teams (asked for by the user on 2026-12-24; builds on Subagents)
+**What the user gets.** With Subagents on, a task works like a company: the main agent is the **lead**, it starts **managers** who each run one team (Design, Frontend, Backend, Quality assurance, or whatever the task needs), and managers start **workers**. The Team tab shows who is under whom and what each one is doing.
+
+**Shape.** Each subagent job has `role: 'manager'|'worker'` and `team` (a short name, up to 40 characters). A manager must name its team; a worker without one gets its parent's. A main task has neither and shows as "Lead". Older jobs have neither and show as workers.
+
+**No limits.** Every subagent gets the subagent tool, so any of them can start others, at any depth and in any number. Nothing in the app caps this: the prompts say when it is worth it, and the Team tab shows how many agents work and how many tokens they used, with Stop for any branch. `maxRunning` still only counts main tasks.
+
+**Tool.** `start_subagent` also takes `team?` and `role?` (default `worker`). `message_subagent({id, text})` sends a follow-up to a subagent of the caller, running or finished, in the same conversation, so fixes go back to whoever wrote the code. Each task only reaches the subagents it started itself: a permission request goes to the direct parent, or to the user. Windows notifications come only from main tasks and from requests no parent can answer.
+
+**Free models** can lead and be subagents, only in projects that allow them.
+
+**Ending.** A stopped or failed task at any level stops everything under it. Finished tasks of a team that still works are kept, whatever the history size. A finished subagent whose own subagents still work reports `stillWorking: n`.
+
+**Prompts** (`broker.rs`), from published results on multi-agent coding: settle shared decisions first, one owner per file, strong models for leading and review and cheaper ones for clear work, a fresh reviewer who does not edit, from another company than the author when possible, at most two rounds of fixes. With Save usage on, workers get at most medium effort and managers high.
+
+**Team tab** (`company.js`, `company.css`). One family at a time as an organization chart: the lead on top, its direct subagents side by side below, everyone deeper stacked under their own manager. A card shows the agent's logo, role or team, title, current step, state and time; clicking it opens the task panel beside the chart. Above it: a family picker (newest first, working ones before finished), the number of agents, how many work or need the user, tokens used, and Stop. It updates live without losing the scroll position.
+
+## Voice typing
+A microphone button in the composer and in the reply box puts the cursor in the text field and opens Windows' own voice typing (Win+H), so nothing is installed and no key is needed. Bridge: `dictate() -> {ok, error?}`, handled in `crates/app`.

@@ -54,7 +54,7 @@ button.primary:hover:not(:disabled) {background:color-mix(in srgb,var(--text) 86
 .primary:disabled {background:var(--active); color:var(--muted)}
 :focus-visible,.picker:has(select:focus-visible) {outline:2px solid var(--ring); outline-offset:-2px}
 /* Outlines are for keyboard use; after typing, the browser would also show them on clicks. */
-:root[data-mouse] :is(button,select,.picker) {outline:none}
+:root[data-mouse] :is(button,select,input,.picker) {outline:none}
 textarea {display:block; background:none; border:0; padding:0; resize:none; outline:none!important; line-height:1.5}
 textarea::placeholder {color:var(--subtle); opacity:1}
 h1,h2,p,ul,ol,pre {margin:0}
@@ -160,7 +160,6 @@ body.collapsed {--rail:68px}
 .window p {width:100%; margin-top:3px}
 #usage-note:not(:empty) {margin-top:12px}
 #totals {font-weight:600; margin-bottom:5px}
-#open-omniroute {margin-top:8px}
 
 /* Composer */
 main {container-type:inline-size; overflow:hidden}
@@ -220,7 +219,8 @@ option:not(:checked)::checkmark {display:none}
 .model:hover {background:var(--hover)}
 .picker>i:last-of-type .glyph {width:14px; height:14px}
 .picker>i:last-of-type,#folder-picker>.glyph {color:var(--muted)}
-#start {flex-direction:row-reverse; gap:6px; padding:7px 11px; margin-left:auto}
+#composer>.send {display:flex; align-items:center; gap:4px; margin-left:auto}
+#start {flex-direction:row-reverse; gap:6px; padding:7px 11px}
 #start .glyph {height:16px; width:16px}
 #agent-note {display:none}
 #composer:is(.expanded,.full) {flex-wrap:wrap; padding:12px}
@@ -803,7 +803,18 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 }
 .profile-row small { margin-right:auto }
 
-/* Free models steps */
+/* Add a service, and the connected free services */
+.add-service .settings-row {padding-block:0 12px}
+.add-card {display:grid; gap:10px; justify-items:start; padding:14px 16px; border:1px solid var(--edge); border-radius:12px; margin-bottom:8px; min-width:0}
+.add-card>* {max-width:100%}
+.add-card h3 {font-size:var(--mid); margin:0}
+.add-card>:is(div:not([class]),.setup-key,.setup-steps) {justify-self:stretch}
+.add-card>div>.account-card {border-top:1px solid var(--line); padding-bottom:0}
+.add-card>.error:empty,.add-card>.account-meta:empty,.free-service .account-meta:empty {display:none}
+a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
+.free-service {display:flex; align-items:center; gap:10px; flex-wrap:wrap; border-top:1px solid var(--line); padding-top:10px}
+
+/* Setup steps */
 .setup-steps { display:grid; gap:10px; padding-top:6px }
 .setup-step { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:var(--sm) }
 .step-num {

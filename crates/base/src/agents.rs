@@ -1,4 +1,4 @@
-use crate::{Env, extra::{self, EXTRA, extra, is_extra, mode_key}, js::{test, text, truthy}, re};
+use crate::{Env, extra::{self, EXTRA, extra, mode_key, works_like_extra}, js::{test, text, truthy}, re};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub fn winget_id(cli: &str) -> Option<&'static str> {
 pub fn cli_name(id: &str) -> &str {
     match id {
         "gemini" => "agy",
-        "free" => "codex",
+        "free" => "opencode",
         _ => extra(id).map_or(id, |e| e.cli),
     }
 }
@@ -92,7 +92,7 @@ pub type Agents = Rc<RefCell<Vec<Agent>>>;
 pub fn discover(env: &Env) -> Agents {
     Rc::new(RefCell::new(NAMES.iter().map(|&(id, name)| {
         let file = find_cli(cli_name(id), env);
-        let note = if file.is_some() { "" } else if id == "gemini" { "Not set up yet" } else { "Not installed" };
+        let note = if file.is_some() { "" } else if id == "gemini" { "Not set up yet" } else if id == "free" { "OpenCode is not installed" } else { "Not installed" };
         Agent { id, name, available: file.is_some(), note: note.into(), file }
     }).collect()))
 }
@@ -105,7 +105,7 @@ fn toml_path(value: &str) -> Result<String, String> {
     Ok(format!("'''{normal}'''"))
 }
 
-const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__wait_for_subagents";
+const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__message_subagent,mcp__tesseract__wait_for_subagents,mcp__tesseract__answer_subagent";
 /// Tests run often and only use the project's own code, so they do not ask each time.
 /// Some setups rewrite commands to start with rtk, which condenses their output.
 fn claude_test_tools() -> String {
@@ -139,9 +139,6 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
     subagent: &SubagentTool) -> Result<Vec<String>, String> {
     if session.is_some_and(|s| !valid_id(s)) {
         return Err("Invalid session ID".into());
-    }
-    if subagent.enabled && agent == "free" {
-        return Err("Free models cannot use subagents".into());
     }
     let everything = truthy(&options["everything"]);
     let folders = folders(options);
@@ -178,7 +175,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
             }
             add(&["--disallowedTools", "Agent,Task,AskUserQuestion"]);
         }
-        "free" | "codex" => {
+        "codex" => {
             // TOML literal strings keep their quotes through cmd.exe and npm's %* shim.
             add(&["app-server"]);
             if !folders.is_empty() && sandbox(options) == "workspace-write" {
@@ -189,8 +186,10 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
                 add(&["-c", &format!("mcp_servers.tesseract.command={}", toml_path(&subagent.exec_path)?),
                     "-c", &format!("mcp_servers.tesseract.args=['{SUBAGENT_ARG}']"),
                     "-c", "mcp_servers.tesseract.env_vars=['MC_SUBAGENT_PIPE','MC_SUBAGENT_TOKEN']",
-                    // Otherwise Codex would ask for each use of these three tools.
-                    "-c", "mcp_servers.tesseract.default_tools_approval_mode='approve'"]);
+                    // Otherwise Codex would ask for each use of these tools.
+                    "-c", "mcp_servers.tesseract.default_tools_approval_mode='approve'",
+                    // wait_for_subagents takes up to 4 minutes.
+                    "-c", "mcp_servers.tesseract.tool_timeout_sec=300"]);
             }
             add(&["-c", "agents.enabled=false"]);
             // Every separate Codex folder would ask for administrator rights and reset the others' sandbox password.
@@ -205,7 +204,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
                 "--model", if model.is_empty() { "auto" } else { model }]);
             add(&directory);
             if subagent.enabled {
-                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(wait_for_subagents)"]);
+                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(message_subagent)", "--allow-tool=tesseract(wait_for_subagents)", "--allow-tool=tesseract(answer_subagent)"]);
             }
         }
         "gemini" => {
@@ -215,7 +214,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
             }
             add(&directory);
         }
-        _ if is_extra(agent) => out = extra::args(agent, text(options, &mode_key(agent)), everything),
+        _ if works_like_extra(agent) => out = extra::args(agent, text(options, &mode_key(agent)), everything),
         _ => return Err("Unknown agent".into()),
     }
     Ok(out)
@@ -226,7 +225,7 @@ pub fn talk_settings(agent: &str, options: &Value, model: &str, effort: &str) ->
     match agent {
         "gemini" => json!({ "mode": options["geminiMode"], "model": model, "effort": effort }),
         "copilot" => json!({}),
-        _ if is_extra(agent) => extra::talk_options(agent, text(options, &mode_key(agent)), model, effort),
+        _ if works_like_extra(agent) => extra::talk_options(agent, text(options, &mode_key(agent)), model, effort),
         _ => {
             let sandbox = sandbox(options);
             json!({ "sandbox": sandbox, "ask": sandbox == "workspace-write", "effort": effort,

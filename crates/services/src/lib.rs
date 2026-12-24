@@ -1,8 +1,8 @@
-//! Keys, OmniRoute, tool versions, updates, accounts and what the interface does with them.
+//! Keys, free models, tool versions, updates, accounts and what the interface does with them.
 pub mod accounts;
+pub mod free;
 pub mod http;
 pub mod keys;
-pub mod omniroute;
 pub mod services;
 pub mod update;
 pub mod versions;

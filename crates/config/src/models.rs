@@ -1,7 +1,8 @@
 use crate::askmodels::{Ask, ask_claude, ask_copilot, ask_extra};
+use crate::providers::{PROVIDERS, Provider, provider_of};
 use base::{
     Env, Job,
-    extra::{free_in_opencode, is_extra},
+    extra::{free_in_opencode, is_extra, works_like_extra},
     gemini::{parse_models, valid_model_id},
     js::{self, compare_names, matches, test, text, truthy},
     proc::{ToolOptions, run_tool},
@@ -14,10 +15,6 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
-
-/// Only models that finished a real coding task, on services reached with the user's own free key.
-/// OmniRoute's other entries can use signed-in accounts or imitate websites, so nothing else is accepted.
-pub const FREE_MODELS: [(&str, &str); 1] = [("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super")];
 
 /// Even a locally edited cache must not introduce cmd.exe syntax or CLI switches.
 fn safe_value(value: &str) -> bool {
@@ -38,11 +35,14 @@ fn clean(items: &Value, valid: fn(&str) -> bool) -> Vec<Value> {
                 out[key] = json!(true);
             }
         }
+        if let Some(size) = item["context"].as_u64() {
+            out["context"] = json!(size);
+        }
         out
     }).collect()
 }
 fn valid_for(agent: &str) -> fn(&str) -> bool {
-    if is_extra(agent) { valid_model_id } else { safe_value }
+    if works_like_extra(agent) { valid_model_id } else { safe_value }
 }
 
 // These list models of many makers, which are easier to find from A to Z.
@@ -192,7 +192,12 @@ impl Models {
         let saved = data.join("models.json");
         let found = read_json(&saved).unwrap_or_default().as_object().into_iter().flatten().map(|(key, items)| {
             let agent = key.split('/').next().unwrap_or("");
-            (key.clone(), Value::Array(clean(items, valid_for(agent))))
+            (key.clone(), Value::Array(clean(items, valid_for(agent)).into_iter().map(|mut item| {
+                if agent == "free" {
+                    item["note"] = json!(provider_of(text(&item, "id")).map_or("", |service| service.name));
+                }
+                item
+            }).collect()))
         }).collect();
         let account = Account { chosen: Box::new(js::object), profile: Box::new(|_| "default".into()), codex_home: Box::new(|| None) };
         let models = Models { home: home.into(), data: data.into(), saved, refresh, claude: RefCell::new(claude.into()),
@@ -275,12 +280,28 @@ impl Models {
         let items = clean(&result["models"], valid_for(agent));
         if !items.is_empty() {
             self.found.borrow_mut().insert(id, Value::Array(items));
-            let found = Value::Object(self.found.borrow().clone());
             // Asked again next time.
-            let _ = write_json(&self.saved, &found);
+            let _ = self.write();
         }
         (self.refresh)();
         Some(result)
+    }
+    fn write(&self) -> std::io::Result<()> {
+        let found = Value::Object(self.found.borrow().clone());
+        write_json(&self.saved, &found)
+    }
+    /// The models of one free service, from `Provider::found`. None when its key is gone.
+    pub fn set_free(&self, service: &Provider, models: Option<Vec<Value>>) {
+        let key = format!("free/{}", service.id);
+        match models {
+            Some(models) => { self.found.borrow_mut().insert(key, Value::Array(models)); }
+            None => if self.found.borrow_mut().shift_remove(&key).is_none() { return },
+        }
+        // The services are asked again with "Test".
+        let _ = self.write();
+    }
+    pub fn free_of(&self, service: &Provider) -> Vec<Value> {
+        self.found(&format!("free/{}", service.id)).unwrap_or_default()
     }
 
     /// Older versions stay valid so replies to earlier jobs keep their model.
@@ -295,7 +316,7 @@ impl Models {
             return self.found(&self.key(agent)).unwrap_or_default();
         }
         if agent == "free" {
-            return FREE_MODELS.iter().map(|(id, name)| json!({ "id": id, "name": name, "note": "", "efforts": [] })).collect();
+            return PROVIDERS.iter().flat_map(|service| self.free_of(service)).collect();
         }
         if agent != "codex" {
             return vec![];
@@ -334,7 +355,9 @@ impl Models {
         }).collect()
     }
     pub fn options(&self, agent: &str) -> Vec<Value> {
-        self.mark(agent, in_order(agent, self.all(agent)))
+        let all = self.all(agent);
+        // The free ones are in order already: the best service first, each with its strongest model first.
+        self.mark(agent, if agent == "free" { all } else { in_order(agent, all) })
     }
     pub fn list(&self, agent: &str) -> Vec<Value> {
         self.options(agent).iter().filter(|m| m["on"] == true)

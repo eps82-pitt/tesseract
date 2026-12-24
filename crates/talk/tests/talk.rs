@@ -404,7 +404,8 @@ fn setup_goes_in_order_and_sign_in_problems_are_explained() {
         assert_eq!(g.params("session/set_model"), json!({ "sessionId": "old", "modelId": "x-low" }));
         assert_eq!(g.params("session/set_config_option"), json!({ "sessionId": "old", "configId": "model", "value": "y" }));
         for (agent, message) in [("grok", "Grok is signed out. Sign in under Settings > Accounts."),
-            ("perplexity", "Perplexity did not accept the API key. Check it under Settings > Accounts.")] {
+            ("perplexity", "Perplexity did not accept the API key. Check it under Settings > Accounts."),
+            ("free", "The service did not accept your key. Check it under Settings > Accounts.")] {
             let a = start(agent, Setup::default());
             let host = talk_with(agent);
             let rows = host.row(&json!({ "id": 1, "error": { "code": -32000, "message": "no" } }));

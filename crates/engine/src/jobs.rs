@@ -1,5 +1,5 @@
 //! The engine: starts tasks, follows them, and answers the interface.
-use crate::broker::{Broker, Lead, PROMPT};
+use crate::broker::{Broker, Lead, PROMPT, children_of, role_prompt};
 use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, is_agent}, conversation::append_message,
     extra::{self, EXTRA, is_extra, mode_key}, fail, is_ok, job::{add_step, create_job, finish, limit},
     js::{self, date_value, delete, matches, now, now_ms, text, truthy}, json,
@@ -35,10 +35,7 @@ pub struct Hooks {
     /// False when the user cancelled.
     pub save_export: Rc<dyn Fn(String) -> Later<Result<bool, String>>>,
     pub read_import: Rc<dyn Fn() -> Later<Result<Option<String>, String>>>,
-    /// Whether only this computer can reach a port.
-    pub is_local_only: Rc<dyn Fn(u16) -> Later<bool>>,
     pub open_folder: Rc<dyn Fn(&str) -> bool>,
-    pub open_dashboard: Rc<dyn Fn()>,
     pub login_item: Rc<dyn Fn(bool)>,
     pub close_now: Rc<dyn Fn() -> Value>,
     pub restart: Rc<dyn Fn()>,
@@ -83,7 +80,6 @@ struct Proc {
     read_only: Cell<Option<bool>>,
     stopping: Cell<bool>,
     subagent: bool,
-    parent: String,
     host: OnceCell<Rc<dyn Host>>,
     /// The result of ending the program, once someone asked for it.
     killing: RefCell<Option<watch::Receiver<Option<bool>>>>,
@@ -205,7 +201,6 @@ impl Engine {
                 let done = Cell::new(Some(done));
                 desktop.interactive(c.file.as_deref(), &c.args, &c.env, title, Rc::new(move |code| if let Some(done) = done.take() { done(code as i32) }))
             }) },
-            is_local_only: hooks.is_local_only.clone(), open_dashboard: hooks.open_dashboard.clone(),
             switched: Rc::new(linked!(|e, agent: &str| e.switched(agent), ())),
             load_models: Rc::new(linked!(|e, agent: &str| e.load_models_soon(agent, false), ())),
             recheck: Rc::new(linked!(|e| { spawn_local(async move { e.check_again(true).await }); }, ())),
@@ -340,10 +335,6 @@ impl Engine {
         self.switched(id);
         self.refresh();
     }
-    fn extra_env(&self, agent: &str, mode: &str) -> Env {
-        let key = if agent == "perplexity" { self.services.perplexity_key().ok().flatten() } else { None };
-        extra::environment(agent, mode, key.as_deref())
-    }
     async fn load_models(self: &Rc<Self>, agent: &str, force: bool) {
         if agent == "perplexity" && self.services.account_state(agent) != "connected" {
             return;
@@ -351,7 +342,7 @@ impl Engine {
         let id = self.services.profile(agent);
         // The last known models stay when this fails.
         let Ok(profile) = self.services.profile_env(agent, None) else { return };
-        let mut env = self.env.with(&profile).with(&self.extra_env(agent, "read-only"));
+        let mut env = self.env.with(&profile).with(&extra::environment(agent, "read-only", &self.services.keyed(agent)));
         env.set("MISSION_CONTROL_JOB", "usage");
         env.set("MISSION_CONTROL_HANDOFF", "off");
         let result = self.models.load(agent, Load { file: self.services.files.borrow().get(agent).cloned(), env }, force).await;
@@ -405,10 +396,12 @@ impl Engine {
         let folders: Vec<Value> = shared["projects"][text(job, "project")]["folders"].as_array().into_iter().flatten()
             .filter(|f| Path::new(js::string(f)).is_dir()).cloned().collect();
         shared["folders"] = json!(folders);
+        // Free models have no setting of their own, only what the project allows.
+        shared[mode_key("free")] = json!("edits");
         let mut modes = |claude: &str, codex: &str, gemini: &str, copilot: bool, extras: &str| {
             js::assign(&mut shared, json!({ "claudeMode": claude, "codexMode": codex, "geminiMode": gemini, "copilotEdits": copilot }));
-            for e in &EXTRA {
-                shared[mode_key(e.id)] = json!(extras);
+            for id in EXTRA.iter().map(|e| e.id).chain(["free"]) {
+                shared[mode_key(id)] = json!(extras);
             }
         };
         if truthy(&job["readOnly"]) {
@@ -435,7 +428,7 @@ impl Engine {
             else if job["worktree"].is_object() && (!self.copies.valid(job) || !Path::new(text(job, "folder")).exists()) { "The branch copy is unavailable." }
             else if self.copies.is_busy(project) { "Wait for the branch operation to finish." }
             else if agent == "free" && !self.config.with(|v| v["projects"][project]["allowFreeModels"] == true) { "Allow free models for this project first." }
-            else if agent == "free" && !self.services.omni.has_key() { "Save an OmniRoute key first." }
+            else if agent == "free" && !self.services.can_use_free(text(job, "model")) { "Add a key for this service under Settings > Accounts first." }
             else if self.agent_file(agent).is_none() { "This agent is not installed" }
             else if agent == "perplexity" && self.services.account_state(agent) != "connected" { "Save a Perplexity API key under Settings > Accounts first." }
             else { return None };
@@ -461,9 +454,6 @@ impl Engine {
                 }
                 _ => out[key] = value.clone(),
             }
-        }
-        if truthy(&job["subagents"]) {
-            out["capacity"] = self.broker().capacity(id);
         }
         out
     }
@@ -496,7 +486,10 @@ impl Engine {
         }
     }
     fn completed(&self, job: &Job) {
-        self.notices.deliver(job);
+        // The agent that started a subagent hears of its end, not the user.
+        if !truthy(&job.borrow()["subagent"]) {
+            self.notices.deliver(job);
+        }
         if self.store.prune(self.history_size()) > 0 {
             self.refresh();
         }
@@ -711,49 +704,20 @@ impl Engine {
         if reply.is_some() && self.store.session(id).is_none() {
             return Ok(fail("There is no session to resume."));
         }
+        // Free models ran in Codex until 0.3, and OpenCode does not know its sessions.
+        if text(&row, "agent") == "free" && reply.is_some() && self.store.session(id).is_some_and(|s| uuid::Uuid::parse_str(&s).is_ok()) {
+            return Ok(fail("This task is from before free models changed. Start a new task instead."));
+        }
         let legacy = reply.is_some() && row.get("model").is_none() && row.get("effort").is_none();
         if !legacy && !self.models.valid(&row, reply.is_some()) {
             return Ok(fail("Invalid model or effort"));
         }
         let files = self.attachments.resolve(&ids)?;
-        if subagent && reply.is_some() && self.broker().is_full(text(&row, "parentId")) {
-            return Ok(fail("Three subagents of this task are already running. Wait for one to finish."));
-        }
         if !subagent && self.slots() >= self.max_running() {
             return Ok(self.enqueue(job, reply, json!(files.iter().map(|f| f.id.clone()).collect::<Vec<_>>())));
         }
-        if text(&row, "agent") == "free" {
-            return Ok(self.run_free(job, reply, ids).await);
-        }
         self.start_child(job, reply, files, legacy)
     }
-    async fn run_free(self: &Rc<Self>, job: &Job, reply: Option<String>, ids: Value) -> Value {
-        const FAILED: &str = "Could not start Free models. Check the server, model and saved key.";
-        let id = id_of(job);
-        let proc = Rc::new(Proc { job: job.clone(), pid: Cell::new(0), read_only: Cell::new(None), stopping: Cell::new(false), subagent: false,
-            parent: String::new(), host: OnceCell::new(), killing: Default::default() });
-        self.active.borrow_mut().insert(id.clone(), proc.clone());
-        let ready = self.services.omni.acquire().await;
-        let result = if !is_ok(&ready) { fail(text(&ready, "error")) }
-            else if self.closed.get() || proc.stopping.get() { fail("Task cancelled.") }
-            else if let Some(denied) = self.denied(&job.borrow()) { denied }
-            else {
-                self.services.omni.write_config().map_err(|_| String::new())
-                    .and_then(|_| self.attachments.resolve(&ids)).and_then(|files| self.start_child(job, reply, files, false))
-                    .unwrap_or_else(|_| fail(FAILED))
-            };
-        // Still this one: the program did not start.
-        let unused = self.active.borrow().get(&id).is_some_and(|p| Rc::ptr_eq(p, &proc));
-        if unused {
-            self.active.borrow_mut().shift_remove(&id);
-            if is_ok(&ready) {
-                self.services.omni.release();
-            }
-            self.drain();
-        }
-        result
-    }
-
     fn efforts(&self, agent: &str, model: &str) -> Vec<String> {
         self.models.options(agent).iter().find(|m| text(m, "id") == model)
             .map(|m| m["efforts"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default()
@@ -765,16 +729,16 @@ impl Engine {
         let first = reply.is_none();
         let mut prompt = reply.unwrap_or(own).to_string();
         if subagents {
-            prompt = if first { format!("{PROMPT}\n\n{prompt}") } else {
-                let remaining = self.broker().remaining(text(row, "id"));
-                let note = if remaining > 0 { format!("Subagents are still on: {remaining} starts left. Check limits before delegating independent work.") }
-                    else { "All subagent starts for this task are used. Continue without starting more.".into() };
-                format!("{note}\n\n{prompt}")
+            prompt = match (first, truthy(&row["subagent"])) {
+                (true, false) => format!("{PROMPT}\n\n{prompt}"),
+                (true, true) => format!("{}\n\n{prompt}", role_prompt(text(row, "role"), text(row, "team"))),
+                (false, false) => format!("Subagents are still on. Use message_subagent for more work on what a subagent already did, and start new ones for new independent parts. Check limits first.\n\n{prompt}"),
+                (false, true) => prompt,
             };
         }
         // Gemini has no setting for one run that turns its own subagents off.
         if first && agent == "gemini" {
-            let note = if subagents { "Start other agents only with the three tools named below, never with your built-in tools or in any other way." }
+            let note = if subagents { "Start other agents only with the tools named below, never with your built-in tools or in any other way." }
                 else { "Work alone: do not start other agents or conversations in any way. If the task asks for that, say it is turned off." };
             prompt = format!("{note}\n\n{prompt}");
         }
@@ -818,13 +782,14 @@ impl Engine {
         }
         let row = job.borrow().clone();
         let (id, agent, project) = (text(&row, "id").to_string(), text(&row, "agent").to_string(), text(&row, "project").to_string());
-        let (subagent, parent, in_copy) = (truthy(&row["subagent"]), text(&row, "parentId").to_string(), row["worktree"].is_object());
+        let (subagent, in_copy) = (truthy(&row["subagent"]), row["worktree"].is_object());
         let file = self.agent_file(&agent).ok_or("This agent is not installed")?;
         let mut options = self.effective_options(&row);
-        let subagents = truthy(&row["subagents"]) && !subagent && (parent.is_empty() || truthy(&row["retry"])) && agent != "free";
+        let subagents = truthy(&row["subagents"]);
 
+        let keyed = self.services.keyed(&agent);
         let mut env = self.env.with(&self.services.profile_env(&agent, Some(text(&row, "profile")))?)
-            .with(&self.extra_env(&agent, text(&options, &mode_key(&agent))));
+            .with(&extra::environment(&agent, text(&options, &mode_key(&agent)), &keyed));
         env.set("MISSION_CONTROL_JOB", id.as_str());
         env.set("MISSION_CONTROL_HANDOFF", "off");
         let mut tool = SubagentTool { exec_path: self.exec_path.clone(), ..Default::default() };
@@ -842,9 +807,6 @@ impl Engine {
             token = secret;
         }
         let mut prompt = self.full_prompt(&row, reply.as_deref(), &options, subagents);
-        if agent == "free" {
-            env = self.services.omni.child_env(&env).map_err(|_| FAILED)?;
-        }
         if in_copy {
             for (key, value) in [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.longpaths"), ("GIT_CONFIG_VALUE_0", "true")] {
                 env.set(key, value);
@@ -869,7 +831,7 @@ impl Engine {
 
         let read_only = self.read_only(&row);
         let proc = Rc::new(Proc { job: job.clone(), pid: Cell::new(child.pid), read_only: Cell::new(Some(read_only)), stopping: Cell::new(false),
-            subagent, parent, host: OnceCell::new(), killing: Default::default() });
+            subagent, host: OnceCell::new(), killing: Default::default() });
         self.active.borrow_mut().insert(id.clone(), proc.clone());
         if let Some(reply) = &reply {
             self.you_replied(job, reply);
@@ -883,8 +845,7 @@ impl Engine {
         self.persist(job);
         self.task_changed(job);
 
-        let secrets: Vec<String> = [env.get(if agent == "free" { "OMNIROUTE_API_KEY" } else { "PERPLEXITY_API_KEY" }).unwrap_or("").to_string(), token.clone()]
-            .into_iter().filter(|s| !s.is_empty()).collect();
+        let secrets: Vec<String> = keyed.into_iter().map(|k| k.key).chain([token.clone()]).filter(|s| !s.is_empty()).collect();
         let sanitize: Option<Rc<dyn Fn(&str) -> String>> = (!secrets.is_empty())
             .then(|| Rc::new(move |t: &str| secrets.iter().fold(t.to_string(), |t, s| t.replace(s.as_str(), "[redacted]"))) as _);
         let show: Rc<dyn Fn(Value)> = {
@@ -901,7 +862,10 @@ impl Engine {
                 if let Some(this) = me.upgrade() {
                     this.changed(&id);
                     if asked {
-                        this.notices.deliver(&job);
+                        this.broker().asked(&id);
+                        if !this.broker().parent_answers(&id) {
+                            this.notices.deliver(&job);
+                        }
                     }
                 }
             })
@@ -959,7 +923,7 @@ impl Engine {
                     }
                 }
             };
-            if warn {
+            if warn && !truthy(&task.borrow()["subagent"]) {
                 this.notices.deliver(&task);
             }
             this.changed(&name);
@@ -1023,9 +987,6 @@ impl Engine {
             over
         });
         self.broker().revoke(&id);
-        if agent == "free" {
-            self.services.omni.release();
-        }
         let errors = sanitize.map_or_else(|| errors.to_string(), |clean| clean(errors));
         let code = if agent == "claude" { code } else if over { 0 } else if code == 0 { 1 } else { code };
         stream.end(code, &errors, proc.stopping.get());
@@ -1039,7 +1000,7 @@ impl Engine {
             job["canReply"] = json!(self.store.session(&id).is_some());
             text(&job, "status").to_string()
         };
-        if !proc.subagent && ["stopped", "failed"].contains(&status.as_str()) {
+        if ["stopped", "failed"].contains(&status.as_str()) {
             let (this, id) = (self.clone(), id.clone());
             eager(async move { this.stop_children(&id, &Rc::new(RefCell::new(HashSet::from([id.clone()])))).await; });
         }
@@ -1080,6 +1041,7 @@ impl Engine {
         };
         let (send, receive) = tokio::sync::oneshot::channel();
         host.say(&(message.to_string() + &attached_files(&files)), &file_values(&files), Box::new(move |result| { let _ = send.send(result); }));
+        self.broker().end_waits(&id_of(&proc.job));
         let result = receive.await.unwrap_or_else(|_| fail("The task ended before this message arrived."));
         if is_ok(&result) {
             self.attachments.sent(&files);
@@ -1104,18 +1066,10 @@ impl Engine {
 
     // Stopping
 
-    fn children(&self, parent: &str) -> Vec<String> {
-        let mut ids: Vec<String> = self.active.borrow().iter().filter(|(id, p)| p.subagent && p.parent == parent && *id != parent).map(|(id, _)| id.clone()).collect();
-        let queued: Vec<String> = self.queued.borrow().keys().cloned().collect();
-        ids.extend(queued.into_iter().filter(|id| id != parent && self.store.get(id).is_some_and(|j| {
-            let j = j.borrow();
-            text(&j, "parentId") == parent && truthy(&j["subagent"])
-        })));
-        ids
-    }
     fn stop_children<'a>(self: &'a Rc<Self>, parent: &'a str, seen: &'a Rc<RefCell<HashSet<String>>>) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
         Box::pin(async move {
-            let ids: Vec<String> = self.children(parent).into_iter().filter(|id| !seen.borrow().contains(id)).collect();
+            // Finished ones too: a manager can end before its workers.
+            let ids: Vec<String> = children_of(&self.store, parent).filter(|id| !seen.borrow().contains(id)).collect();
             let stops: Vec<_> = ids.into_iter().map(|id| {
                 let (this, seen) = (self.clone(), seen.clone());
                 spawn_local(async move { this.stop_tree(&id, &seen).await; })
@@ -1199,9 +1153,6 @@ impl Engine {
             return fail("Turn this model on in Settings > Agents first.");
         }
         let (agent, model, chosen) = (text(&choice, "agent"), text(&choice, "model"), text(&choice, "effort"));
-        if input["subagents"] == true && agent == "free" {
-            return fail("Free models cannot use subagents.");
-        }
         let prompt = text(input, "prompt");
         let effort = if chosen.is_empty() { auto_effort(&self.efforts(agent, model), prompt, "") } else { chosen.into() };
         let mut row = create_job(&uuid::Uuid::new_v4().to_string(), "app", agent, project, prompt, None);
@@ -1226,7 +1177,7 @@ impl Engine {
         let result = self.run(job.clone(), None, input["files"].clone()).await;
         if is_ok(&result) {
             let mut patch = json!({ "modelByProject": { project: choice } });
-            if input["subagents"].is_boolean() && agent != "free" {
+            if input["subagents"].is_boolean() {
                 patch["subagentsByProject"] = json!({ project: input["subagents"] });
             }
             if let Err(err) = self.config.save(&patch) {
@@ -1308,16 +1259,20 @@ impl Engine {
         used["limits"] = self.limits.state();
         let agents: Vec<_> = self.agents.borrow().iter().map(|a| (a.id, a.name, a.available, a.note.clone())).collect();
         let agents: Vec<Value> = agents.into_iter().map(|(id, name, available, note)| {
-            let missing = id == "free" && available && !self.services.omni.has_key();
+            let missing = id == "free" && available && !self.services.has_free_key();
             let options: Vec<Value> = self.models.options(id).into_iter().map(|m| {
                 let mut out = json!({ "id": m["id"], "name": m["name"], "on": m["on"], "older": m["older"], "paid": m["paid"] });
                 if truthy(&m["free"]) {
                     out["free"] = m["free"].clone();
                 }
+                // Several services have the same models.
+                if id == "free" {
+                    out["note"] = m["note"].clone();
+                }
                 out
             }).collect();
             let account = self.services.account_state(id);
-            json!({ "id": id, "name": name, "available": available && !missing, "note": if missing { "Not set up yet" } else { &note },
+            json!({ "id": id, "name": name, "available": available && !missing, "note": if missing { "Add a key under Settings > Accounts" } else { &note },
                 "enabled": self.is_enabled(id), "models": self.models.list(id), "signedOut": account == "signed-out",
                 "connected": account == "connected", "options": options })
         }).collect();
@@ -1329,12 +1284,7 @@ impl Engine {
     }
     fn open_job(&self, id: &str) -> Value {
         *self.open.borrow_mut() = id.into();
-        let Some(job) = self.store.full(id) else { return Value::Null };
-        let mut job = job.borrow().clone();
-        if truthy(&job["subagents"]) {
-            job["capacity"] = self.broker().capacity(id);
-        }
-        job
+        self.store.full(id).map_or(Value::Null, |job| job.borrow().clone())
     }
     async fn reply(self: &Rc<Self>, input: &Value) -> Value {
         let id = text(input, "id");
@@ -1532,10 +1482,7 @@ impl Engine {
                 None => self.services.versions().await,
             },
             "restartToUpdate" => self.restart_to_update(),
-            "answerPermission" => {
-                let host = self.active.borrow().get(text(input, "id")).and_then(|p| p.host.get().cloned());
-                host.map_or_else(|| fail("This request was already answered."), |h| h.answer(&input["request"], text(input, "choice")))
-            }
+            "answerPermission" => self.answer(text(input, "id"), &input["request"], text(input, "choice")),
             "pickFolder" => (self.hooks.pick_folder)().await.map_or_else(|| json!({ "ok": false }), |f| json!({ "ok": true, "path": f.to_string_lossy() })),
             "refreshModels" => self.refresh_models().await,
             "rules" => self.rules(id),
@@ -1622,7 +1569,6 @@ impl Engine {
         self.broker().close();
         self.notices.close();
         self.desktop.close();
-        self.services.omni.close();
         self.models.close();
         self.limits.close();
         if let Some(watcher) = self.watcher.get() {
@@ -1640,11 +1586,11 @@ impl Lead for Engine {
     fn is_active(&self, id: &str) -> bool {
         self.active.borrow().contains_key(id)
     }
-    fn active_children(&self, parent: &str) -> usize {
-        self.active.borrow().values().filter(|p| p.subagent && p.parent == parent).count()
-    }
     fn enabled(&self, agent: &str) -> bool {
         self.is_enabled(agent)
+    }
+    fn free_allowed(&self, project: &str) -> bool {
+        self.config.with(|v| v["projects"][project]["allowFreeModels"] == true)
     }
     fn installed(&self, agent: &str) -> bool {
         self.agent_file(agent).is_some()
@@ -1673,11 +1619,24 @@ impl Lead for Engine {
     fn save_usage(&self) -> bool {
         self.config.get("saveUsage") == true
     }
+    fn answer(&self, id: &str, request: &Value, choice: &str) -> Value {
+        let host = self.active.borrow().get(id).and_then(|p| p.host.get().cloned());
+        host.map_or_else(|| fail("This request was already answered."), |h| h.answer(request, choice))
+    }
     fn run(&self, job: Job) -> Later<Value> {
         let me = self.me.upgrade();
         Box::pin(async move {
             match me {
                 Some(this) => this.run(job, None, json!([])).await,
+                None => fail("Tesseract is closing."),
+            }
+        })
+    }
+    fn reply(&self, id: &str, text: &str) -> Later<Value> {
+        let (me, input) = (self.me.upgrade(), json!({ "id": id, "text": text, "files": [] }));
+        Box::pin(async move {
+            match me {
+                Some(this) => this.reply(&input).await,
                 None => fail("Tesseract is closing."),
             }
         })

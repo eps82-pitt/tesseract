@@ -63,78 +63,250 @@ const accountsSection = (() => {
     return b;
   }
 
+  const COSTS = { free: 'Free', trial: 'Free trial', paid: 'Paid' };
+  const costBadge = (cost, label = COSTS[cost] || 'Paid') => create('span', 'state-pill' + (cost === 'free' ? ' connected' : ''), label);
+
+  // Cost, what it is, its sign-up page and the steps. In the order agents are always listed.
+  const AGENTS = {
+    claude: { cost: 'paid', label: 'Paid plan', url: 'https://claude.com/pricing', text: 'Anthropic’s agent. Needs a paid Claude plan or API billing.' },
+    codex: { cost: 'included', label: 'Included with a ChatGPT account', url: 'https://chatgpt.com/pricing', text: 'OpenAI’s agent. It uses the limits of your ChatGPT plan.' },
+    gemini: { cost: 'free', label: 'Free plan', url: 'https://antigravity.google/pricing', text: 'Google’s agent. Free with a Google account, with lower limits.' },
+    copilot: { cost: 'free', label: 'Free plan', url: 'https://github.com/features/copilot/plans', text: 'GitHub’s agent. The free plan has a small monthly allowance.' },
+    grok: { cost: 'paid', label: 'Paid', url: 'https://grok.com', text: 'xAI’s agent. Needs a paid plan.' },
+    perplexity: { cost: 'paid', label: 'Paid', url: 'https://docs.perplexity.ai', text: 'Answers with web search. Needs an API key, paid per use. Runs in OpenCode.',
+      steps: ['Create an account and add credit.', 'Create an API key.', 'Paste the key below and press Save.'] },
+    kimi: { cost: 'paid', label: 'Paid', url: 'https://www.kimi.com', text: 'Moonshot’s agent. Needs a paid plan.' },
+    opencode: { cost: 'free', label: 'Free models included', url: 'https://opencode.ai/docs', text: 'An open-source agent with some free models. It also takes keys from many services.',
+      steps: ['Press Install.', 'To use more models, press Add provider and pick a service.'] }
+  };
+  const SIGN_IN_STEPS = ['Create an account if you have none.', 'Press Install, if it is shown.', 'Press Sign in and finish in the window that opens.'];
+
+  function webLink(url, label, cls = '') {
+    const link = external(url, label);
+    link.className = 'settings-btn' + (cls ? ' ' + cls : '');
+    return link;
+  }
+
+  function stepList() {
+    const steps = create('div', 'setup-steps');
+    steps.add = (text, ...controls) => {
+      const el = create('div', 'setup-step');
+      el.append(create('span', 'step-num', String(steps.children.length + 1)), create('span', '', text), ...controls);
+      steps.append(el);
+      return el;
+    };
+    return steps;
+  }
+
+  function installOpenCode(errorBox, done) {
+    return makeButton('Install OpenCode', 'primary', async () => {
+      const res = await attempt(() => bridge.freeModels({ action: 'install' }), false, errorBox);
+      if (res?.ok && res.id) terminalPanel.attach(res, done);
+    });
+  }
+
+  function cardHead(name, ...badges) {
+    const line = create('div', 'account-name-line');
+    line.append(create('h3', '', name), ...badges);
+    return line;
+  }
+
+  function keyCard(provider, installed, reload) {
+    const card = create('div', 'add-card');
+    const errorBox = create('p', 'error');
+    errorBox.setAttribute('role', 'alert');
+    const done = create('p', 'account-meta');
+    done.setAttribute('role', 'status');
+    const steps = stepList();
+    let installStep;
+    if (!installed) installStep = steps.add('Install OpenCode, which runs these models.', installOpenCode(errorBox, reload));
+    for (const text of provider.steps) steps.add(text);
+
+    const links = create('div', 'account-actions');
+    links.append(webLink(provider.signup, 'Create account'), webLink(provider.keyPage, 'Get key'));
+
+    const form = create('form', 'setup-key'), input = create('input', 'key-input');
+    input.type = 'password';
+    input.autocomplete = 'off';
+    input.placeholder = provider.hint;
+    input.setAttribute('aria-label', provider.name + ' API key');
+    const connect = makeButton('Connect', 'primary');
+    connect.type = 'submit';
+    form.append(input, connect);
+    form.onsubmit = async e => {
+      e.preventDefault();
+      write(done, '');
+      const key = input.value.trim();
+      if (!key) { write(errorBox, 'Paste the key first.'); input.focus(); return; }
+      connect.disabled = true;
+      write(done, 'Checking the key…');
+      const res = await attempt(() => bridge.freeModels({ action: 'save', provider: provider.id, key }), false, errorBox);
+      connect.disabled = false;
+      write(done, '');
+      if (!res?.ok) return input.focus();
+      input.value = '';
+      const models = res.providers?.find(p => p.id === provider.id)?.models.map(m => m.name) || [];
+      form.hidden = links.hidden = true;
+      steps.replaceChildren(...(installStep ? [installStep] : []));
+      const allowed = data.projects.some(p => data.settings.projects?.[p.path]?.allowFreeModels);
+      write(done, [provider.name + ' is connected.', models.length && 'Now available: ' + models.join(', ') + '.', res.note,
+        !allowed && 'To use them, allow free models for a project under Free models below.']
+        .filter(Boolean).join(' '));
+      settingsView.flashSaved();
+      reload();
+    };
+
+    card.append(cardHead(provider.name, costBadge(provider.cost), create('span', 'account-meta', provider.card ? 'Card needed' : 'No card needed')),
+      create('p', 'account-meta', provider.limits), steps, links, form,
+      create('p', 'account-meta', provider.privacy), errorBox, done);
+    return {
+      el: card,
+      update(rows) {
+        if (installStep && rows.find(r => r.agent === 'free')?.installed) {
+          installStep.lastChild.replaceWith(create('strong', '', 'Installed'));
+          installStep = null;
+        }
+      }
+    };
+  }
+
+  function agentCard(id, reload) {
+    const info = AGENTS[id];
+    const card = create('div', 'add-card');
+    const steps = stepList();
+    for (const text of info.steps || SIGN_IN_STEPS) steps.add(text);
+    const links = create('div', 'account-actions');
+    links.append(webLink(info.url, 'Create account'));
+    const host = create('div'), done = create('p', 'account-meta');
+    done.setAttribute('role', 'status');
+    let shown;
+    const about = create('div', 'account-name-line');
+    about.append(costBadge(info.cost, info.label), create('span', 'account-meta', info.text));
+    card.append(about, steps, links, host, done);
+    return {
+      el: card,
+      update(rows) {
+        const row = rows.find(r => r.agent === id);
+        const key = JSON.stringify(row);
+        if (!row || key === shown || [...host.querySelectorAll('input')].some(input => input.value && row.state !== 'connected')) return;
+        shown = key;
+        const connected = !eligible(row);
+        steps.hidden = links.hidden = connected;
+        write(done, connected ? row.name + ' is connected.' : '');
+        host.replaceChildren(...(connected ? [] : [renderServiceRow(row, reload)]));
+      }
+    };
+  }
+
+  const eligible = row => row.installed === false || row.state !== 'connected';
+
+  // One dropdown for everything that can still be added. It stays put while the rows below reload.
+  function adder(reload) {
+    const wrap = create('div', 'add-service');
+    const line = create('div', 'settings-row');
+    const label = create('label', 'row-label', 'Add a service');
+    const text = create('div', 'settings-row-text');
+    const ctrl = create('div', 'settings-row-ctrl');
+    const select = create('select', 'settings-select');
+    select.id = label.htmlFor = 'add-service';
+    text.append(label);
+    ctrl.append(select);
+    line.append(text, ctrl);
+    const host = create('div');
+    wrap.append(line, host);
+    let rows = [], card;
+    const show = () => {
+      const [kind, id] = select.value.split(':');
+      const free = rows.find(r => r.agent === 'free');
+      card = kind === 'key' ? keyCard(free.providers.find(p => p.id === id), free.installed, reload)
+        : kind === 'agent' ? agentCard(id, reload) : null;
+      host.replaceChildren(...(card ? [card.el] : []));
+      card?.update(rows);
+    };
+    select.onchange = show;
+    wrap.update = next => {
+      rows = next;
+      const value = select.value;
+      const group = (name, options) => {
+        if (!options.length) return [];
+        const el = create('optgroup');
+        el.label = name;
+        el.append(create('legend', '', name), ...options.map(([value, label]) => {
+          const option = create('option', '', label);
+          option.value = value;
+          return option;
+        }));
+        return [el];
+      };
+      const none = create('option', '', 'Choose a service');
+      none.value = '';
+      const providers = rows.find(r => r.agent === 'free')?.providers || [];
+      select.replaceChildren(none,
+        ...group('Models with an API key', providers.filter(p => !p.keySaved).map(p => ['key:' + p.id, p.name + ' — ' + (COSTS[p.cost] || 'Paid')])),
+        ...group('Agents you sign in to', Object.entries(AGENTS)
+          .filter(([id]) => rows.some(r => r.agent === id && eligible(r)))
+          .map(([id, info]) => ['agent:' + id, rows.find(r => r.agent === id).name + ' — ' + info.label])));
+      // A connected service leaves the list; its card stays to say so.
+      select.value = [...select.options].some(o => o.value === value) ? value : '';
+      card?.update(rows);
+    };
+    return wrap;
+  }
+
   function renderFreeModels(row, errorBox, reload) {
-    const ready = row.installed && row.keySaved;
+    const connected = (row.providers || []).filter(p => p.keySaved);
     const wrap = create('div', 'account-card');
     wrap.dataset.agent = 'free';
     const top = create('div', 'account-top');
     const info = create('div', 'account-id');
     const nameLine = create('div', 'account-name-line');
+    const ready = row.installed && connected.length > 0;
     nameLine.append(create('strong', '', 'Free models'),
-      create('span', 'state-pill' + (ready ? ' connected' : ''), ready ? 'Ready' : 'Not set up'));
-    const models = data.agents.find(a => a.id === 'free')?.models.map(m => m.name).join(', ');
-    info.append(nameLine, create('span', 'account-meta',
-      (ready && models ? models + '. ' : '') + 'Slower than the others, but uses none of your plans.'));
-    const actions = create('div', 'account-actions');
-    top.append(serviceLogo('free'), info, actions);
+      create('span', 'state-pill' + (ready ? ' connected' : ''), ready ? 'Ready' : connected.length ? 'Needs OpenCode' : 'Not set up'));
+    info.append(nameLine, create('span', 'account-meta', connected.length
+      ? 'Slower than the others, but uses none of your plans.'
+      : 'No services yet. Pick one under Add a service.'));
+    top.append(serviceLogo('free'), info);
     wrap.append(top);
 
-    const result = create('p', 'account-meta');
-    result.setAttribute('role', 'status');
-    async function test() {
-      write(errorBox, '');
-      write(result, 'Testing…');
-      const res = await attempt(() => bridge.freeModels({ action: 'test' }), false, errorBox);
-      write(result, !res?.ok ? '' : res.models?.length ? 'Connection works.' : 'Connected, but no model is available. Add a free NVIDIA key in OmniRoute.');
+    for (const provider of connected) {
+      const line = create('div', 'free-service');
+      const id = create('div', 'account-id');
+      const name = create('div', 'account-name-line');
+      name.append(create('strong', '', provider.name), costBadge(provider.cost));
+      const result = create('span', 'account-meta');
+      result.setAttribute('role', 'status');
+      id.append(name, create('span', 'account-meta', provider.models.map(m => m.name).join(', ') || 'No models'), result);
+      const actions = create('div', 'account-actions');
+      const test = makeButton('Test', '', async () => {
+        write(result, 'Testing…');
+        const res = await attempt(() => bridge.freeModels({ action: 'test', provider: provider.id }), false, errorBox);
+        write(result, res?.ok ? res.note || 'Connection works.' : '');
+      });
+      const remove = makeButton('Remove', 'danger', async () => {
+        if (!await decide('Remove ' + provider.name + '?', 'Its key is deleted from this computer.', 'Remove')) return;
+        const res = await attempt(() => bridge.freeModels({ action: 'remove', provider: provider.id }), false, errorBox);
+        if (res?.ok) { settingsView.flashSaved(); reload(); }
+      });
+      test.setAttribute('aria-label', 'Test ' + provider.name);
+      remove.setAttribute('aria-label', 'Remove ' + provider.name);
+      actions.append(test, remove);
+      line.append(id, actions);
+      wrap.append(line);
     }
-    const openOmni = () => makeButton('Open OmniRoute', '', () =>
-      attempt(() => bridge.freeModels({ action: 'dashboard' }), false, errorBox));
-
-    if (ready) {
-      actions.append(makeButton('Test', '', test), openOmni(), makeButton('Remove key', 'danger', async () => {
-        if (!await decide('Remove OmniRoute key?', 'You will need to paste a key again to use Free models.', 'Remove key')) return;
-        const res = await attempt(() => bridge.freeModels({ action: 'remove' }), false, errorBox);
-        if (res?.ok) reload();
-      }));
+    if (connected.length) {
+      if (!row.installed) {
+        const install = create('div', 'profile-row');
+        install.append(create('small', '', 'OpenCode is needed to run these models.'), installOpenCode(errorBox, reload));
+        wrap.append(install);
+      }
       const allowed = data.projects.filter(p => data.settings.projects?.[p.path]?.allowFreeModels).map(p => p.name);
       const projects = create('div', 'profile-row');
       projects.append(create('small', '', allowed.length ? 'Allowed in: ' + allowed.join(', ') : 'Not allowed in any project yet'),
         makeButton('Choose projects', allowed.length ? '' : 'primary', () => settingsView.open('projects')));
       wrap.append(projects);
-    } else {
-      const steps = create('div', 'setup-steps');
-      const step = (text, ...controls) => {
-        const el = create('div', 'setup-step');
-        el.append(create('span', 'step-num', String(steps.children.length + 1)), create('span', '', text), ...controls);
-        steps.append(el);
-      };
-      step('Install OmniRoute, the app that connects to them.', row.installed ? create('strong', '', 'Installed')
-        : makeButton('Install', 'primary', async () => {
-          const res = await attempt(() => bridge.freeModels({ action: 'install' }), false, errorBox);
-          if (res?.ok && res.id) terminalPanel.attach(res, reload);
-        }));
-      const omni = openOmni();
-      step('In OmniRoute, add a free NVIDIA key, then create an OmniRoute key.', omni);
-      const keyInput = create('input', 'key-input');
-      keyInput.type = 'password';
-      keyInput.autocomplete = 'off';
-      keyInput.placeholder = 'OmniRoute key';
-      keyInput.setAttribute('aria-label', 'OmniRoute key');
-      const connect = makeButton('Save', 'primary', async () => {
-        const key = keyInput.value.trim();
-        if (!key) { write(errorBox, 'Paste the OmniRoute key first.'); keyInput.focus(); return; }
-        const res = await attempt(() => bridge.freeModels({ action: 'save', key }), false, errorBox);
-        if (!res?.ok) return;
-        settingsView.flashSaved();
-        reload();
-      });
-      step('Paste the OmniRoute key here.', keyInput, connect);
-      omni.disabled = keyInput.disabled = connect.disabled = !row.installed;
-      wrap.append(steps);
     }
-    wrap.append(create('p', 'account-meta', 'Your prompts and code go to outside companies that may keep them. '
-      + 'In OmniRoute, only add free API keys: connecting a Claude, ChatGPT or Copilot login can get that account banned.'),
-    result, errorBox);
+    wrap.append(errorBox);
     return wrap;
   }
 
@@ -385,7 +557,9 @@ const accountsSection = (() => {
     const errorBox = create('p', 'error');
     errorBox.setAttribute('role', 'alert');
     const list = create('div', 'settings-group');
-    section.append(list, errorBox);
+    const add = adder(() => load(list, errorBox, true));
+    list.adder = add;
+    section.append(add, list, errorBox);
     container.append(section);
 
     if (lastRows) draw(list, lastRows, () => load(list, errorBox, true));
@@ -393,6 +567,7 @@ const accountsSection = (() => {
   }
 
   function draw(list, rows, reload) {
+    list.adder.update(rows);
     list.replaceChildren();
     const visible = rows
       .sort((a, b) => SERVICE_ORDER.indexOf(a.agent) - SERVICE_ORDER.indexOf(b.agent));

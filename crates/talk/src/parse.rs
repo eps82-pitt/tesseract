@@ -118,7 +118,10 @@ pub fn describe(name: &str, input: &Value) -> Described {
         "list_subagents" | "mcp__tesseract__list_subagents" => shown("handoff", "Listed available subagents".into(), input.to_string()),
         "start_subagent" | "mcp__tesseract__start_subagent" =>
             shown("handoff", format!("Started subagent {}", or(text(input, "title"), text(input, "agent"))), input.to_string()),
+        "message_subagent" | "mcp__tesseract__message_subagent" => shown("handoff", "Sent a message to a subagent".into(), input.to_string()),
         "wait_for_subagents" | "mcp__tesseract__wait_for_subagents" => shown("handoff", "Waited for subagents".into(), input.to_string()),
+        "answer_subagent" | "mcp__tesseract__answer_subagent" =>
+            shown("handoff", format!("{} a subagent's request", if input["choice"] == "allow" { "Allowed" } else { "Denied" }), input.to_string()),
         "Bash" | "PowerShell" | "command_execution" => {
             let found = |re| js::matches(re, cmd).and_then(|m| m[1].clone());
             if test(re!(r"(?i)\b(?:handoff|mission-control[\\/].*helper)\b"), cmd) {
@@ -582,7 +585,7 @@ impl Parser {
 
     pub fn record(&self, row: &Value) {
         let agent = self.agent();
-        let codex = agent == "codex" || agent == "free";
+        let codex = agent == "codex";
         if let (Some(host), true) = (&self.events.host, agent != "claude") {
             if !row.is_object() && !row.is_array() {
                 return;

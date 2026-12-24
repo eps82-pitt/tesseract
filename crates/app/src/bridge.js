@@ -5,6 +5,7 @@
   for (const method of __METHODS__) mc[method] = (...args) => invoke('call', {method,args});
   // File contents travel as they are, not as a list of numbers.
   mc.attach = ({name,data}) => invoke('attach', data, {headers:{'x-name':encodeURIComponent(name)}});
+  mc.dictate = () => invoke('dictate');
   mc.onUpdate = callback => {
     if (typeof callback !== 'function') throw TypeError('Expected an update callback');
     listeners.add(callback);

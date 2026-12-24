@@ -22,6 +22,7 @@ const paths = {
   sidebar:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16',
   plus:'M5 12h14M12 5v14',
   dots:'M5 12h.3M12 12h.3M19 12h.3',
+  mic:'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v3',
   clip:'m20 11-8 8a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8',
   branch:'M6 4v12m0 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm0 0c0-6 12-1 12-9m0 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
   refresh:'M20 4v6h-6M4 20v-6h6M5 9a8 8 0 0 1 15 1M4 14a8 8 0 0 0 15 1',
@@ -221,7 +222,8 @@ function editorInfo() {
 let view = 'tasks';
 async function switchView(next, path = filter, changeProject = false) {
   const project = path || currentProject;
-  if (next !== 'tasks' && !project) {
+  const anyProject = next === 'tasks' || next === 'team';
+  if (!anyProject && !project) {
     if (typeof settingsView !== 'undefined' && settingsView.isOpen()) settingsView.close();
     promptBox.focus();
     return false;
@@ -233,7 +235,7 @@ async function switchView(next, path = filter, changeProject = false) {
   view = next;
   if (wasSettings) settingsView.close();
   if (changeProject || next !== 'tasks') {
-    filter = next === 'tasks' ? path : project;
+    filter = anyProject ? path : project;
     if (filter) projectSelect.value = filter;
     if (changeProject) closeTask(false);
     render();
@@ -244,6 +246,7 @@ async function switchView(next, path = filter, changeProject = false) {
     tab.tabIndex = active ? 0 : -1;
     document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
   }
+  if (changing && next === 'team') teamView.open();
   if (changing && next === 'files') await fileView.open(project);
   if (changing && next === 'changes') await gitView.open(project);
   return true;
@@ -260,7 +263,7 @@ for (const tab of $('#tabs').children) {
     next.click();
   };
 }
-async function chooseProject(path, next = path ? view : 'tasks') {
+async function chooseProject(path, next = path || view === 'team' ? view : 'tasks') {
   if (!await switchView(next,path,true)) return false;
   earlierLimit = pageSize;
   feed();
@@ -293,6 +296,11 @@ function removalMenu(button,project) {
       write(note,'Project files won’t be touched.');
     } else {
       write(note,'Project files won’t be touched.');
+    }
+    if (!project && [...jobs.values()].some(j => j.id !== id && findRoot(j,jobs) === findRoot(jobs.get(id),jobs))) {
+      const team = create('button','','Open team');
+      team.onclick = () => { actionsMenu.hidePopover(); teamView.show(id); };
+      list.append(team);
     }
     const action = create('button','',project ? 'Remove from Tesseract' : 'Remove from list');
     action.onclick = async () => {
@@ -437,10 +445,9 @@ function renderUsage() {
   const note = reading?.note || data.agents.find(a => a.id === id)?.note;
   const profileNote = reading?.profile && reading.profile !== 'default' ? 'Profile: ' + reading.profile : '';
   const free = id === 'free';
-  $('#open-omniroute').hidden = !free;
   if (free) {
     write($('#usage-note'),'Last 7 days · ' + amount(today.week.tokens,'token') + ' · ' + amount(today.week.jobs,'job') +
-      '. Free services limit how fast you can send requests, not a total, so there is no percentage. OmniRoute shows every request.');
+      '. Free services limit how fast you can send requests, not a total, so there is no percentage.');
   } else write($('#usage-note'),[!limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
   const tokens = today?.tokens == null ? '' : amount(today.tokens,'token') + ' · ';
   write($('#totals'),'Today · ' + tokens + amount(today?.jobs ?? 0,'job'));
@@ -476,7 +483,6 @@ function delayHide() {
 card.onpointerenter = () => clearTimeout(hideTimer);
 card.onpointerleave = delayHide;
 card.querySelector('button').onclick = hideUsage;
-$('#open-omniroute').onclick = () => attempt(() => bridge.freeModels({action:'dashboard'}));
 function dismissOutside(e) {
   if (anchor && !card.contains(e.target) && !anchor.contains(e.target)) hideUsage();
   if (models.matches(':popover-open') && !models.contains(e.target) && !modelButton.contains(e.target)) closeModels(false);
@@ -527,9 +533,7 @@ function updateRow(row,j,meta) {
   write(row.children[2],age(j));
   row.children[2].title = new Date(timestamp(j)).toLocaleString();
   write(row.children[3],preview(j));
-  const summary = j.capacity && j.status === 'running'
-    ? j.capacity.active + '/' + j.capacity.maxActive + ' running · ' + j.capacity.remaining + ' starts left'
-    : subagentSummary(info.subCount, info.runningCount);
+  const summary = subagentSummary(info.subCount, info.runningCount);
   write(row.children[4], [modelName(j), projectName(j.project), summary].filter(Boolean).join(' · '));
   stateLabel(row.children[5],j);
   row.setAttribute('aria-pressed', selected === j.id);
@@ -763,6 +767,7 @@ function render() {
   else write($('#open'), 'Open in ' + editorInfo().name);
   sidebar();
   feed();
+  teamView.refresh();
   showPicks();
   terminalPanel.theme();
   if (typeof settingsView !== 'undefined') settingsView.refreshIfOpen();
@@ -824,6 +829,7 @@ function onUpdate(event) {
     // The bridge includes today's totals with state, not individual job events.
     if (!pending && (!old || old.status !== j.status)) refresh();
   }
+  teamView.refresh();
   if (selected === j.id) updateTask(old);
   else if (selected != null && $('#loading').hidden && (selected === j.parentId || jobs.get(selected)?.parentId === j.id)) {
     updateFamilyLinks(jobs.get(selected));
@@ -847,6 +853,7 @@ function tick() {
   offerUpdate();
   if (anchor) renderUsage();
   for (const [id,row] of rows) updateRow(row,jobs.get(id));
+  teamView.refresh();
   const j = jobs.get(selected);
   if (j) write($('#elapsed'),idle(j) || age(j));
 }

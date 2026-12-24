@@ -135,15 +135,23 @@ impl Key {
     pub fn has(&self) -> bool {
         std::fs::metadata(&self.file).is_ok_and(|m| m.is_file() && m.len() > 0)
     }
-    pub fn save(&self, key: &Value) -> Value {
+    /// The key without spaces around it, if it can be saved.
+    pub fn check(&self, key: &Value) -> Result<String, String> {
         let key = js::string(key);
         if key.trim().is_empty() || js::len(key) > 512 || test(re!(r"[\r\n\x00]"), key) {
-            return fail(format!("Enter a valid {} API key.", self.name));
+            return Err(format!("Enter a valid {} API key.", self.name));
         }
         if !self.cipher.available() {
-            return fail("Encryption is not available on this computer, so the key was not saved.");
+            return Err("Encryption is not available on this computer, so the key was not saved.".into());
         }
-        let Some(encrypted) = self.cipher.encrypt(key.trim()) else { return fail("Could not save the API key.") };
+        Ok(key.trim().into())
+    }
+    pub fn save(&self, key: &Value) -> Value {
+        let key = match self.check(key) {
+            Ok(key) => key,
+            Err(err) => return fail(err),
+        };
+        let Some(encrypted) = self.cipher.encrypt(&key) else { return fail("Could not save the API key.") };
         match write_atomic(&self.file, &encrypted) {
             Ok(()) => json!({ "ok": true, "saved": true }),
             Err(_) => fail("Could not save the API key."),

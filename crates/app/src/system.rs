@@ -32,6 +32,16 @@ pub fn notify(title: &str, body: &str, silent: bool, clicked: impl Fn() + Send +
     }
 }
 
+/// Presses Win+H. False when Windows took only part of it or nothing.
+pub fn voice_typing() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let key = |key, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } } };
+    let press = KEYBD_EVENT_FLAGS(0);
+    let keys = [key(VK_LWIN, press), key(VK_H, press), key(VK_H, KEYEVENTF_KEYUP), key(VK_LWIN, KEYEVENTF_KEYUP)];
+    // SAFETY: the list and the size of one entry are what the call expects.
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
+}
+
 /// The same entry the Electron version used, so updating never leaves two.
 pub fn open_at_login(on: bool, program: &Path) {
     let (key, name) = (w!(r"Software\Microsoft\Windows\CurrentVersion\Run"), HSTRING::from(APP_ID));

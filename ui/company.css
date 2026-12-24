@@ -1,0 +1,92 @@
+/* Team tab: the lead on top, its reports side by side, everyone deeper stacked under their manager. */
+#company {
+  --card:15.5rem; --indent:26px; --gap:14px; --drop:44px; --wire:var(--edge);
+  flex:1; min-height:0; display:flex; flex-direction:column;
+}
+main:has(#terminal:not([hidden])) #company {min-height:min(140px,20vh)}
+main:has(#settings-view:not([hidden])) #company {display:none}
+#company-bar {flex:none; min-height:50px; padding:8px var(--pad); font-size:var(--mid)}
+#company-picker {max-width:min(300px,45%); flex:none; padding-left:10px; background:var(--hover)}
+#company-picker:hover {background:var(--active)}
+#company-picker+#company-summary {margin-left:6px}
+#company-summary {font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#company-stop {margin-left:auto; flex:none; padding:6px 10px; font-size:var(--mid)}
+#company-stop .glyph,.company-end .glyph {width:14px; height:14px}
+:is(#company-stop,.company-end) .glyph svg {fill:currentColor; stroke-width:0}
+#company-chart {
+  flex:1; min-height:0; overflow:auto; user-select:none;
+  scrollbar-width:thin; scrollbar-color:var(--edge) transparent;
+}
+#company-chart.panning {cursor:grabbing}
+#company ul {list-style:none; margin:0; padding:0}
+ul#company-tree {width:max-content; margin:0 auto; padding:14px 16px 36px calc(16px + var(--tail)*var(--indent))}
+.company-cell {position:relative; width:var(--card)}
+
+/* Lead */
+#company-tree>li>.company-cell {margin:0 auto; translate:calc(var(--tail)*var(--indent)/-2)}
+#company-tree>li>ul {display:flex; align-items:flex-start; padding-top:var(--drop); position:relative}
+#company-tree>li>ul::before {
+  content:""; position:absolute; top:0; height:calc(var(--drop)/2); width:2px;
+  left:calc(50% - var(--tail)*var(--indent)/2 - 1px); background:var(--wire);
+}
+/* Its reports */
+#company-tree>li>ul>li {position:relative; flex:none; padding-right:var(--gap)}
+#company-tree>li>ul>li:last-child {padding-right:0}
+#company-tree>li>ul>li::before,#company-tree>li>ul>li::after {
+  content:""; position:absolute; top:calc(var(--drop)/-2); background:var(--wire);
+}
+#company-tree>li>ul>li::before {left:0; right:0; height:2px}
+#company-tree>li>ul>li:first-child::before {left:calc(var(--card)/2 - 1px)}
+#company-tree>li>ul>li:last-child::before {right:auto; width:calc(var(--card)/2 + 1px)}
+#company-tree>li>ul>li:only-child::before {display:none}
+#company-tree>li>ul>li::after {left:calc(var(--card)/2 - 1px); width:2px; height:calc(var(--drop)/2)}
+/* Everyone deeper */
+#company ul ul ul {padding-left:var(--indent)}
+#company ul ul ul>li {position:relative; padding-top:10px}
+#company ul ul ul>li::before {
+  content:""; position:absolute; left:-13px; top:0; width:13px; height:32px;
+  border:solid var(--wire); border-width:0 0 2px 2px; border-bottom-left-radius:8px;
+}
+#company ul ul ul>li:not(:last-child)::after {
+  content:""; position:absolute; left:-13px; top:0; bottom:0; width:2px; background:var(--wire);
+}
+
+.company-card {
+  width:100%; display:grid; grid-template-columns:18px minmax(0,1fr) auto; gap:4px 9px; align-items:center;
+  padding:10px 12px; border:1px solid var(--edge); background:var(--field); scroll-margin:24px;
+  font-size:var(--mid); line-height:1.4;
+}
+.company-place {font-size:var(--sm); color:var(--muted)}
+.company-card[data-role=manager] .company-place {font-size:1.07rem; font-weight:600; color:var(--text)}
+.company-place,.company-step,.company-model {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.company-card time,.company-model {color:var(--subtle); font-size:var(--sm)}
+.company-title {
+  grid-column:1/-1; font-weight:600; overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+}
+.company-card[data-role=manager] .company-title {font-weight:400}
+.company-step {grid-column:1/-1; color:var(--muted); font-size:var(--sm)}
+.company-foot {grid-column:1/-1; display:flex; align-items:center; gap:10px}
+.company-card .state {flex:none}
+.company-model {margin-left:auto}
+.company-card[data-status=waiting] {border-color:var(--attention); background:var(--tint)}
+.company-card[data-status=failed] {border-color:var(--red)}
+.company-card:is([data-status=done],[data-status=stopped]) {background:none; border-color:var(--line)}
+.company-card:is([data-status=done],[data-status=stopped]) :is(.company-place,.company-title) {color:var(--muted)}
+.company-card:hover:not(:disabled) {background:var(--hover)}
+.company-card[aria-pressed=true] {background:var(--active); box-shadow:0 0 0 1px var(--text); border-color:var(--text)}
+.company-end {position:absolute; top:6px; right:6px; opacity:0}
+.company-cell:is(:hover,:focus-within) .company-end {opacity:1}
+.company-cell:is(:hover,:focus-within):has(.company-end:not([hidden])) time {visibility:hidden}
+
+@container (min-width:820px) {
+  #company-bar {padding-inline:4%}
+}
+@container (max-width:640px) {
+  #company-bar {flex-wrap:wrap; row-gap:4px}
+  #company-picker {max-width:75%}
+  #company #company-summary {order:1; flex:1 0 100%; margin-left:2px}
+}
+
+#company-empty {display:grid; justify-items:center; text-align:center; gap:8px; padding:14vh 20px 20px}
+#open-team {margin-left:auto; padding:4px 9px; font-size:var(--sm); font-weight:400; color:var(--muted)}

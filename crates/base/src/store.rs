@@ -4,6 +4,7 @@ use crate::{Job, agents::{NAMES, is_agent, valid_id}, conversation::{keep_answer
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -208,8 +209,20 @@ impl Store {
         self.sessions.borrow_mut().shift_remove(id);
         Ok(())
     }
+    /// Finished tasks. Not those of a team that is still at work: its other members need them.
     fn ended(&self) -> Vec<(String, String)> {
-        self.all().iter().map(|j| j.borrow()).filter(|j| ENDED.contains(&text(j, "status")))
+        let all = self.all();
+        let parents: HashMap<String, String> = all.iter().map(|j| j.borrow()).map(|j| (text(&j, "id").into(), text(&j, "parentId").into())).collect();
+        let top = |id: &str| {
+            let (mut id, mut seen) = (id, HashSet::from([id]));
+            while let Some((next, _)) = parents.get(id).and_then(|p| parents.get_key_value(p)).filter(|(next, _)| seen.insert(next.as_str())) {
+                id = next;
+            }
+            id.to_string()
+        };
+        let busy: HashSet<String> = all.iter().map(|j| j.borrow()).filter(|j| !ENDED.contains(&text(j, "status")))
+            .map(|j| top(text(&j, "id"))).collect();
+        all.iter().map(|j| j.borrow()).filter(|j| ENDED.contains(&text(j, "status")) && !busy.contains(&top(text(j, "id"))))
             .map(|j| (text(&j, "lastActivity").to_string(), text(&j, "id").to_string())).collect()
     }
     pub fn clear_history(&self) -> io::Result<Value> {

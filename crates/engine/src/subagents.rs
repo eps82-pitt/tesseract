@@ -7,25 +7,38 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-const CALLS: [&str; 3] = ["list_subagents", "start_subagent", "wait_for_subagents"];
+const CALLS: [&str; 5] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent"];
 
 fn tools() -> Value {
     json!([
-        { "name": "list_subagents", "description": "List available agents, models, strengths, usage limits and remaining subagent capacity.",
+        { "name": "list_subagents", "description": "List available agents, models, strengths and usage limits.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
         { "name": "start_subagent", "description": "Start a subagent task in the background and return its ID immediately.",
             "inputSchema": { "type": "object", "properties": {
-                "agent": { "type": "string", "description": "Agent ID from list_subagents, such as claude, codex, gemini, copilot, grok or kimi." },
+                "agent": { "type": "string", "description": "Agent ID from list_subagents, such as claude, codex, gemini, copilot, grok, kimi or free." },
+                "role": { "type": "string", "enum": ["manager", "worker"], "description": "manager: runs a team and starts its own workers. worker (default): does one task." },
+                "team": { "type": "string", "description": "Short team name, such as Design, Frontend, Backend or Quality assurance. Required for a manager; a worker gets yours." },
                 "model": { "type": "string", "description": "Optional model ID from list_subagents." },
-                "effort": { "type": "string", "description": "Optional reasoning effort supported by the chosen model." },
+                "effort": { "type": "string", "description": "Optional reasoning effort supported by the chosen model. To save usage, workers may get at most medium and managers high." },
                 "title": { "type": "string", "description": "Short plain-English title for the subtask." },
                 "task": { "type": "string", "description": "Full self-contained instructions with all needed context." },
                 "readOnly": { "type": "boolean", "description": "Run the subagent without write access." } },
                 "required": ["agent", "title", "task"], "additionalProperties": false } },
-        { "name": "wait_for_subagents", "description": "Wait up to 45 seconds for a completion. Collect finished results, then wait only on unfinished IDs.",
+        { "name": "message_subagent", "description": "Send a follow-up to a subagent you started, running or finished. It keeps its conversation; wait for it again afterwards.",
             "inputSchema": { "type": "object", "properties": {
-                "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 10, "description": "Subagent task IDs returned by start_subagent." } },
-                "required": ["ids"], "additionalProperties": false } }
+                "id": { "type": "string", "description": "Subagent task ID." },
+                "text": { "type": "string", "description": "The message, such as problems to fix, with evidence." } },
+                "required": ["id", "text"], "additionalProperties": false } },
+        { "name": "wait_for_subagents", "description": "Wait, up to a few minutes, for a completion or a permission request (approval). Collect finished results, then wait only on unfinished IDs.",
+            "inputSchema": { "type": "object", "properties": {
+                "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 50, "description": "Subagent task IDs returned by start_subagent, up to 50 per call." } },
+                "required": ["ids"], "additionalProperties": false } },
+        { "name": "answer_subagent", "description": "Allow or deny, once, the permission request a subagent is waiting on.",
+            "inputSchema": { "type": "object", "properties": {
+                "id": { "type": "string", "description": "Subagent task ID." },
+                "request": { "type": "string", "description": "The approval's request value from wait_for_subagents." },
+                "choice": { "type": "string", "enum": ["allow", "deny"] } },
+                "required": ["id", "request", "choice"], "additionalProperties": false } }
     ])
 }
 
@@ -78,7 +91,8 @@ pub async fn call_pipe(pipe: &str, token: &str, call: &str, args: &Value) -> Val
             }
         }
     };
-    match tokio::time::timeout(Duration::from_secs(60), work).await {
+    let limit = if call == "wait_for_subagents" { 280 } else { 60 };
+    match tokio::time::timeout(Duration::from_secs(limit), work).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => fail(error),
         Err(_) => fail("Timed out waiting for Tesseract."),
@@ -153,7 +167,7 @@ pub fn main(args: &[String]) -> i32 {
         1
     };
     if !CALLS.contains(&call.as_str()) {
-        return stop("Unknown command. Use list_subagents, start_subagent, wait_for_subagents, or --mcp.");
+        return stop("Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, or --mcp.");
     }
     let rest = &args[1..];
     let mut input = json!({});

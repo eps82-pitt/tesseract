@@ -289,6 +289,7 @@ function renderDiffs(parent,project,list,checkbox) {
     }
   });
 }
+const roleName = j => [j.role && (j.role === 'manager' ? 'Manager' : 'Worker'),j.team].filter(Boolean).join(' · ');
 function updateFamilyLinks(j) {
   const parentSec = $('#parent-link');
   const parentJob = j.parentId && j.parentId !== j.id ? jobs.get(j.parentId) : null;
@@ -305,11 +306,9 @@ function updateFamilyLinks(j) {
   const subSec = $('#subagents-section');
   const children = [...jobs.values()].filter(c => c.parentId === j.id && c.id !== j.id)
     .sort((a, b) => date(a.started) - date(b.started) || a.id.localeCompare(b.id));
-  const capacity = j.capacity;
-  subSec.hidden = !children.length && !capacity;
-  const total = $('#subagent-total');
-  write(total,capacity ? capacity.active + '/' + capacity.maxActive + ' running · ' + capacity.remaining + ' of ' + capacity.maxTotal + ' starts left' : String(children.length));
-  total.classList.toggle('waiting',capacity?.remaining === 0);
+  subSec.hidden = !children.length;
+  const running = children.filter(c => c.status === 'running').length;
+  write($('#subagent-total'),children.length + (running ? ' · ' + running + ' running' : ''));
   if (children.length) {
     sync($('#subagents-list'), children, c => c.id, c => {
       const btn = create('button', 'subagent-row');
@@ -321,7 +320,7 @@ function updateFamilyLinks(j) {
       return btn;
     }, (btn, c) => {
       write(btn.children[1].children[0], c.title);
-      write(btn.children[1].children[1], modelName(c));
+      write(btn.children[1].children[1], [roleName(c),modelName(c)].filter(Boolean).join(' · '));
       stateLabel(btn.children[2], c);
     });
   } else {
@@ -366,7 +365,7 @@ function showApproval(j,need) {
   }));
 }
 function review(j, loading = false) {
-  write($('#by'),modelName(j) + (j.effort ? ' · ' + j.effort[0].toUpperCase() + j.effort.slice(1) : ''));
+  write($('#by'),[roleName(j),modelName(j),j.effort && j.effort[0].toUpperCase() + j.effort.slice(1)].filter(Boolean).join(' · '));
   write($('#where'),projectName(j.project));
   updateHeading(j,loading);
   stateLabel($('#status'),j);
@@ -527,6 +526,7 @@ function openTask(id) {
     selected = id;
     rows.get(id)?.setAttribute('aria-pressed',true);
     $('aside').hidden = false;
+    teamView.refresh();
     $('#author').replaceChildren(mark(j.agent));
     $('#message').value = drafts.get(id) || '';
     attachments.reply.render();
@@ -548,13 +548,16 @@ function closeTask(restore = true) {
   if (selected == null) return;
   const row = rows.get(selected);
   row?.setAttribute('aria-pressed',false);
+  const closed = selected;
   selected = null;
+  teamView.refresh();
   clearPanel();
   $('aside').hidden = true;
   layout();
-  if (restore) (view === 'tasks' ? row || promptBox : $('#tabs [aria-selected=true]')).focus({preventScroll:true});
+  if (restore && !teamView.focus(closed)) (view === 'tasks' ? row || promptBox : $('#tabs [aria-selected=true]')).focus({preventScroll:true});
 }
 $('#close').onclick = () => closeTask();
+$('#open-team').onclick = () => teamView.show(selected);
 $('#open').onclick = () => {
   const j = jobs.get(selected);
   if (!j) return;

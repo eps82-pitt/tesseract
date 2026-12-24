@@ -1,5 +1,5 @@
 use crate::{Done, Host, Timer, approvals::{Details, Requests, TOO_LATE, denial}, gemini::{describe_tool, only_looks}, parse::{describe, first}};
-use base::{extra::is_extra, fail, files::resolve, gemini::model_id, is_ok, js::{self, assign, has, number, replace, string, test, text, truthy}, proc::Stdin, re};
+use base::{extra::works_like_extra, fail, files::resolve, gemini::model_id, is_ok, js::{self, assign, has, number, replace, string, test, text, truthy}, proc::Stdin, re};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -8,10 +8,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-const OWN_TOOLS: [&str; 3] = ["list_subagents", "start_subagent", "wait_for_subagents"];
+const OWN_TOOLS: [&str; 5] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent"];
 const UNREADABLE: &str = "Could not read an attached image. Attach it again.";
 const NOT_READY: &str = "The agent is still starting. Send this again in a moment.";
 const BAD_KEY: &str = "Perplexity did not accept the API key. Check it under Settings > Accounts.";
+const BAD_FREE_KEY: &str = "The service did not accept your key. Check it under Settings > Accounts.";
 
 fn is_own_name(title: &str) -> bool {
     test(re!(r"^(?:mcp__)?tesseract[-_.:]+"), title)
@@ -531,7 +532,7 @@ impl Acp {
             state.prompts = state.prompts.saturating_sub(1);
             if truthy(error) {
                 let message = text(error, "message");
-                state.failed = if self.is("perplexity") && error["code"] == -32000 { BAD_KEY }
+                state.failed = if let (Some(said), true) = (self.bad_key(), error["code"] == -32000) { said }
                     else if message.is_empty() { "The agent reported an error" } else { message }.into();
             }
             state.prompts > 0
@@ -571,10 +572,18 @@ impl Acp {
         self.line.finish();
     }
 
+    /// For the agents that use a key instead of a sign-in.
+    fn bad_key(&self) -> Option<&'static str> {
+        match self.line.agent() {
+            "perplexity" => Some(BAD_KEY),
+            "free" => Some(BAD_FREE_KEY),
+            _ => None,
+        }
+    }
     fn stop(&self, error: &Value) {
         // -32000 means "sign in first" in this protocol.
         let message = if error["code"] != -32000 { text(error, "message").to_string() }
-            else if self.is("perplexity") { BAD_KEY.into() }
+            else if let Some(said) = self.bad_key() { said.into() }
             else { format!("{} is signed out. Sign in under Settings > Accounts.", self.name()) };
         self.line.emit(json!({ "type": "result", "ok": false, "error": message }));
         self.line.finish();
@@ -696,7 +705,7 @@ impl Protocol for Acp {
             if name == "call_mcp_tool" && input["ServerName"].is_string() && input["ServerName"] == server["name"] && OWN_TOOLS.contains(&text(&input, "ToolName")) {
                 return answer(true, "");
             }
-            if is_extra(&options.agent) && command.is_empty() && kind != "execute" && is_own_name(title) && OWN_TOOLS.contains(&own_name(title).as_str()) {
+            if works_like_extra(&options.agent) && command.is_empty() && kind != "execute" && is_own_name(title) && OWN_TOOLS.contains(&own_name(title).as_str()) {
                 return answer(true, "");
             }
         }
@@ -732,7 +741,7 @@ impl Protocol for Acp {
         if !self.state.borrow().live {
             return done(fail(NOT_READY));
         }
-        if is_extra(self.line.agent()) {
+        if works_like_extra(self.line.agent()) {
             return done(fail(format!("{} cannot read messages while it works. Send this when it has finished.", self.name())));
         }
         let Some(body) = content(said, files) else { return done(fail(UNREADABLE)) };
@@ -753,7 +762,7 @@ pub struct Talk {
 }
 impl Talk {
     pub fn new(options: TalkOptions) -> Rc<Self> {
-        let codex = options.agent == "codex" || options.agent == "free";
+        let codex = options.agent == "codex";
         let requests = Requests::new(options.show.clone(), options.wait);
         let line = Rc::new(Line { options, requests, calls: Default::default(), unsaved: Default::default(), waiting: Default::default(),
             last: Cell::new(0), rows: Default::default(), over: Cell::new(false), timer: Default::default() });

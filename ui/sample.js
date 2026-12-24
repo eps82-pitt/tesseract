@@ -188,6 +188,33 @@
     job('scene',town,'codex','Smooth the opening camera move',235,202,'Set the opening pan to `4 seconds`.\n\n```lua\nlocal duration = 4\n```'),
     job('remind',bot,'claude','Check reminder times',372,355,'All reminders use the restaurant’s local time.')
   ];
+  // The Team tab's demo. README pictures use #sample, which stays without it.
+  const company = [];
+  if (!variant || variant.startsWith('#sample-team')) {
+    const member = (id,parentId,role,team,agent,model,title,start,end,tokens,text,extra = {}) => {
+      const j = job(id,well,agent,title,start,end,end == null ? '' : text,{parentId,role,team,model,source:'app',subagent:true,canReply:false,
+        now:text,usage:{input:tokens,output:Math.round(tokens/9),costUsd:null},steps:[step(start,'read','Read the brief'),step(end ?? 0,'say',text)],...extra});
+      company.push(j);
+      return j;
+    };
+    member('co',null,undefined,undefined,'claude','opus','Launch weather alerts for saved places',21,null,64200,'Waiting for Backend and Quality assurance',{subagent:false,subagents:true});
+    member('co-design','co','manager','Design','gemini','gemini-4-helium','Design the alert cards and settings',19,8,38400,'Alert cards and settings are ready to build.');
+    member('co-cards','co-design','worker','Design','gemini','gemini-4-hydrogen','Draw the alert card in both themes',17,11,15100,'Four alert levels, each with its own icon.');
+    member('co-copy','co-design','worker','Design','claude','haiku','Write the alert texts',16,12,6800,'Texts for 12 kinds of alerts.');
+    member('co-front','co','manager','Frontend','claude','sonnet','Build the alerts page',15,null,41700,'Checking the settings form');
+    member('co-list','co-front','worker','Frontend','codex','gpt-6.2-sol','Show active alerts on each saved place',12,null,33900,'Editing src/alerts.js');
+    member('co-form','co-front','worker','Frontend','copilot','auto','Add alert settings',11,3,0,'Alerts can be turned on for each place.');
+    member('co-back','co','manager','Backend','codex','gpt-6.2-sol','Fetch alerts and send notifications',14,null,52300,'Reviewing the alert schedule');
+    member('co-feed','co-back','worker','Backend','codex','gpt-6.1-terra','Read alerts from the National Weather Service',12,null,47500,'Handling expired alerts');
+    member('co-fixtures','co-feed','worker','Backend','claude','haiku','Collect sample alerts for the tests',7,null,9400,'Saving a flood warning');
+    member('co-push','co-back','worker','Backend','claude','sonnet','Send a notification for each new alert',10,null,21600,'Adding the notification library',{
+      need:{kind:'approval',id:'co-1',tool:'Bash',text:'Allow Bash? npm install web-push',command:'npm install web-push',reason:'This command requires approval',rule:'Bash(npm install *)'}
+    });
+    member('co-qa','co','manager','Quality assurance','claude','opus','Check the finished feature',6,null,18800,'Writing the test plan');
+    member('co-tests','co-qa','worker','Quality assurance','codex','gpt-6-luna','Test alerts across time zones',5,null,12700,'Running the time zone tests');
+    member('co-screen','co-qa','worker','Quality assurance','copilot','auto','Check the page with a screen reader',5,2,0,'The browser closed before the check finished.',{status:'failed'});
+    jobs.push(...company);
+  }
   const find = id => jobs.find(j => j.id === id);
   const queue = jobs.filter(j => j.status === 'queued');
   function advance(j, s) {
@@ -205,6 +232,20 @@
     const width = [360,390,430,768,820][Math.floor(index / checks.length) % 5];
     advance(helper, step(0,'run',checks[index++ % checks.length], 'Screen width: ' + width + ' pixels'));
   }, 5500));
+  const progress = {
+    'co-list':['Editing src/alerts.js','Checked long place names','Ran the page tests','Editing src/place.js'],
+    'co-feed':['Handling expired alerts','Read the alert feed','Ran the feed tests'],
+    'co-fixtures':['Saving a flood warning','Saving a heat advisory','Saving a winter storm watch'],
+    'co-tests':['Running the time zone tests','Testing the clock change','Testing alerts that cross midnight']
+  };
+  let turn = 0;
+  if (company.length) timers.set('company',setInterval(() => {
+    const [id,texts] = Object.entries(progress)[turn % 4], j = find(id);
+    if (j?.status === 'running') {
+      j.usage.input += 1800;
+      advance(j,step(0,'run',texts[(Math.floor(turn++ / 4) + 1) % texts.length]));
+    } else turn++;
+  }, 2500));
   addEventListener('pagehide', () => {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
@@ -245,7 +286,7 @@
     }, 9000));
   }
 
-  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach|settings(?:-accounts|-agents|-usage|-projects|-notifications|-appearance|-terminal|-shortcuts|-history)?|worktree|limit)\b/)?.[1];
+  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach|settings(?:-accounts|-agents|-usage|-projects|-notifications|-appearance|-terminal|-shortcuts|-history)?|worktree|limit|team)\b/)?.[1];
   if (preview && !empty) settings.modelByProject[well] = {agent:'claude',model:'sonnet',effort:'high'};
   const repositories = new Map(), shellsMap = new Map(), copies = new Map();
   const success = {ok:true};
@@ -262,7 +303,15 @@
     github:{name:'GitHub',state:'connected',account:'alexdev',plan:'',active:'default',
       profiles:[{id:'default',name:'Default'}],accounts:['alexdev','alex-work']}
   };
-  const freeState = {installed:false,running:false,keySaved:false,models:[]};
+  const freeState = {installed:false, providers:[
+    ['openrouter','OpenRouter','free',false,'https://openrouter.ai','https://openrouter.ai/keys','sk-or-…'],
+    ['google','Google AI Studio','free',false,'https://aistudio.google.com','https://aistudio.google.com/apikey','AIza…'],
+    ['nvidia','NVIDIA','free',false,'https://build.nvidia.com','https://build.nvidia.com/settings/api-keys','nvapi-…'],
+    ['cerebras','Cerebras','trial',true,'https://cloud.cerebras.ai','https://cloud.cerebras.ai','csk-…'],
+  ].map(([id,name,cost,card,signup,keyPage,hint]) => ({id,name,cost,card,signup,keyPage,hint,keySaved:false,models:[],
+    limits:'Limited requests each minute and each day.',
+    privacy:'Your prompts and code go to ' + name + ', which may keep them.',
+    steps:['Create an account at ' + name + '.','Open the key page and create a key.','Paste the key below and press Connect.']}))};
   const worktreeState = new Map([
     ['wt-task',{branch:'claude/add-keyboard-shortcuts',uncommitted:2,unmerged:1,merged:false,removed:false}]
   ]);
@@ -320,6 +369,7 @@
     async showPreview() {
       if (preview === 'worktree') return openTask('wt-task');
       if (preview === 'limit') return openTask('limit-hit');
+      if (preview === 'team') return switchView('team');
       if (preview?.startsWith('settings')) {
         const section = preview.split('-')[1] || 'accounts';
         return settingsView.open(section);
@@ -379,6 +429,8 @@
       const queued = j.status === 'queued';
       if (queued) queue.splice(queue.indexOf(j),1);
       j.status = 'stopped';
+      j.need = null;
+      for (const child of jobs) if (child.parentId === id) sample.stop(child.id);
       advance(j,step(0,'say',queued ? 'Canceled by you' : 'Stopped by you'));
       if (!queued) drain();
       return {ok:true};
@@ -633,24 +685,34 @@
       }
       return fail('Unsupported action.');
     },
-    async freeModels({action,key}) {
+    async freeModels({action,provider,key}) {
+      const answer = () => ({ok:true,...structuredClone(freeState)});
       if (action === 'install') {
+        freeState.installed = true;
         const id = String(++serial);
-        const entry = {id,title:'Install OmniRoute',project:settings.projectsFolder,cols:100,rows:28,buffer:'',line:''};
+        const entry = {id,title:'Install OpenCode',project:settings.projectsFolder,cols:100,rows:28,buffer:'',line:''};
         shellsMap.set(id,entry);
-        echo(entry,'npm install -g --ignore-scripts --include=optional omniroute\r\n(Sample mode)\r\n');
-        return {ok:true,id,title:entry.title};
+        echo(entry,'winget install --id SST.opencode --exact\r\n(Sample mode. Type "exit" to finish)\r\n');
+        return {...answer(),id,title:entry.title};
       }
-      if (action === 'save') { freeState.keySaved = !!key?.trim(); if (!freeState.keySaved) return fail('Enter a key.'); }
-      else if (action === 'remove') { freeState.keySaved = false; freeState.models = []; }
-      else if (action === 'start' || action === 'dashboard') { freeState.installed = true; freeState.running = true; }
-      else if (action === 'test' || action === 'models') {
-        if (!freeState.keySaved) return fail('Save an OmniRoute key first.');
-        freeState.running = true;
-        freeState.models = [{id:'auto',name:'Auto',note:'',efforts:[]},{id:'nvidia/nemotron-3.5-super',name:'nvidia/nemotron-3.5-super',note:'',efforts:[]}];
-      }
-      return {ok:true,...structuredClone(freeState)};
+      if (action === 'status') return answer();
+      const found = freeState.providers.find(p => p.id === provider);
+      if (!found) return fail('Choose a known service.');
+      if (action === 'save') {
+        if (!key?.trim()) return fail('Enter a key.');
+        if (key.includes('bad')) return fail('The service did not accept this key.');
+        found.keySaved = true;
+        found.models = [{id:found.id + '/qwen3-coder',name:'Qwen3 Coder'},{id:found.id + '/gpt-oss-120b',name:'GPT OSS 120B'}];
+      } else if (action === 'remove') { found.keySaved = false; found.models = []; }
+      else if (action === 'test') return found.keySaved ? answer() : fail('Connect this service first.');
+      else return fail('Unsupported action.');
+      const agent = agents.find(a => a.id === 'free');
+      agent.models = freeState.providers.flatMap(p => p.models.map(m => ({...m,note:'',efforts:[]})));
+      agent.available = agent.connected = !!agent.models.length;
+      setTimeout(emit);
+      return answer();
     },
+    async dictate() { return fail('Voice typing works in the app.'); },
     async rules(project) { return {ok:true,rules:structuredClone(allowed.filter(r => r.project === project))}; },
     async removeRule({project,agent,rule}) {
       const i = allowed.findIndex(r => r.project === project && r.agent === agent && r.rule === rule);

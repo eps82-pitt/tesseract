@@ -7,12 +7,14 @@
   <title>Tesseract</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="conversation.css">
+  <link rel="stylesheet" href="company.css">
   <script defer src="window.js"></script>
   <script defer src="sample.js"></script>
   <script defer src="app.js"></script>
   <script defer src="composer.js"></script>
   <script defer src="conversation.js"></script>
   <script defer src="job.js"></script>
+  <script defer src="company.js"></script>
   <script defer src="controls.js"></script>
   <script defer src="files.js"></script>
   <script defer src="changes.js"></script>
@@ -20,6 +22,7 @@
   <script defer src="attach.js"></script>
   <script defer src="settings.js"></script>
   <script defer src="settings-accounts.js"></script>
+  <script defer src="voice.js"></script>
   <script defer src="welcome.js"></script>
 </head>
 <body spellcheck="false">
@@ -67,13 +70,17 @@
           <select id="effort" aria-label="Effort"></select>
         </label>
         <button type="button" class="picker switch" id="subagents-toggle" aria-pressed="false" data-icon="handoff" title="Allow this agent to start subagents"><span>Subagents</span></button>
-        <button id="start" class="primary" data-icon="up" title="Start (Enter)">Start</button>
+        <span class="send">
+          <button type="button" class="icon mic" data-icon="mic" data-dictate="prompt" title="Voice typing (Win+H)" aria-label="Voice typing"></button>
+          <button id="start" class="primary" data-icon="up" title="Start (Enter)">Start</button>
+        </span>
         <p id="agent-note" class="muted"></p>
       </form>
     </div>
     <div class="workspace-bar">
       <div id="tabs" role="tablist" aria-label="Project views">
         <button id="tasks-tab" role="tab" aria-controls="feed" aria-selected="true">Tasks</button>
+        <button id="team-tab" role="tab" aria-controls="company" aria-selected="false" tabindex="-1">Team</button>
         <button id="files-tab" role="tab" aria-controls="browser" aria-selected="false" tabindex="-1" title="Go to file (Ctrl+P)">Files</button>
         <button id="changes-tab" role="tab" aria-controls="history" aria-selected="false" tabindex="-1">Changes <span id="change-count"></span></button>
       </div>
@@ -100,6 +107,20 @@
         <div id="setup" class="settings-group" hidden></div>
       </div>
     </div>
+    <section id="company" role="tabpanel" aria-labelledby="team-tab" hidden>
+      <div id="company-bar" class="tools" hidden>
+        <label class="picker" id="company-picker" hidden>
+          <span></span><i data-icon="down"></i>
+          <select aria-label="Team"></select>
+        </label>
+        <span id="company-summary" class="muted"></span>
+        <button type="button" id="company-stop" data-icon="stop">Stop</button>
+      </div>
+      <div id="company-chart" hidden><ul id="company-tree" aria-label="Agents"></ul></div>
+      <div id="company-empty" hidden>
+        <h2>No team yet</h2><p class="muted">Turn on Subagents and start a task.</p>
+      </div>
+    </section>
     <section id="browser" class="workspace" role="tabpanel" aria-labelledby="files-tab" hidden>
       <div id="explorer">
         <div class="tools">
@@ -233,7 +254,7 @@
       </section>
       <section id="conversation" hidden></section>
       <section id="outcome"><h2>Result</h2><div id="result"></div></section>
-      <section id="subagents-section" hidden><h2>Subagents <span id="subagent-total"></span></h2><div id="subagents-list"></div></section>
+      <section id="subagents-section" hidden><h2>Subagents <span id="subagent-total"></span><button type="button" id="open-team">Open team</button></h2><div id="subagents-list"></div></section>
       <section id="changes"><h2>Files changed <span id="total"></span></h2><p id="scope" class="muted"></p><div id="files"></div></section>
       <section id="activity"><h2>Steps <span id="step-count"></span></h2><div id="steps"></div></section>
     </div>
@@ -250,6 +271,7 @@
         </section>
         <form id="reply">
           <textarea rows="1" id="message" placeholder="Send a message" aria-label="Send a message" required></textarea>
+          <button type="button" class="icon mic" data-icon="mic" data-dictate="message" title="Voice typing (Win+H)" aria-label="Voice typing"></button>
           <button class="primary" data-icon="up" title="Send (Enter)" aria-label="Send"></button>
         </form>
       </div>
@@ -267,7 +289,6 @@
     <div id="limits"></div>
     <p id="usage-note"></p>
     <p id="totals"></p>
-    <button type="button" id="open-omniroute" hidden>Open OmniRoute</button>
   </section>
   <dialog id="create-project" aria-labelledby="project-title">
     <form id="creation">

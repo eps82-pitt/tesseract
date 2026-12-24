@@ -1,8 +1,8 @@
-//! Lets a running task start other agents: a private pipe, one token per task, and the three calls behind it.
+//! Lets a running task start other agents: a private pipe, one token per task, and the calls behind it.
 use base::{Job, Value, agents::{SUBAGENT_ARG, name, valid_id}, extra::is_extra, fail, is_ok,
     job::{create_job, limit, short}, js::{self, text, truthy}, json, savings::saved_effort, store::{Store, write_atomic}};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -12,33 +12,54 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 
 // Not Perplexity, which charges for each use, and not OpenCode, whose providers Tesseract does not know.
-const AGENTS: [(&str, &str); 6] = [
+const AGENTS: [(&str, &str); 7] = [
     ("claude", "Complex architecture, careful refactoring, and multi-file reasoning"),
     ("codex", "Fast, focused coding, writing tests, and running commands"),
     ("gemini", "Research, large codebase reading, and alternative perspectives"),
     ("copilot", "Quick edits, reviews, and lightweight self-contained tasks"),
     ("grok", "Current web and X information, and focused coding"),
     ("kimi", "Long coding tasks and reading large projects"),
+    ("free", "Small, clear tasks at no cost; slower, with low limits"),
 ];
-const MAX_ACTIVE: usize = 3;
-const MAX_TOTAL: usize = 10;
+// Keeps one answer, at up to 20 KB per result, below what the tool accepts.
+const MAX_WAIT: usize = 50;
 const MAX_REQUEST: usize = 1024 * 1024;
+const NOT_OWN: &str = "The ID must belong to a subagent started by this task.";
 
-pub const PROMPT: &str = "Subagents are enabled: list_subagents, start_subagent, wait_for_subagents.
-- You should hand out work without being asked; never ask whether to use subagents.
-- Unless trivial, call list_subagents first and split work into self-contained, non-overlapping parts.
-- Pick the best agent and model for each part, whichever that is, your own agent and model included. Prefer agents with more limits left; spare low ones and never use one at its limit.
-- Keep planning, small/tangled edits, and final checks for yourself. Do not duplicate subagent work.
-- Run up to 3 independent parts in parallel; never edit the same files concurrently.
-- Give concise, self-contained context. Prefer economical models for routine work.
-- Use wait_for_subagents on pending IDs only. Verify results without polling repeatedly.";
+/// For the main agent, which leads.
+pub const PROMPT: &str = "Subagents are enabled: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent.
+You lead a company of agents and answer for the result. Hand out work without being asked; never ask whether to use subagents.
+- Small, sequential or same-file work: do it yourself or use one worker. Every agent costs tokens, so split only independent parts. There is no fixed limit on how many or how deep.
+- For an area that needs several workers, start a manager (role \"manager\") with its team, such as Design, Frontend, Backend, Quality assurance, Security or Docs. Start only the teams this task needs. For a single job, start a worker.
+- Before splitting, call list_subagents and settle what the parts share: interfaces, names, look, and who owns which files. No two agents may edit the same files or decide the same question.
+- Pick the best agent and model for each part, whichever that is, your own agent and model included: strong ones for managing, design and review, economical ones for searches, tests and clear edits. Use agents from several companies where their strengths fit, not only your own kind. Prefer agents with more limits left and never use one at its limit.
+- Make each brief self-contained: goal and why, the user's relevant words, files it owns, decisions already made, how to check it is done, what to report.
+- Run independent parts in parallel and dependent ones in order. Use wait_for_subagents on pending IDs only.
+- When a waiting subagent shows an approval, answer it with answer_subagent: allow only what its task needs and the user would accept, otherwise deny.
+- After larger work, let a fresh reviewer that does not edit, from another company than the author when possible, compare the result with the request. Send findings to the agent that did the work with message_subagent, at most two rounds. Check the result yourself before you report.";
+
+/// Before the task of a subagent.
+pub fn role_prompt(role: &str, team: &str) -> String {
+    if role == "manager" {
+        return format!("You manage the {team} team and report to the agent that gave you this task. Your tools: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent.
+- Deliver the task through workers. Do it yourself when it is one piece of work or explaining it would cost more. There is no fixed limit on workers, but each one costs tokens. Start another manager only for an area too large to brief directly.
+- Give each worker its own files and a self-contained brief: goal, decisions already made, how to check it, what to report. Choose agents by strength and limits left, from several companies where it fits, and economical models for clear work.
+- Check results by reading the changes and running the checks. Send problems back once with message_subagent; after that, report them.
+- Answer a worker's approval with answer_subagent: allow only what its task needs and the user would accept.
+- If your task is wrong or needs another team's files, stop and report. Do not work around it.
+- Finish only when all your subagents have ended. Report what is done, files changed, checks and their results, decisions, and open risks.");
+    }
+    let team = if team.is_empty() { String::new() } else { format!(" in the {team} team") };
+    format!("You are a worker{team}. Do exactly this task yourself. Others are working in this folder: edit only files your task covers, and never reset, stash, check out or commit unless it says so. \
+        If the task is wrong or needs other files, stop and report that. Start subagents (list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent) only when it splits into large independent parts.")
+}
 
 /// What the broker needs from the engine.
 pub trait Lead {
     fn is_active(&self, id: &str) -> bool;
-    /// How many subagents of this task are running.
-    fn active_children(&self, parent: &str) -> usize;
     fn enabled(&self, agent: &str) -> bool;
+    /// Free models need the user's permission for each project.
+    fn free_allowed(&self, project: &str) -> bool;
     fn installed(&self, agent: &str) -> bool;
     fn account_state(&self, agent: &str) -> String;
     fn profile(&self, agent: &str) -> String;
@@ -49,21 +70,26 @@ pub trait Lead {
     fn valid(&self, agent: &str, model: &str, effort: &str) -> bool;
     fn is_read_only(&self, job: &Value) -> bool;
     fn save_usage(&self) -> bool;
+    /// Answers a permission request, as the user would in the window.
+    fn answer(&self, id: &str, request: &Value, choice: &str) -> Value;
     fn run(&self, job: Job) -> Pin<Box<dyn Future<Output = Value>>>;
+    /// Sends a message, as the user would in the window.
+    fn reply(&self, id: &str, text: &str) -> Pin<Box<dyn Future<Output = Value>>>;
 }
 
 pub struct Broker {
     data: PathBuf,
     store: Rc<Store>,
     lead: Weak<dyn Lead>,
-    /// The token of each running main task, with a signal that ends its waits.
+    /// The token of each running task that may start others, with a signal that ends its waits.
     tokens: RefCell<HashMap<String, (String, watch::Sender<()>)>>,
-    totals: RefCell<HashMap<String, usize>>,
-    /// Changes whenever a subagent ends.
+    /// Changes whenever a subagent ends or asks for permission.
     ended: watch::Sender<()>,
     pipe: RefCell<Option<(String, tokio::task::JoinHandle<()>)>>,
     /// The finished revision whose result was sent. A follow-up creates a fresh summary.
     reported: RefCell<HashMap<String, Weak<RefCell<Value>>>>,
+    /// Subagents whose open permission request their main task has seen.
+    told: RefCell<HashSet<String>>,
     wait: Duration,
 }
 
@@ -71,8 +97,10 @@ pub struct Broker {
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |all, (x, y)| all | (x ^ y)) == 0
 }
-fn is_lead(job: &Value) -> bool {
-    !truthy(&job["subagent"]) && (text(job, "parentId").is_empty() || truthy(&job["retry"]))
+/// The subagents a task started itself.
+pub fn children_of(store: &Store, parent: &str) -> impl Iterator<Item = String> {
+    let own = |j: &Value| text(j, "parentId") == parent && truthy(&j["subagent"]);
+    store.all().iter().map(|j| j.borrow()).filter(|j| own(j)).map(|j| text(&j, "id").to_string()).collect::<Vec<_>>().into_iter()
 }
 fn random(blocks: usize) -> String {
     (0..blocks).map(|_| uuid::Uuid::new_v4().simple().to_string()).collect()
@@ -80,15 +108,8 @@ fn random(blocks: usize) -> String {
 
 impl Broker {
     pub fn new(data: &Path, store: Rc<Store>, lead: Weak<dyn Lead>, wait: Duration) -> Rc<Broker> {
-        let mut totals = HashMap::new();
-        for job in store.all() {
-            let job = job.borrow();
-            if truthy(&job["subagent"]) && !text(&job, "parentId").is_empty() {
-                *totals.entry(text(&job, "parentId").to_string()).or_insert(0) += 1;
-            }
-        }
-        Rc::new(Broker { data: data.into(), store, lead, tokens: Default::default(), totals: RefCell::new(totals),
-            ended: watch::channel(()).0, pipe: Default::default(), reported: Default::default(), wait })
+        Rc::new(Broker { data: data.into(), store, lead, tokens: Default::default(),
+            ended: watch::channel(()).0, pipe: Default::default(), reported: Default::default(), told: Default::default(), wait })
     }
 
     /// Claude reads its tools from a file. The other agents get them when their session starts.
@@ -125,8 +146,7 @@ impl Broker {
             }
         }
         let id = found?;
-        let job = self.store.get(&id)?;
-        (self.lead.upgrade()?.is_active(&id) && is_lead(&job.borrow())).then_some(id)
+        self.lead.upgrade()?.is_active(&id).then_some(id)
     }
 
     #[cfg(windows)]
@@ -194,8 +214,37 @@ impl Broker {
         let _ = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut part)).await;
     }
 
+    /// The user wrote to this task: it reads that only once its wait is over.
+    pub fn end_waits(&self, job: &str) {
+        if let Some((_, signal)) = self.tokens.borrow().get(job) {
+            signal.send_replace(());
+        }
+    }
     pub fn notify(&self) {
         self.ended.send_replace(());
+    }
+    /// A subagent has a new permission request.
+    pub fn asked(&self, id: &str) {
+        self.told.borrow_mut().remove(id);
+        self.notify();
+    }
+    /// The open permission request of a subagent, and whether its main task may answer it. Only the user can let
+    /// a read-only subagent do more, or judge a request too long to pass on whole.
+    fn approval(&self, id: &str) -> Option<(Value, bool)> {
+        let job = self.store.get(id)?;
+        let job = job.borrow();
+        let (lead, need) = (self.lead.upgrade()?, &job["need"]);
+        let parent_reads = self.store.get(text(&job, "parentId")).is_some_and(|p| lead.is_read_only(&p.borrow()));
+        let command = text(need, "command");
+        (need["kind"] == "approval" && lead.is_active(id)).then(|| (need.clone(), !parent_reads && !lead.is_read_only(&job) && limit(command) == command))
+    }
+    /// Whether the task that started this one is there to answer its open request.
+    pub fn parent_answers(&self, id: &str) -> bool {
+        let parent = self.store.get(id).map(|j| text(&j.borrow(), "parentId").to_string()).unwrap_or_default();
+        self.lead.upgrade().is_some_and(|l| l.is_active(&parent)) && self.approval(id).is_some_and(|(_, may)| may)
+    }
+    fn has_news(&self, id: &str) -> bool {
+        !self.told.borrow().contains(id) && self.approval(id).is_some_and(|(_, may)| may)
     }
     fn is_done(&self, id: &str) -> bool {
         let Some(job) = self.store.get(id) else { return false };
@@ -219,7 +268,19 @@ impl Broker {
             s
         };
         if !done {
+            match self.approval(id) {
+                Some((need, true)) => {
+                    self.told.borrow_mut().insert(id.into());
+                    summary["approval"] = json!({ "request": js::string(&need["id"]), "tool": need["tool"], "command": need["command"], "reason": need["reason"], "text": need["text"] });
+                }
+                Some(_) => summary["waitingForUser"] = json!(true),
+                None => {}
+            }
             return Some(summary);
+        }
+        let working = children_of(&self.store, id).filter(|child| !self.is_done(child)).count();
+        if working > 0 {
+            summary["stillWorking"] = json!(working);
         }
         if !all_done && self.was_reported(id) {
             summary["resultOmitted"] = json!(true);
@@ -233,45 +294,30 @@ impl Broker {
         Some(summary)
     }
 
-    pub fn is_full(&self, parent: &str) -> bool {
-        self.lead.upgrade().is_some_and(|l| l.active_children(parent) >= MAX_ACTIVE)
-    }
-    fn started(&self, parent: &str) -> usize {
-        self.totals.borrow().get(parent).copied().unwrap_or(0)
-    }
-    pub fn remaining(&self, parent: &str) -> usize {
-        MAX_TOTAL.saturating_sub(self.started(parent))
-    }
-    pub fn capacity(&self, parent: &str) -> Value {
-        json!({ "active": self.lead.upgrade().map_or(0, |l| l.active_children(parent)), "maxActive": MAX_ACTIVE,
-            "started": self.started(parent), "maxTotal": MAX_TOTAL, "remaining": self.remaining(parent) })
-    }
-
     pub async fn call(&self, parent_id: &str, call: &str, args: &Value) -> Value {
         let (Some(lead), Some(parent)) = (self.lead.upgrade(), self.store.get(parent_id)) else { return fail("Parent task is no longer running.") };
         if !lead.is_active(parent_id) {
             return fail("Parent task is no longer running.");
         }
         let parent = parent.borrow().clone();
-        if !is_lead(&parent) {
-            return fail("Subagents cannot start their own subagents.");
-        }
         match call {
-            "list_subagents" => self.list(&*lead, &parent, parent_id),
+            "list_subagents" => self.list(&*lead, &parent),
             "start_subagent" => self.start(&*lead, &parent, parent_id, args).await,
+            "message_subagent" => self.message(&*lead, &parent, args).await,
             "wait_for_subagents" => self.wait_for(parent_id, args).await,
+            "answer_subagent" => self.answer(&*lead, parent_id, args),
             _ => fail("Unknown subagent call."),
         }
     }
 
-    fn list(&self, lead: &dyn Lead, parent: &Value, parent_id: &str) -> Value {
+    fn list(&self, lead: &dyn Lead, parent: &Value) -> Value {
         let mut list = vec![];
         for (id, best_for) in AGENTS {
             if !lead.enabled(id) || !lead.installed(id) || lead.account_state(id) == "signed-out" {
                 continue;
             }
             let models = lead.models(id);
-            if is_extra(id) && models.is_empty() {
+            if (is_extra(id) || id == "free") && models.is_empty() || id == "free" && !lead.free_allowed(text(parent, "project")) {
                 continue;
             }
             let info = lead.limits(id);
@@ -287,7 +333,7 @@ impl Broker {
             let models: Vec<Value> = models.iter().map(|m| json!({ "id": m["id"], "name": m["name"], "efforts": m["efforts"] })).collect();
             list.push(json!({ "id": id, "name": name(id), "bestFor": best_for, "models": models, "limits": limits }));
         }
-        json!({ "ok": true, "result": { "agents": list, "readOnlyOnly": lead.is_read_only(parent), "capacity": self.capacity(parent_id) } })
+        json!({ "ok": true, "result": { "agents": list, "readOnlyOnly": lead.is_read_only(parent) } })
     }
 
     async fn start(&self, lead: &dyn Lead, parent: &Value, parent_id: &str, args: &Value) -> Value {
@@ -295,9 +341,6 @@ impl Broker {
             return fail("Provide subagent arguments as an object.");
         }
         let agent = text(args, "agent");
-        if agent == "free" {
-            return fail("Free models cannot be used as a subagent.");
-        }
         let Some(agent_name) = AGENTS.iter().find(|(id, _)| *id == agent).and_then(|(id, _)| name(id)) else {
             return fail(format!("Choose an agent: {}.", AGENTS.map(|(id, _)| id).join(", ")));
         };
@@ -311,11 +354,23 @@ impl Broker {
         if args.get("readOnly").is_some_and(|v| !v.is_boolean()) {
             return fail("readOnly must be true or false.");
         }
-        for key in ["model", "effort"] {
+        for key in ["model", "effort", "team", "role"] {
             if args.get(key).is_some_and(|v| !v.is_string()) {
                 return fail(format!("{key} must be a string."));
             }
         }
+        let role = Some(text(args, "role")).filter(|r| !r.is_empty()).unwrap_or("worker");
+        if !["manager", "worker"].contains(&role) {
+            return fail("role must be manager or worker.");
+        }
+        let own = text(args, "team").trim();
+        if js::len(own) > 40 || own.chars().any(char::is_control) {
+            return fail("Provide a short team name (up to 40 characters).");
+        }
+        if role == "manager" && own.is_empty() {
+            return fail("Name the team this manager runs.");
+        }
+        let team = if own.is_empty() { text(parent, "team") } else { own };
         if !lead.enabled(agent) {
             return fail(format!("{agent_name} is disabled in Settings. Choose another agent."));
         }
@@ -329,13 +384,6 @@ impl Broker {
         if let Some(w) = limits["windows"].as_array().into_iter().flatten().find(|w| w["usedPercent"].as_f64().is_some_and(|n| n >= 100.0)) {
             return fail(format!("{agent_name} has reached 100% of its {}. Choose another agent.", text(w, "name")));
         }
-        if self.is_full(parent_id) {
-            return fail("At most 3 subagents can run at once for this task. Wait for one to finish first.");
-        }
-        let total = self.started(parent_id);
-        if total >= MAX_TOTAL {
-            return fail("This task has already started the maximum of 10 subagents.");
-        }
         let parent_read_only = lead.is_read_only(parent);
         if parent_read_only && args["readOnly"] == false {
             return fail("This task is read-only, so it can only start read-only subagents.");
@@ -347,13 +395,16 @@ impl Broker {
         let Some(selected) = catalog.iter().find(|m| text(m, "id") == model).filter(|_| lead.valid(agent, &model, wanted)) else {
             return fail(format!("Choose a valid model and effort for {agent_name}."));
         };
-        let effort = if lead.save_usage() {
+        // A manager's decisions steer everyone below it, so it may think harder than a worker.
+        let hard = role == "manager" && !["", "none", "minimal", "low", "medium"].contains(&wanted)
+            && selected["efforts"].as_array().is_some_and(|e| e.contains(&json!("high")));
+        let effort = if hard && lead.save_usage() { "high".into() } else if lead.save_usage() {
             let levels: Vec<String> = selected["efforts"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(String::from)).collect();
             saved_effort(&levels, wanted, true, read_only)
         } else { wanted.into() };
         let id = uuid::Uuid::new_v4().to_string();
         let mut child = create_job(&id, "app", agent, text(parent, "project"), task, None);
-        js::assign(&mut child, json!({ "parentId": parent_id, "subagent": true, "subagents": false, "title": short(title),
+        js::assign(&mut child, json!({ "parentId": parent_id, "subagent": true, "subagents": true, "role": role, "team": team, "title": short(title),
             "model": model, "effort": effort, "readOnly": read_only, "profile": lead.profile(agent) }));
         if parent["worktree"].is_object() && !text(parent, "folder").is_empty() {
             child["folder"] = parent["folder"].clone();
@@ -362,31 +413,66 @@ impl Broker {
                 child["worktree"]["owner"] = parent["id"].clone();
             }
         }
-        self.totals.borrow_mut().insert(parent_id.into(), total + 1);
         let child: Job = Rc::new(RefCell::new(child));
         let result = lead.run(child.clone()).await;
         if !is_ok(&result) {
-            // Not back to `total`: another one may have started meanwhile.
-            if let Some(count) = self.totals.borrow_mut().get_mut(parent_id) {
-                *count -= 1;
-            }
             return result;
         }
         let child = child.borrow();
         json!({ "ok": true, "result": { "id": id, "agent": agent, "model": child["model"], "effort": child["effort"], "title": child["title"],
-            "status": child["status"], "readOnly": read_only, "capacity": self.capacity(parent_id) } })
+            "role": role, "team": team, "status": child["status"], "readOnly": read_only } })
+    }
+
+    fn owns(&self, parent_id: &str, id: &str) -> bool {
+        valid_id(id) && self.store.get(id).is_some_and(|j| {
+            let j = j.borrow();
+            text(&j, "parentId") == parent_id && truthy(&j["subagent"])
+        })
+    }
+
+    /// The subagent keeps its conversation, so fixes go back to whoever did the work.
+    async fn message(&self, lead: &dyn Lead, parent: &Value, args: &Value) -> Value {
+        let (id, said) = (text(args, "id"), text(args, "text"));
+        if !self.owns(text(parent, "id"), id) {
+            return fail(NOT_OWN);
+        }
+        if lead.is_read_only(parent) && !self.store.get(id).is_some_and(|j| lead.is_read_only(&j.borrow())) {
+            return fail("This task is read-only, so it can only message read-only subagents.");
+        }
+        if said.trim().is_empty() || said.contains('\0') || js::len(said) > 100 * 1024 {
+            return fail("Provide a message (up to 100 KB).");
+        }
+        let result = lead.reply(id, said).await;
+        if is_ok(&result) { json!({ "ok": true, "result": { "id": id, "status": "running" } }) } else { result }
+    }
+
+    fn answer(&self, lead: &dyn Lead, parent_id: &str, args: &Value) -> Value {
+        let id = text(args, "id");
+        if !self.owns(parent_id, id) {
+            return fail(NOT_OWN);
+        }
+        // "Always" stays with the user: it would outlive this task.
+        let choice = match text(args, "choice") {
+            "allow" => "once",
+            "deny" => "deny",
+            _ => return fail("Choose allow or deny."),
+        };
+        let Some((need, may)) = self.approval(id).filter(|(need, _)| js::string(&need["id"]) == js::string(&args["request"])) else {
+            return fail("This request was already answered.");
+        };
+        if !may {
+            return fail("Only the user can answer this request.");
+        }
+        let result = lead.answer(id, &need["id"], choice);
+        if is_ok(&result) { json!({ "ok": true, "result": { "id": id, "choice": args["choice"] } }) } else { result }
     }
 
     async fn wait_for(&self, parent_id: &str, args: &Value) -> Value {
-        let Some(list) = args["ids"].as_array().filter(|l| (1..=MAX_TOTAL).contains(&l.len())) else { return fail("Provide 1 to 10 subagent IDs.") };
+        let Some(list) = args["ids"].as_array().filter(|l| (1..=MAX_WAIT).contains(&l.len())) else { return fail("Provide 1 to 50 subagent IDs.") };
         let mut ids: Vec<String> = vec![];
         for id in list {
             let id = js::string(id);
-            let own = valid_id(id) && self.store.get(id).is_some_and(|j| {
-                let j = j.borrow();
-                text(&j, "parentId") == parent_id && truthy(&j["subagent"])
-            });
-            if !own {
+            if !self.owns(parent_id, id) {
                 return fail("All IDs must belong to subagents started by this task.");
             }
             if !ids.iter().any(|known| known == id) {
@@ -396,31 +482,34 @@ impl Broker {
         let build = || {
             let all_done = ids.iter().all(|id| self.is_done(id));
             let results: Vec<Value> = ids.iter().filter_map(|id| self.result(id, all_done)).collect();
-            json!({ "ok": true, "result": { "allDone": all_done, "results": results, "capacity": self.capacity(parent_id) } })
+            json!({ "ok": true, "result": { "allDone": all_done, "results": results } })
         };
         let all_done = || ids.iter().all(|id| self.is_done(id));
-        if all_done() || ids.iter().any(|id| self.is_done(id) && !self.was_reported(id)) {
+        if all_done() || ids.iter().any(|id| self.is_done(id) && !self.was_reported(id) || self.has_news(id)) {
             return build();
         }
+        // Each new wait costs the agent another turn. The others may give up on a tool that takes over a minute.
+        let patient = self.store.get(parent_id).is_some_and(|j| ["claude", "codex"].contains(&text(&j.borrow(), "agent")));
+        let wait = if patient { self.wait * 5 } else { self.wait };
         let before: Vec<bool> = ids.iter().map(|id| self.is_done(id)).collect();
         let mut ended = self.ended.subscribe();
         let revoked = self.tokens.borrow().get(parent_id).map(|(_, signal)| signal.subscribe());
         let finished = async {
             while ended.changed().await.is_ok() {
-                if all_done() || ids.iter().zip(&before).any(|(id, was)| !was && self.is_done(id)) {
+                if all_done() || ids.iter().zip(&before).any(|(id, was)| !was && self.is_done(id) || self.has_news(id)) {
                     break;
                 }
             }
         };
         let cancelled = async {
             if let Some(mut signal) = revoked {
-                while signal.changed().await.is_ok() {}
+                let _ = signal.changed().await;
             }
         };
         tokio::select! {
             _ = finished => {}
             _ = cancelled => {}
-            _ = tokio::time::sleep(self.wait) => {}
+            _ = tokio::time::sleep(wait) => {}
         }
         build()
     }

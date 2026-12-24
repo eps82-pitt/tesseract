@@ -29,8 +29,7 @@ function subagentsEnabled(project) {
 function showPicks() {
   const path = currentProject = projectSelect.value;
   const picked = choice();
-  const isFree = picked?.agent.id === 'free';
-  const subOn = !isFree && subagentsEnabled(path);
+  const subOn = subagentsEnabled(path);
   $('#folder-picker span').textContent = path ? projectName(path) : 'No projects';
   $('#folder-picker').title = path || 'New project';
   modelButton.disabled = !path;
@@ -44,17 +43,15 @@ function showPicks() {
   $('#effort-picker span').textContent = effort.selectedOptions[0].text;
   $('#effort-picker').title = 'Effort · ' + (effort.value ? effort.selectedOptions[0].text : 'Auto picks a level for each task');
   const subToggle = $('#subagents-toggle');
-  subToggle.disabled = !path || !picked || isFree;
+  subToggle.disabled = !path || !picked;
   subToggle.setAttribute('aria-pressed', String(!subToggle.disabled && subOn));
-  subToggle.title = isFree ? 'Free models cannot use subagents'
-    : !path || !picked ? 'Allow this agent to start subagents'
+  subToggle.title = !path || !picked ? 'Allow this agent to start subagents'
     : subOn ? 'Subagents on — click to work alone'
     : 'Subagents off — click to allow subagents';
   $('#agent-note').textContent = !path ? 'Open a folder or create a project to get started.' :
     !picked ? 'Choose a model to start this task.' :
     data.settings.projects?.[path]?.allowEverything ||
     data.settings[modeKeys[picked.agent.id]] === 'everything' ? 'Allow everything is on: this agent can do anything without asking' :
-    isFree ? 'Free models work alone' :
     subOn ? picked.agent.name + ' picks subagents by strength and remaining usage' :
     picked.agent.name + ' works on this task alone';
   $('#start').disabled = !path || !picked || busy;
@@ -67,7 +64,7 @@ function showPicks() {
 $('#subagents-toggle').onclick = () => {
   const path = projectSelect.value;
   const picked = choice();
-  if (!path || !picked || picked.agent.id === 'free') return;
+  if (!path || !picked) return;
   const next = !subagentsEnabled(path);
   data.settings.subagentsByProject ||= {};
   data.settings.subagentsByProject[path] = next;
@@ -286,7 +283,7 @@ composer.onsubmit = async event => {
   busy = true;
   if (!await switchView('tasks')) { busy = false; return; }
   const files = attachments.composer.ids(), shown = filter;
-  const subagents = picked.agent.id !== 'free' && subagentsEnabled(project);
+  const subagents = subagentsEnabled(project);
   showPicks();
   const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files,subagents};
   let result;

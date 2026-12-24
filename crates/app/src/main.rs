@@ -3,7 +3,7 @@
 mod shell;
 mod system;
 
-use base::{Value, agents::SUBAGENT_ARG};
+use base::{Value, agents::SUBAGENT_ARG, json};
 use shell::{Msg, Sender};
 use tauri::{Manager, RunEvent, State, WindowEvent, ipc::{InvokeBody, Request}};
 use tokio::sync::oneshot;
@@ -32,6 +32,11 @@ async fn attach(to: State<'_, Sender>, request: Request<'_>) -> Result<Value, St
 fn closing(to: State<'_, Sender>, blocked: bool) {
     let _ = to.send(Msg::PageAnswered(blocked));
 }
+/// Opens Windows' own voice typing, which writes where the cursor is.
+#[tauri::command]
+fn dictate() -> Value {
+    if system::voice_typing() { json!({ "ok": true }) } else { json!({ "ok": false, "error": "Could not open voice typing. Press Win+H." }) }
+}
 #[tauri::command]
 fn window(window: tauri::WebviewWindow, action: String) -> Result<(), String> {
     match action.as_str() {
@@ -57,7 +62,7 @@ fn main() {
     }
     let app = builder
         .manage::<Sender>(send.clone())
-        .invoke_handler(tauri::generate_handler![call, attach, closing, window])
+        .invoke_handler(tauri::generate_handler![call, attach, closing, window, dictate])
         .setup(move |app| {
             shell::start(app.handle().clone(), app.state::<Sender>().inner().clone(), receive);
             Ok(())

@@ -82,13 +82,17 @@ fn legacy_settings_project_overrides_and_invalid_choices_survive_reopening() {
     assert!(config.values()["projects"][&project].is_null());
 }
 
+/// Also how the only free model was called before each service had its own key.
+const FREE: &str = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b";
+
 #[test]
 fn free_models_need_the_projects_consent() {
     let temp = tempfile::tempdir().unwrap();
     let project = text(&temp.path().join("p"));
+    std::fs::write(temp.path().join("models.json"), json!({ "free/nvidia": [{ "id": FREE, "name": "Nemotron" }] }).to_string()).unwrap();
     let config = settings(temp.path());
     config.add_project(&project);
-    let free = json!({ "agent": "free", "model": config::models::FREE_MODELS[0].0 });
+    let free = json!({ "agent": "free", "model": FREE });
     let save = |entry: Value| config.save(&json!({ "projects": { &project: entry }, "modelByProject": { &project: free } })).unwrap();
     assert!(save(json!({ "defaultChoice": free }))["projects"][&project]["defaultChoice"].is_null());
     assert_eq!(save(json!({ "allowFreeModels": true, "defaultChoice": free }))["modelByProject"][&project]["agent"], "free");

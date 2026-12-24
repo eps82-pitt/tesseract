@@ -9,7 +9,8 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 ## What it does
 
 - **All your agents in one window.** Tesseract runs each company's own command-line tool, so it uses the plans you already have.
-- **Subagents you can see.** Let an agent hand parts of a task to other agents, and follow the branches below it.
+- **A team for bigger tasks.** With **Subagents** on, the main agent leads: it starts managers for areas such as design, frontend, backend and quality assurance, and they start their own workers. The **Team** tab shows who works for whom and what each one is doing.
+- **Voice typing.** Click the microphone and speak. It uses the voice typing built into Windows.
 - **You stay in charge.** An agent that needs permission asks you: allow once, always allow, or deny. You can also send it a message while it works.
 - **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how much work the free models did.
 - **Review and commit.** Read the changes, choose files, commit and push.
@@ -22,6 +23,8 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 | ![Changes view with file differences and a commit box](docs/images/changes.png) | ![Usage card with the 5-hour and weekly limits](docs/images/usage.png) |
 | **Decide what agents may do** | **Choose your models** |
 | ![A task asking for permission, with Allow once, Always allow and Deny](docs/images/approval.png) | ![Agents and models with a checkbox for each](docs/images/models.png) |
+
+![Team chart: the main agent, its managers and their workers](docs/images/team.png)
 
 ## Set it up
 
@@ -67,7 +70,7 @@ Choose **Open folder**, type what you want done, choose a model and press **Star
 - **Agents can change files and run commands** in the project you choose. Use Git, and review the changes before you commit. **Settings > Agents** sets what each one may do, from read-only to **Allow everything**. Each project can also allow other folders.
 - **Branch per task** (Settings > Projects and Git) gives each task its own copy, so tasks running side by side cannot overwrite each other.
 - **Your data stays on your computer**, in `%APPDATA%\Tesseract`. Your prompts and code go only to the agents you use. Tesseract itself only looks for updates, on GitHub, npm and winget.
-- **Free models** are optional and use [OmniRoute](https://github.com/cheaper-inference/OmniRoute) with your own free NVIDIA key. Setup is under **Settings > Accounts**. They are off for every project until you allow them, because prompts and code go to outside companies that may keep them.
+- **Free models** are optional. Under **Settings > Accounts > Add a service**, pick a service marked Free or Free trial (such as OpenRouter), create your own account and paste its API key. They run in [OpenCode](https://opencode.ai). They are off for every project until you allow them, because prompts and code go to outside companies that may keep them.
 
 ## If something is wrong
 

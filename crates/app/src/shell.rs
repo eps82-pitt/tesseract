@@ -1,7 +1,7 @@
 //! Everything around the window runs on the engine's own thread, in the order it happened.
 //! The main thread only passes events on; Tauri carries out window calls from here.
 use crate::system;
-use base::{Env, Value, agents::Agents, fail, js::{test, text, truthy}, json, proc::{ToolOptions, run_tool, system32}, re};
+use base::{Env, Value, agents::Agents, fail, js::{test, text, truthy}, json, re};
 use engine::{Engine, Hooks, Options};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -44,19 +44,6 @@ const BACKGROUND: Color = Color(0x16, 0x15, 0x14, 0xff);
 fn is_settings_file(file: &Path) -> bool {
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     test(re!(r"(?i)\.json$"), &name) && !test(re!(r"(?i)^(?:\.env|\.?credentials|auth\.|accounts\.|tokens?\.)"), &name)
-}
-
-/// Only true when nothing but this computer can reach the port.
-async fn is_local_only(port: u16) -> bool {
-    let env = Env::current();
-    let options = ToolOptions { env: env.clone(), cwd: std::env::temp_dir(), timeout: Duration::from_secs(5), max: 16 * 1024 * 1024, input: None };
-    let Ok(output) = run_tool(&system32(&env, "netstat.exe"), &["-ano".into()], options).await else { return false };
-    let end = format!(":{port}");
-    let listeners: Vec<&str> = output.lines().filter_map(|line| {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        (parts.len() > 2 && parts[0] == "TCP" && parts[1].ends_with(&end) && parts[2].ends_with(":0")).then(|| parts[1])
-    }).collect();
-    !listeners.is_empty() && listeners.iter().all(|l| *l == format!("127.0.0.1:{port}"))
 }
 
 pub fn start(app: AppHandle, to: Sender, mut receive: mpsc::UnboundedReceiver<Msg>) {
@@ -151,9 +138,7 @@ impl Shell {
                 }
                 std::fs::read_to_string(file).map(Some).map_err(|e| e.to_string())
             })),
-            is_local_only: Rc::new(|port| Box::pin(is_local_only(port))),
             open_folder: Rc::new(|folder: &str| system::open(folder)),
-            open_dashboard: Rc::new(|| { system::open("http://127.0.0.1:20128/"); }),
             login_item: Rc::new(move |on| system::open_at_login(on, &program)),
             close_now: hook!(|this| this.map_or_else(|| fail("The window cannot be closed."), |t| t.close_now())),
             restart: hook!(|this| if let Some(this) = this {

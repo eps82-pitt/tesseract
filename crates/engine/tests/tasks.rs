@@ -178,7 +178,7 @@ fn the_prompt_goes_over_stdin_with_a_filtered_environment_and_few_updates() {
         assert_eq!(child.prompt().await, prompt.clone() + SAVE_CONTEXT + ASK_FOR_TITLE);
         assert_eq!(child.cwd, f.project);
         assert_eq!((child.env("OTHER"), child.env("MISSION_CONTROL_HANDOFF")), ("ok", "off"));
-        for key in ["CLAUDECODE", "CODEX_HOME", "OMNIROUTE_API_KEY", "MY_TOKEN", "MC_SUBAGENT_TOKEN"] {
+        for key in ["CLAUDECODE", "CODEX_HOME", "MY_TOKEN", "MC_SUBAGENT_TOKEN"] {
             assert_eq!(child.env(key), "", "{key}");
         }
         assert_eq!(app.one("remove", json!(id)).await["ok"], false);
@@ -647,7 +647,7 @@ fn gemini_runs_a_task_and_goes_on_in_the_same_session() {
         let child = f.child(&id).await;
         let said = child.prompt().await;
         assert!(said.starts_with("This task is read-only. Read files with your file tool.") && said.contains("options:\nls folder\ngit ls-files -co --exclude-standard folder\ngit grep"), "{said}");
-        assert!(said.contains("Start other agents only with the three tools named below"));
+        assert!(said.contains("Start other agents only with the tools named below"));
         assert_eq!(child.env("MC_SUBAGENT_TOKEN").len(), 64);
     });
 }
@@ -840,71 +840,49 @@ fn an_agent_names_its_chat_and_a_slash_command_stays_as_it_is() {
 
 #[test]
 fn free_models_need_consent_each_time_and_their_key_stays_hidden() {
-    // The port is fixed. When a real server uses it, this test must not talk to it.
-    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:20128") else { return eprintln!("Skipped: port 20128 is in use.") };
-    listener.set_nonblocking(true).unwrap();
     run(|f| async move {
-        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-        tokio::task::spawn_local(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let _ = socket.read(&mut [0; 4096]).await;
-                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}").await;
-            }
-        });
+        f.models();
+        assert_eq!(f.open().agent("free").await["note"], "Add a key under Settings > Accounts");
+        f.models();
+        f.free_key("zai", "simulated-key");
         let app = f.open();
-        assert_eq!(app.agent("free").await["note"], "Not set up yet");
-        assert_eq!(app.one("freeModels", json!({ "action": "save", "key": "simulated-key" })).await["keySaved"], true);
         let free = app.agent("free").await;
-        assert_eq!(free["available"], true);
+        assert_eq!((&free["available"], &free["note"]), (&json!(true), &json!("")));
+        assert_eq!((&free["models"][0]["note"], &free["options"][0]["note"]), (&json!("Z.ai"), &json!("Z.ai")));
+        assert!(!app.call("accounts", &[]).await.to_string().contains("simulated-key"));
         let choice = json!({ "agent": "free", "model": free["models"][0]["id"] });
         assert_eq!(app.try_start(choice.clone()).await["error"], "Allow free models for this project first.");
         app.project(json!({ "allowFreeModels": true })).await;
-        let mut lead = choice.clone();
-        lead["subagents"] = json!(true);
-        assert_eq!(app.try_start(lead).await["error"], "Free models cannot use subagents.");
         let id = app.start(choice.clone()).await;
         let child = f.child(&id).await;
-        assert_eq!((child.env("CODEX_HOME"), child.env("OMNIROUTE_API_KEY")), (path(&f.data.join("omniroute-codex")).as_str(), "simulated-key"));
-        assert!(!child.line().contains("simulated-key"));
-        assert_eq!(child.params("thread/start").await["model"], choice["model"]);
-        child.params("turn/start").await;
-        child.say("accidental echo simulated-key");
-        child.say("done");
-        child.complete(json!({ "usage": { "inputTokens": 90, "outputTokens": 10 } }));
-        child.exit(0);
+        assert_eq!((child.name.as_str(), child.args.as_slice()), ("opencode", ["acp".to_string()].as_slice()));
+        assert_eq!((child.env("ZHIPU_API_KEY"), child.env("PERPLEXITY_API_KEY")), ("simulated-key", ""));
+        let config: Value = serde_json::from_str(child.env("OPENCODE_CONFIG_CONTENT")).unwrap();
+        assert_eq!((&config["enabled_providers"], &config["permission"]["edit"]), (&json!(["free-zai"]), &json!("allow")));
+        assert_eq!(child.params("session/set_config_option").await["value"], "free-zai/glm-4.7-flash");
+        child.params("session/prompt").await;
+        child.ask_command("npm test");
+        until!(app.job(&id).await["need"]["command"] == "npm test");
+        app.answer(&id, &app.job(&id).await["need"]["id"], "deny").await;
+        child.finish("The key is simulated-key");
         until!(app.status(&id).await == "done");
-        assert_eq!(app.state().await["usage"]["today"]["free"], json!({ "tokens": 100, "jobs": 1, "week": { "tokens": 100, "jobs": 1 } }));
-        assert_eq!(details(&app.job(&id).await), ["accidental echo [redacted]", "done"]);
+        assert_eq!(app.job(&id).await["result"], "The key is [redacted]");
+        assert_eq!(app.state().await["usage"]["today"]["free"]["jobs"], 1);
         assert!(!std::fs::read_to_string(f.data.join("jobs").join(format!("{id}.json"))).unwrap().contains("simulated-key"));
         app.project(json!({ "allowFreeModels": false })).await;
         assert_eq!(app.reply(&id, "again").await["error"], "Allow free models for this project first.");
 
-        // Taking the permission back, or stopping, while the server starts.
-        for stop in [false, true] {
-            app.project(json!({ "allowFreeModels": true })).await;
-            f.local_only.set(None);
-            let (engine, input) = (app.engine.clone(), json!({ "agent": "free", "model": choice["model"], "project": f.project, "prompt": "review" }));
-            let result = tokio::task::spawn_local(async move { engine.call("start", &[input]).await.unwrap() });
-            until!(app.engine.running() == 1);
-            if stop {
-                assert!(app.engine.stop_all().await);
-            } else {
-                app.project(json!({ "allowFreeModels": false })).await;
-            }
-            f.local_only.set(Some(true));
-            let error = result.await.unwrap()["error"].clone();
-            assert_eq!(error, if stop { "Task cancelled." } else { "Allow free models for this project first." });
-            assert_eq!(app.engine.running(), 0);
-        }
-        // A waiting free task starts in the background and still takes its slot at once.
+        // A waiting task starts by itself, but not without its key.
+        app.project(json!({ "allowFreeModels": true })).await;
         app.save(json!({ "maxRunning": 1 })).await;
         let blocking = app.start(claude()).await;
-        let (first, second) = (app.start(choice.clone()).await, app.start(choice).await);
+        let (first, second) = (app.start(choice.clone()).await, app.start(choice.clone()).await);
         f.child(&blocking).await.exit(0);
         f.child(&first).await;
-        assert_eq!(app.status(&second).await, "queued");
-        assert_eq!(app.engine.running(), 1);
+        assert_eq!((app.status(&second).await.as_str(), app.engine.running()), ("queued", 1));
+        assert_eq!(app.one("freeModels", json!({ "action": "remove", "provider": "zai" })).await["ok"], true);
+        assert_eq!(app.agent("free").await["available"], false);
+        assert_eq!(app.reply(&id, "again").await["error"], "Add a key for this service under Settings > Accounts first.");
     });
 }
 

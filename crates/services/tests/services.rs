@@ -1,11 +1,11 @@
 mod common;
 
-use base::{Env, Value, agents::discover, is_ok, json, store::Store};
+use base::{Env, Value, agents::discover, json, store::Store};
 use common::{Fake, answer, fetch, find, run, script, text};
-use config::models::{FREE_MODELS, Models};
+use config::models::Models;
 use services::accounts::Command;
 use services::services::{OnExit, Options, Services};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -27,7 +27,6 @@ struct Setup {
     terminals: Rc<RefCell<Vec<(Command, String, Option<OnExit>)>>>,
     /// What the engine was told, in order.
     told: Rc<RefCell<Vec<String>>>,
-    dashboard: Rc<Cell<usize>>,
 }
 impl Setup {
     fn bin(&self) -> PathBuf {
@@ -73,7 +72,7 @@ fn setup(tools: &[&str]) -> Setup {
         env.set(key, text(&home));
     }
     let store = Store::new(&data).unwrap();
-    let (terminals, told, dashboard) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])), Rc::new(Cell::new(0)));
+    let (terminals, told) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
     let note = |what: &'static str| -> Rc<dyn Fn()> {
         let told = told.clone();
         Rc::new(move || told.borrow_mut().push(what.into()))
@@ -82,14 +81,13 @@ fn setup(tools: &[&str]) -> Setup {
         let told = told.clone();
         Rc::new(move |id| told.borrow_mut().push(format!("{what} {id}")))
     };
-    let (opened, shown) = (terminals.clone(), dashboard.clone());
+    let opened = terminals.clone();
     let services = Services::new(Options {
         agents: discover(&env), store: store.clone(), models: Models::new(&home, &[], Rc::new(|| {}), &data), cipher: Rc::new(Fake(true)),
         fetch: fetch(|request| {
-            assert!(request.headers.iter().all(|(name, value)| *name == "Authorization" && *value == format!("Bearer {SECRET}")));
-            answer(200, json!({ "data": [{ "id": FREE_MODELS[0].0 }, { "id": "openrouter/auto" }, { "id": SECRET }, { "id": "bad&cmd" }] }).to_string())
+            assert_eq!(request.headers, [("Authorization", format!("Bearer {SECRET}"))]);
+            answer(200, json!({ "data": [{ "id": "glm-4.7-flash" }] }).to_string())
         }),
-        is_local_only: Rc::new(|_| Box::pin(async { true })), open_dashboard: Rc::new(move || shown.set(shown.get() + 1)),
         app_version: "2.0.0".into(), interactive: Rc::new(move |command: Command, title: &str, then: OnExit| {
             if !command.file.as_ref().is_some_and(|f| f.is_absolute()) {
                 return base::fail("That tool is not installed.");
@@ -100,7 +98,7 @@ fn setup(tools: &[&str]) -> Setup {
         refresh: note("refresh"), switched: note_id("switched"), credits: Rc::new(|_| false), load_models: note_id("load"),
         recheck: note("recheck"), enable: note_id("enable"), data, home, env,
     });
-    Setup { dir, services, store, terminals, told, dashboard }
+    Setup { dir, services, store, terminals, told }
 }
 
 #[test]
@@ -209,7 +207,10 @@ fn rows_show_every_service_and_a_new_sign_in() {
             ["connected", "signed-out", "signed-out", "connected", "signed-out", "unknown"]);
         assert_eq!(find(&rows, "claude")["account"], "a@example.org");
         assert_eq!((&find(&rows, "claude")["installed"], &find(&rows, "copilot")["installed"]), (&json!(true), &json!(false)));
-        assert_eq!(*find(&rows, "free"), json!({ "agent": "free", "name": "Free models", "installed": false, "running": false, "keySaved": false }));
+        let free = find(&rows, "free");
+        assert_eq!((&free["name"], &free["installed"]), (&json!("Free models"), &json!(false)));
+        let services: Vec<&str> = free["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+        assert_eq!(services, ["openrouter", "google", "nvidia", "zai", "kilo", "sambanova", "cohere", "cerebras"]);
         assert!(!rows.to_string().contains("fake-private"));
         assert_eq!(s.services.account_state("codex"), "signed-out");
         // Copilot saying it is signed out counts more than its finished task.
@@ -234,29 +235,35 @@ fn the_perplexity_key_is_its_sign_in() {
     assert_eq!(act("saveKey", json!(SECRET)), json!({ "ok": true }));
     assert_eq!(s.told(), ["enable perplexity", "switched perplexity", "refresh"]);
     assert_eq!(s.services.account_state("perplexity"), "connected");
-    assert_eq!(s.services.perplexity_key().unwrap().as_deref(), Some(SECRET));
+    let keyed = s.services.keyed("perplexity");
+    assert_eq!((keyed.len(), keyed[0].env, keyed[0].key.as_str()), (1, "PERPLEXITY_API_KEY", SECRET));
     assert_eq!(act("removeKey", Value::Null), json!({ "ok": true }));
     assert_eq!(s.told(), ["switched perplexity", "refresh"]);
     assert_eq!(s.services.account_state("perplexity"), "signed-out");
 }
 
 #[test]
-fn free_models_need_a_key_and_show_only_tested_ones() {
-    let s = setup(&["npm"]);
+fn free_models_are_set_up_from_the_page() {
+    let s = setup(&["winget"]);
     run(async {
         let free = async |input: Value| s.services.free_models(&input).await;
-        assert_eq!(free(json!({ "action": "install" })).await["ok"], true);
-        assert_eq!(s.command(), "npm.cmd install -g --ignore-scripts --include=optional omniroute");
-        assert_eq!(free(json!({ "action": "test" })).await["error"], "Save an OmniRoute key first.");
-        assert_eq!(free(json!({ "action": "save", "key": "a\nb" })).await["error"], "Could not save the key. Check the key and Windows encryption.");
-        assert_eq!(free(json!({ "action": "save", "key": SECRET })).await["keySaved"], true);
-        assert_eq!(free(json!({ "action": "dashboard" })).await["ok"], true);
-        assert_eq!(s.dashboard.get(), 1);
-        let list = free(json!({ "action": "test" })).await;
-        assert_eq!(list, json!({ "ok": true, "installed": false, "running": false, "keySaved": true,
-            "models": [{ "id": FREE_MODELS[0].0, "name": FREE_MODELS[0].1 }] }));
-        assert_eq!(free(json!({ "action": "remove" })).await["keySaved"], false);
-        assert!(is_ok(&free(json!({ "action": "status" })).await));
+        let install = free(json!({ "action": "install" })).await;
+        assert_eq!((&install["ok"], &install["id"]), (&json!(true), &json!("terminal")));
+        assert_eq!(s.command(), "winget.cmd install --id Anomaly.OpenCode --exact --source winget");
+        assert_eq!(s.terminals.borrow()[0].1, "Install OpenCode");
+        assert_eq!(s.told(), ["enable free"]);
+        s.exit(0);
+        assert_eq!(s.told(), ["recheck"]);
+        let saved = free(json!({ "action": "save", "provider": "zai", "key": SECRET })).await;
+        assert_eq!(s.told(), ["enable free", "refresh"]);
+        assert_eq!((&saved["ok"], &saved["installed"], &saved["note"]), (&json!(true), &json!(false), &Value::Null));
+        assert_eq!(saved["providers"][3]["models"], json!([{ "id": "zai/glm-4.7-flash", "name": "GLM 4.7 Flash" }]));
+        assert_eq!(find(&s.services.accounts().await, "free")["providers"], saved["providers"]);
+        assert!(s.services.has_free_key() && s.services.can_use_free("zai/any") && !s.services.can_use_free("google/any"));
+        let refused = free(json!({ "action": "save", "provider": "other", "key": SECRET })).await;
+        assert_eq!((&refused["error"], refused["providers"].is_array()), (&json!("Choose a known service."), true));
+        assert_eq!(free(json!({ "action": "remove", "provider": "zai" })).await["providers"][3]["keySaved"], false);
+        assert!(!s.services.has_free_key());
         assert_eq!(free(Value::Null).await["error"], "Choose a supported Free models action.");
     });
 }

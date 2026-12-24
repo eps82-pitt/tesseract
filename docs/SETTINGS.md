@@ -33,13 +33,14 @@ Verified with a real signed-in run (samples: `docs/samples/gemini-run.jsonl`, `d
 - Models: `agy models` prints `id<TAB>name (Effort)`, for example `gemini-4-hydrogen-high<TAB>Gemini Hydrogen (High)`. The effort is the last part of the id. Show one model per name ("Gemini Helium", "Gemini Hydrogen") with its efforts in the effort control; "Default" means high.
 - Limits: `agy usage --json` gives `command.data.groups[].buckets[]` with `window` (`5h`, `weekly`), `remaining_fraction` and `reset_time`. It uses no tokens. Poll like Claude's `/usage`.
 
-## OmniRoute ("Free models")
-An extra agent, id `free`, name "Free models", using OmniRoute (npm `omniroute`, local server `http://127.0.0.1:20128/v1`). It runs through the Codex CLI with a separate `CODEX_HOME` at `<userData>/omniroute-codex` whose `config.toml` holds `model_provider = "omniroute"` and `[model_providers.omniroute]` with `base_url`, `env_key = "OMNIROUTE_API_KEY"`, `requires_openai_auth = false`, `wire_api = "responses"`. It must never use or change `~/.codex`.
-- Setup steps in Accounts: 1 Install (button; `npm install -g --ignore-scripts --include=optional omniroute` in the app terminal), 2 Start (the app runs it only while needed: starts it for a free-model job or the dashboard, stops it after 10 idle minutes, and ends only the process it started; OmniRoute listens on 0.0.0.0 without a key by default, so always set `OMNIROUTE_SERVER_HOST`, `HOST`, `HOSTNAME` and `API_HOST` to `127.0.0.1` and `REQUIRE_API_KEY=true`, then check the real listening address and stop it if it is anything else), 3 Open dashboard in the browser to add free API keys, 4 paste the OmniRoute key, stored with Electron `safeStorage` (main process only, never returned to the page, "Saved" and Remove shown), 5 Test connection via `GET /v1/models`.
-- Accounts shows the setup (install, open OmniRoute, paste key) only until a key is saved. After that: Ready, the model names, Test, Open OmniRoute, Remove key and the projects that allow it. The server starts by itself. The account dropdown shows only when a tool has more than one account.
-- Text in setup: use free API keys only; do not connect Claude, ChatGPT or Copilot subscriptions, because that can get those accounts banned; prompts and code go to outside companies that may keep them.
-- Per project "Allow free models" is off by default. Without it, `start` refuses `free` for that project and the picker explains why.
-- Models: a fixed list, see "Free models: a fixed list of tested models".
+## Free models: a key per service (replaces OmniRoute, decided 2026-12-24)
+Agent `free`, "Free models". It runs in OpenCode, like Perplexity, which talks to every service itself; no server of our own. Services are a fixed table in `crates/config/src/providers.rs`, checked by hand on each service's own pages.
+- Bridge: `freeModels({action, provider?, key?})`, actions `status`, `save`, `remove`, `test` (each for one provider) and `install` (OpenCode through winget in the app terminal). Every answer is `{ok, error?, note?, installed, providers}`, and `install` adds the terminal's `id` and `title`; `accounts()` has the same fields in its `free` row.
+- Provider: `{id, name, cost:'free'|'trial'|'paid', limits, privacy, card:boolean, signup, keyPage, steps:[string], hint, keySaved:boolean, models:[{id,name}]}`. `limits`, `privacy` and `steps` are plain sentences for the user; `hint` is what a key looks like, such as `gsk_…`; `signup` and `keyPage` are https links.
+- `save` first asks the service for its models with that key. A refused key is not saved. The answer also gives the models, of which only free ones that can use tools are kept.
+- Keys are encrypted by Windows for this user (`keys.rs`), one file per service, sent only to that service and to OpenCode through its environment, and never returned to the page, logged or saved in jobs.
+- Model ids are `<provider>/<model>`. Per project "Allow free models" stays off by default, because prompts and code go to outside companies. Never use subscription logins here.
+- Settings > Accounts: one "Add a service" dropdown lists every service with a Free, Free trial or Paid label. Picking one shows its limits, the steps, links to sign up and to the key page, and a field for the key. Services in use are listed with Test and Remove.
 
 ## Agents
 - `enabledAgents`: turned-off agents disappear from the picker, sidebar usage and handoffs. At least one stays on.
@@ -78,7 +79,7 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 - About: app version and each agent tool's version with "Check for updates": show the installed and newest version of each tool and offer its own update command in the terminal (winget's for a tool winget installed). The app itself has no update server yet, so say "Updates are installed by hand for now".
 
 ## Bridge additions
-`accounts()`, `accountAction({agent, action, profile?, name?})`, `freeModels({action, key?})`, `projectSettings({project, values})`, `limitChoice({id, choice})`, `worktree({id, action})`, `clearHistory()`, `searchJobs(text)`, `exportSettings(options)`, `importSettings()`, `versions()`. Exact parameters, validated in main, plain-English errors.
+`accounts()`, `accountAction({agent, action, profile?, name?})`, `freeModels({action, provider?, key?})`, `projectSettings({project, values})`, `limitChoice({id, choice})`, `worktree({id, action})`, `clearHistory()`, `searchJobs(text)`, `exportSettings(options)`, `importSettings()`, `versions()`. Exact parameters, validated in main, plain-English errors.
 
 ## Decisions where this differs from SPEC.md (this file wins)
 - Retention: up to 1,000 stored tasks. Summaries only stay in memory, so the 250 MB budget must also hold with 1,000 tasks.
@@ -90,24 +91,11 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 - `state().usage` reports the profile in use for each agent (`profile` id beside its limits). Samples are stored under `<agent>/<profile>.<window>`; existing samples belong to the default profile.
 - Profiles exist for claude, codex and copilot only. Gemini has one account (sign out and in to change it). GitHub uses `gh auth switch`, which also changes git pushes and the credits reading; say so before switching.
 - Free models: usage shows jobs and tokens today and over 7 days (from the saved task history), with no percentage and no forecast.
-- Finding tools: `agy.exe` from PATH, then `WinGet\Links\agy.exe`, then `WinGet\Packages\Google.AntigravityCLI_*\agy.exe`. `omniroute.cmd` from `%APPDATA%\npm`, then PATH.
+- Finding tools: `agy.exe` from PATH, then `WinGet\Links\agy.exe`, then `WinGet\Packages\Google.AntigravityCLI_*\agy.exe`.
 
 ## Finished modules to connect (do not rewrite)
 `accounts.rs`, `gemini.rs`, `versions.rs` are written, reviewed and tried against the real tools. They start tools through `run_tool` in `proc.rs`, because Windows cannot run `codex.cmd`, `copilot.cmd` or `npm.cmd` directly. Pass full paths from `findCli` in `files` (`claude, codex, gemini, copilot, github: gh, npm, winget`).
-`worktrees.rs`, `omniroute.rs` and `rules.rs` are finished too. `merge()` returns `needsCommit` when the task's copy has uncommitted work: offer "Commit and merge" there, using the task title as the message.
-
-## Free models: a fixed list of tested models
-OmniRoute also lists over 1,000 entries nobody set up. Some use the signed-in ChatGPT or Devin tools on this computer (`cxa/`, `dva/`), others imitate websites (`cfp/`, `ddgw/`, `veo-free/`), and `auto` can choose any of them. So `freeModels` in `omniroute.rs` is the whole list: at most five, each added only after it finished the same small coding task twice in a row through Codex. `start` refuses everything else. This replaces the 200-model list and "plus Auto" above.
-
-Tried on 2026-12-21: Nemotron 3.5 Super passed. Nemotron 3.5 Lightning passed some runs only, Kimi K3.1 Pro never answered, Nemotron 3 Ultra is not available to the account, GLM 5.3, Intellect 4 and Flint 1.1 on OpenRouter dropped the connection, gpt-oss-20b on NVIDIA was refused (401).
-
-What makes Codex work with them:
-- `model_catalog_json` describes each model. Without it Codex offers `apply_patch`, which these models get refused for, and nothing is written.
-- `[windows] sandbox = "unelevated"`. With no setting every command is "blocked by policy". Never use `elevated` with a separate `CODEX_HOME`: each one asks for administrator rights and resets the shared sandbox password, so the user's normal Codex asks again too. Extra Codex accounts get the same setting on the command line.
-
-## Free models in the interface: decided 2026-12-21
-- Model selection: yes. They appear last in the model menu, after Copilot, only when a key is saved, the project allows them and one real task has passed. Show at most five coding models chosen by us (candidates: Kimi K3.1 Pro, GLM 5.3, Nemotron 3.5 Super), each marked with its service. Never the full list of over 1,000.
-- Usage circle: no. Each service limits differently (NVIDIA per minute, OpenRouter per day, Groq per model), so one percentage would be made up. The sidebar's usage list shows the number of jobs today instead, once a key is saved; its card adds tokens, the last 7 days and a button to OmniRoute's own dashboard. When a service refuses because of its limit, say so on the task and offer another model.
+`worktrees.rs` and `rules.rs` are finished too. `merge()` returns `needsCommit` when the task's copy has uncommitted work: offer "Commit and merge" there, using the task title as the message.
 
 ## App updates
 `update.rs` asks GitHub for the newest release when the installed app starts and every 6 hours, downloads the installer in the background and compares it with the SHA-256 GitHub lists. Once it is ready, a dialog asks once per version whether to update now, but never while a task runs or another dialog is open. It installs when Tesseract quits, or at once from that dialog or "Restart to update", which refuses while a task runs and opens Tesseract again afterwards. `npm run release` publishes a version.

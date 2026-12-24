@@ -2,10 +2,10 @@
 use crate::accounts::{self, Accounts, Command, NOT_CHANGED, ORDER};
 use crate::http::Fetch;
 use crate::keys::{Cipher, Key};
-use crate::omniroute::{self, OmniRoute};
+use crate::free::FreeKeys;
 use crate::versions::{check_versions, install_command, tool_for};
-use crate::{Files, Later, Run, TOOL_TIMEOUT, runner, strings};
-use base::{Env, Value, agents::{Agents, cli_name, find_cli}, fail, is_ok, js::{assign, text}, json, store::Store};
+use crate::{Files, Run, TOOL_TIMEOUT, runner, strings};
+use base::{Env, Value, extra::Keyed, agents::{Agents, cli_name, find_cli}, fail, is_ok, js::{assign, text}, json, store::Store};
 use config::models::Models;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -23,8 +23,6 @@ pub struct Options {
     pub models: Rc<Models>,
     pub cipher: Rc<dyn Cipher>,
     pub fetch: Fetch,
-    pub is_local_only: Rc<dyn Fn(u16) -> Later<bool>>,
-    pub open_dashboard: Rc<dyn Fn()>,
     pub app_version: String,
     /// Runs a command in a terminal the user sees: command, title, what to do with its exit code.
     pub interactive: Rc<dyn Fn(Command, &str, OnExit) -> Value>,
@@ -43,9 +41,9 @@ pub struct Options {
 pub struct Services {
     o: Options,
     pub files: Files,
-    pub omni: Rc<OmniRoute>,
     run: Run,
     perplexity: Key,
+    free: FreeKeys,
     accounts: Accounts,
     /// Profiles whose sign-out before removal is still open.
     removing: RefCell<HashSet<String>>,
@@ -70,9 +68,8 @@ impl Services {
                 extra_state: Box::new(move |agent| extra.upgrade().map_or_else(|| "unknown".into(), |s| s.account_state(agent))),
                 ..accounts::Options::new(o.data.clone(), o.env.clone(), run.clone(), files.clone())
             });
-            let omni = OmniRoute::new(omniroute::Options::new(o.data.clone(), o.home.clone(), o.env.clone(), o.fetch.clone(),
-                o.cipher.clone(), o.is_local_only.clone()));
-            Services { files, omni, run, accounts, perplexity: Key::new(o.data.join("perplexity-key.bin"), "Perplexity", o.cipher.clone()),
+            let free = FreeKeys::new(&o.data, o.cipher.clone(), o.fetch.clone(), o.models.clone());
+            Services { files, free, run, accounts, perplexity: Key::new(o.data.join("perplexity-key.bin"), "Perplexity", o.cipher.clone()),
                 removing: Default::default(), states: Default::default(), me: me.clone(), o }
         })
     }
@@ -143,17 +140,29 @@ impl Services {
         }
         found
     }
-    pub fn perplexity_key(&self) -> Result<Option<String>, String> {
-        self.perplexity.read()
+    /// The keys a task of this agent gets, each with the service it is for.
+    pub fn keyed(&self, agent: &str) -> Vec<Keyed> {
+        match agent {
+            "perplexity" => self.perplexity.read().ok().flatten().into_iter()
+                .map(|key| Keyed { id: "perplexity-agent".into(), env: "PERPLEXITY_API_KEY", key, config: None }).collect(),
+            "free" => self.free.keyed(),
+            _ => vec![],
+        }
+    }
+    pub fn has_free_key(&self) -> bool {
+        self.free.any()
+    }
+    /// Whether the service of this free model has a key.
+    pub fn can_use_free(&self, model: &str) -> bool {
+        self.free.can_use(model)
     }
     /// Gemini's usage as it prints it.
     pub async fn ask_gemini(&self) -> Option<String> {
         let file = self.file("gemini")?;
         (self.run)(file, strings(&["usage", "--json"]), self.o.env.clone(), TOOL_TIMEOUT).await.ok().map(|out| out.stdout)
     }
-    fn omni_status(&self) -> Value {
-        let status = self.omni.status();
-        json!({ "installed": status["installed"], "running": status["running"], "keySaved": status["keySaved"] })
+    fn free_status(&self) -> Value {
+        json!({ "installed": self.file("free").is_some(), "providers": self.free.rows() })
     }
 
     fn interactive(&self, file: Option<PathBuf>, args: Vec<String>, title: String, then: &Rc<dyn Fn()>) -> Value {
@@ -183,16 +192,7 @@ impl Services {
                 Ok(self.interactive(self.file(&program), args, format!("Update {}", tool.name), &o.refresh))
             }
             ("github", "install") => Ok(fail("This tool cannot be installed from here.")),
-            (_, "install") => {
-                if self.file(agent).is_some() {
-                    return Ok(fail(format!("{title} is already installed.")));
-                }
-                let Some(winget) = self.file("winget") else {
-                    return Ok(fail("Windows cannot install this by itself. Update App Installer in the Microsoft Store, then try again."));
-                };
-                (o.enable)(agent);
-                Ok(self.interactive(Some(winget), install_command(agent), format!("Install {title}"), &o.recheck))
-            }
+            (_, "install") => Ok(self.install(agent, title)),
             ("perplexity", "saveKey" | "removeKey") => {
                 let save = action == "saveKey";
                 let result = if save { self.perplexity.save(&input["key"]) } else { self.perplexity.remove().map_err(|_| NOT_CHANGED)? };
@@ -285,6 +285,16 @@ impl Services {
             _ => Ok(fail("Choose a supported account action.")),
         }
     }
+    fn install(&self, agent: &str, title: &str) -> Value {
+        if self.file(agent).is_some() {
+            return fail(format!("{title} is already installed."));
+        }
+        let Some(winget) = self.file("winget") else {
+            return fail("Windows cannot install this by itself. Update App Installer in the Microsoft Store, then try again.");
+        };
+        (self.o.enable)(agent);
+        self.interactive(Some(winget), install_command(agent), format!("Install {title}"), &self.o.recheck)
+    }
     fn has_profile(&self, agent: &str, id: &str) -> bool {
         self.accounts.profiles(agent).iter().any(|p| p["id"] == id)
     }
@@ -307,46 +317,41 @@ impl Services {
     }
 
     pub async fn free_models(&self, input: &Value) -> Value {
-        let mut found = json!(self.o.models.list("free"));
-        match text(input, "action") {
+        // The terminal it runs in, for the page to show.
+        let mut terminal = json!({});
+        let result = match text(input, "action") {
+            "status" => Ok(None),
             "install" => {
-                let args = strings(&["install", "-g", "--ignore-scripts", "--include=optional", "omniroute"]);
-                return self.interactive(self.file("npm"), args, "Install OmniRoute".into(), &self.o.refresh);
+                let result = self.install("free", "OpenCode");
+                if is_ok(&result) {
+                    terminal = result;
+                    Ok(None)
+                } else { Err(text(&result, "error").into()) }
             }
-            action @ ("save" | "remove") => {
-                let result = if action == "save" { Ok(self.omni.save_key(&input["key"])) } else { self.omni.remove_key() };
-                let Ok(result) = result else { return fail("Could not complete the OmniRoute request.") };
-                if !is_ok(&result) {
-                    return fail("Could not save the key. Check the key and Windows encryption.");
-                }
-                (self.o.refresh)();
-            }
-            action @ ("start" | "dashboard" | "test" | "models") => {
-                let list = ["test", "models"].contains(&action);
-                if list && !self.omni.has_key() {
-                    return fail("Save an OmniRoute key first.");
-                }
-                let result = self.omni.start().await;
-                if !is_ok(&result) {
-                    return fail(text(&result, "error"));
-                }
-                if action == "dashboard" {
-                    (self.o.open_dashboard)();
-                }
-                if list {
-                    let result = self.omni.models().await;
-                    if !is_ok(&result) {
-                        return fail("Could not read models. Check the server and saved key.");
+            action @ ("save" | "remove" | "test") => {
+                let service = text(input, "provider");
+                let result = match action {
+                    "save" => self.free.save(service, &input["key"]).await,
+                    "test" => self.free.test(service).await,
+                    _ => self.free.remove(service),
+                };
+                if result.is_ok() {
+                    if action == "save" {
+                        (self.o.enable)("free");
                     }
-                    found = result["models"].clone();
+                    (self.o.refresh)();
                 }
+                result
             }
-            "status" => {}
-            _ => return fail("Choose a supported Free models action."),
-        }
-        let mut out = json!({ "ok": true });
-        assign(&mut out, self.omni_status());
-        out["models"] = found;
+            _ => Err("Choose a supported Free models action.".into()),
+        };
+        let mut out = match result {
+            Ok(None) => json!({ "ok": true }),
+            Ok(Some(note)) => json!({ "ok": true, "note": note }),
+            Err(error) => fail(error),
+        };
+        assign(&mut out, terminal);
+        assign(&mut out, self.free_status());
         out
     }
 
@@ -371,7 +376,7 @@ impl Services {
             row["installed"] = json!(self.file(text(row, "agent")).is_some());
         }
         let mut free = json!({ "agent": "free", "name": "Free models" });
-        assign(&mut free, self.omni_status());
+        assign(&mut free, self.free_status());
         rows.insert(rows.len().saturating_sub(1), free);
         Value::Array(rows)
     }

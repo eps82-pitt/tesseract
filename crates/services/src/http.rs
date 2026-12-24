@@ -1,4 +1,4 @@
-//! One small HTTP client for OmniRoute and for updates.
+//! One small HTTP client for the services with free models and for updates.
 use crate::Later;
 use serde_json::Value;
 use std::io::Read;
@@ -12,8 +12,8 @@ pub struct Request {
     pub headers: Vec<(&'static str, String)>,
     /// For the whole answer, not only its start.
     pub timeout: Duration,
-    /// The address is on this computer: no proxy, and no redirect to anywhere else.
-    pub local: bool,
+    /// It holds the user's key, so no redirect may take it anywhere else.
+    pub private: bool,
 }
 pub struct Response {
     pub status: u16,
@@ -47,8 +47,8 @@ pub fn fetch() -> Fetch {
 fn get(request: Request) -> Result<Response, String> {
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     let mut config = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(request.timeout)).http_status_as_error(false);
-    if request.local {
-        config = config.proxy(None).max_redirects(0);
+    if request.private {
+        config = config.max_redirects(0);
     }
     let mut call = config.build().new_agent().get(&request.url);
     for (name, value) in request.headers {

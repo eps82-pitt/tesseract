@@ -138,7 +138,6 @@ pub struct Fixture {
     pub picked: Rc<RefCell<Vec<PathBuf>>>,
     pub imported: Rc<RefCell<Result<Option<String>, String>>>,
     pub exported: Rc<RefCell<Vec<String>>>,
-    pub local_only: Rc<Cell<Option<bool>>>,
     pub exec_path: RefCell<String>,
     engines: RefCell<Vec<Rc<Engine>>>,
     port: u16,
@@ -169,7 +168,7 @@ impl Fixture {
         });
         let f = Fixture { data: home.join("data"), project: path(&project), bin, children, port, home: home.into(), updates: Rc::default(),
             notices: Rc::default(), logins: Rc::default(), picked: Rc::default(), imported: Rc::new(RefCell::new(Ok(None))), exported: Rc::default(),
-            local_only: Rc::new(Cell::new(Some(true))), exec_path: RefCell::new("tesseract.exe".into()), engines: Default::default() };
+            exec_path: RefCell::new("tesseract.exe".into()), engines: Default::default() };
         for tool in TOOLS {
             f.install(tool);
         }
@@ -200,7 +199,14 @@ impl Fixture {
             "grok/default": [{ "id": "grok-1", "name": "Grok 1", "efforts": ["low", "medium", "high"] }],
             "kimi/default": [{ "id": "kimi-1", "name": "Kimi 1", "efforts": [] }],
             "opencode/default": [{ "id": "maker/open-1", "name": "Open 1", "efforts": [] }, { "id": "opencode/big-pickle", "name": "Big Pickle", "efforts": [] }],
+            "free/zai": [{ "id": "zai/glm-4.7-flash", "name": "GLM 4.7 Flash", "efforts": [], "context": 202752 }],
             "perplexity/default": [{ "id": "perplexity-agent/p-1", "name": "P 1", "efforts": [] }] }).to_string());
+    }
+    /// The user's key for a service with free models, saved earlier.
+    pub fn free_key(&self, service: &str, key: &str) {
+        use services::keys::Cipher;
+        let cipher = services::keys::UserCipher { data: self.data.clone() };
+        self.write(&format!("data/{service}-key.bin"), cipher.encrypt(key).unwrap());
     }
     fn env(&self) -> Env {
         let windows = std::env::var("SystemRoot").unwrap();
@@ -209,7 +215,7 @@ impl Fixture {
         let mut env: Env = ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"].iter().map(|key| (*key, path(&self.home))).collect();
         for (key, value) in [("PATH", folders), ("SystemRoot", windows), ("TEMP", path(&self.home)), ("FAKE_PORT", self.port.to_string()),
             ("PATHEXT", ".EXE;.CMD".into()), ("GIT_CONFIG_NOSYSTEM", "1".into()), ("OTHER", "ok".into()), ("CLAUDECODE", "1".into()),
-            ("CODEX_HOME", "inherited".into()), ("OMNIROUTE_API_KEY", "inherited".into()), ("MY_TOKEN", "inherited".into())] {
+            ("CODEX_HOME", "inherited".into()), ("MY_TOKEN", "inherited".into())] {
             env.set(key, value);
         }
         env
@@ -220,7 +226,7 @@ impl Fixture {
             assert!(agent.file.as_ref().is_none_or(|f| f.starts_with(&self.home)), "A real agent: {:?}", agent.file);
         }
         let (updates, notices, logins) = (self.updates.clone(), self.notices.clone(), self.logins.clone());
-        let (folder, files, imported, exported, local) = (self.picked.clone(), self.picked.clone(), self.imported.clone(), self.exported.clone(), self.local_only.clone());
+        let (folder, files, imported, exported) = (self.picked.clone(), self.picked.clone(), self.imported.clone(), self.exported.clone());
         let engine = Engine::new(Options { data: self.data.clone(), home: self.home.clone(), env, app_version: "1.0.0".into(), packaged: true, installed: false,
             exec_path: self.exec_path.borrow().clone(), agents: None, hooks: Hooks {
                 update: Rc::new(move |u| updates.borrow_mut().push(u)),
@@ -230,9 +236,7 @@ impl Fixture {
                 pick_files: Rc::new(move || { let f = files.borrow().clone(); Box::pin(async move { f }) }),
                 save_export: Rc::new(move |body| { exported.borrow_mut().push(body); Box::pin(async { Ok(true) }) }),
                 read_import: Rc::new(move || { let i = imported.borrow().clone(); Box::pin(async move { i }) }),
-                is_local_only: Rc::new(move |_| { let local = local.clone(); Box::pin(async move { until!(local.get().is_some()); local.get().unwrap() }) }),
                 open_folder: Rc::new(|_| true),
-                open_dashboard: Rc::new(|| {}),
                 login_item: Rc::new(move |on| logins.borrow_mut().push(on)),
                 close_now: Rc::new(|| json!({ "ok": true })),
                 restart: Rc::new(|| {}),

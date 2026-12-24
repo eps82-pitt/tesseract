@@ -16,9 +16,13 @@ struct Lead {
 async fn lead(f: &Fixture, app: &App, mut choice: Value) -> Lead {
     choice["subagents"] = json!(true);
     let id = app.start(choice).await;
-    let child = f.child(&id).await;
+    connected(f, &id).await
+}
+/// Any running task that may start others, a subagent too.
+async fn connected(f: &Fixture, id: &str) -> Lead {
+    let child = f.child(id).await;
     let (pipe, token) = (child.env("MC_SUBAGENT_PIPE").to_string(), child.env("MC_SUBAGENT_TOKEN").to_string());
-    Lead { id, child, pipe, token }
+    Lead { id: id.into(), child, pipe, token }
 }
 impl Lead {
     async fn call(&self, call: &str, args: Value) -> Value {
@@ -57,7 +61,7 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
         assert_eq!(serde_json::from_str::<Value>(&config).unwrap(), json!({ "mcpServers": { "tesseract": { "command": "tesseract.exe", "args": ["--subagent-tool"] } } }));
         let said = l.child.prompt().await;
         assert!(said.starts_with("Subagents are enabled: ") && said.contains("whichever that is, your own agent and model included"));
-        assert!(said.replace(SAVE_CONTEXT, "").replace(ASK_FOR_TITLE, "").split_whitespace().count() < 220);
+        assert!(said.replace(SAVE_CONTEXT, "").replace(ASK_FOR_TITLE, "").split_whitespace().count() < 360);
         assert!(!l.child.line().contains(&l.token) && !said.contains(&l.token) && !config.contains(&l.token));
         assert!(l.child.line().contains("--mcp-config ") && l.child.line().contains("--allowedTools mcp__tesseract__list_subagents,"));
         l.child.send(json!({ "type": "system", "session_id": "abc" }));
@@ -65,7 +69,7 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
         until!(app.status(&l.id).await != "running");
         app.reply(&l.id, "and more").await;
         let next = f.turn(&l.id, 1).await;
-        assert_eq!(next.prompt().await, "Subagents are still on: 10 starts left. Check limits before delegating independent work.\n\nand more");
+        assert_eq!(next.prompt().await, "Subagents are still on. Use message_subagent for more work on what a subagent already did, and start new ones for new independent parts. Check limits first.\n\nand more");
         assert_ne!(next.env("MC_SUBAGENT_TOKEN"), l.token);
 
         let l = lead(&f, &app, codex()).await;
@@ -86,7 +90,7 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
 }
 
 #[test]
-fn a_token_works_only_for_its_running_lead_and_one_level_deep() {
+fn a_token_works_only_for_its_running_task() {
     run(|f| async move {
         let app = f.open();
         let l = lead(&f, &app, claude()).await;
@@ -97,8 +101,10 @@ fn a_token_works_only_for_its_running_lead_and_one_level_deep() {
         assert_eq!(call_pipe(r"\\.\pipe\tesseract-nothing", &l.token, "list_subagents", &json!({})).await["error"], "Could not reach Tesseract for subagent control.");
         assert_eq!(l.call("other", json!({})).await["error"], "Unknown subagent call.");
         assert_eq!(l.begin("codex", json!({ "task": "x".repeat(1024 * 1024) })).await["error"], "Subagent request is too large.");
-        for (args, error) in [(json!([]), "Provide subagent arguments as an object."), (json!({ "agent": "free" }), "Free models cannot be used as a subagent."),
-            (json!({ "agent": "perplexity" }), "Choose an agent: claude, codex, gemini, copilot, grok, kimi."),
+        for (args, error) in [(json!([]), "Provide subagent arguments as an object."), (json!({ "agent": "codex", "title": "x", "task": "x", "role": "boss" }), "role must be manager or worker."),
+            (json!({ "agent": "codex", "title": "x", "task": "x", "role": "manager" }), "Name the team this manager runs."),
+            (json!({ "agent": "codex", "title": "x", "task": "x", "team": "x".repeat(41) }), "Provide a short team name (up to 40 characters)."),
+            (json!({ "agent": "perplexity" }), "Choose an agent: claude, codex, gemini, copilot, grok, kimi, free."),
             (json!({ "agent": "codex", "title": "x".repeat(201), "task": "x" }), "Provide a short subagent title (up to 200 characters)."),
             (json!({ "agent": "codex", "title": "x", "task": " " }), "Provide full subagent task instructions (up to 100 KB)."),
             (json!({ "agent": "codex", "title": "x", "task": "x", "readOnly": "no" }), "readOnly must be true or false."),
@@ -111,10 +117,12 @@ fn a_token_works_only_for_its_running_lead_and_one_level_deep() {
         let id = text(&started, "id");
         assert_eq!((text(&started, "title"), text(&started, "status"), &started["readOnly"]), ("Use [redacted]", "running", &json!(false)));
         let child = f.child(id).await;
-        assert_eq!((child.env("MC_SUBAGENT_TOKEN"), child.env("MC_SUBAGENT_PIPE"), child.env("MISSION_CONTROL_HANDOFF")), ("", "", "off"));
+        assert_eq!((child.env("MC_SUBAGENT_TOKEN").len(), child.env("MC_SUBAGENT_PIPE"), child.env("MISSION_CONTROL_HANDOFF")), (64, l.pipe.as_str(), "off"));
+        assert_ne!(child.env("MC_SUBAGENT_TOKEN"), l.token);
         let job = app.job(id).await;
-        assert_eq!((text(&job, "parentId"), &job["subagent"], &job["subagents"]), (l.id.as_str(), &json!(true), &json!(false)));
-        assert!(child.prompt().await.ends_with("Avoid copying logs or repeating the assignment."));
+        assert_eq!((text(&job, "parentId"), &job["subagent"], &job["role"], &job["team"]), (l.id.as_str(), &json!(true), &json!("worker"), &json!("")));
+        let said = child.prompt().await;
+        assert!(said.starts_with("You are a worker. ") && said.ends_with("Avoid copying logs or repeating the assignment."));
         // A question ends the lead's turn, but its subagents go on.
         l.child.send(json!({ "type": "result", "result": "Which one should I use?", "session_id": "abc" }));
         l.child.exit(0);
@@ -125,30 +133,117 @@ fn a_token_works_only_for_its_running_lead_and_one_level_deep() {
 }
 
 #[test]
-fn three_run_at_once_and_ten_in_total_without_taking_slots() {
+fn any_number_run_at_once_without_taking_slots() {
     run(|f| async move {
         let app = f.open();
         app.save(json!({ "maxRunning": 1 })).await;
         let l = lead(&f, &app, claude()).await;
-        assert_eq!(l.list().await["capacity"], json!({ "active": 0, "maxActive": 3, "started": 0, "maxTotal": 10, "remaining": 10 }));
-        let mut running = vec![l.sub("codex").await, l.sub("copilot").await, l.sub("codex").await];
-        assert_eq!(l.begin("codex", json!({})).await["error"], "At most 3 subagents can run at once for this task. Wait for one to finish first.");
-        let first = running[0].clone();
-        for _ in 3..10 {
-            let done = running.remove(0);
-            let child = f.child(&done).await;
-            child.params(if child.name == "codex" { "turn/start" } else { "session/prompt" }).await;
-            child.finish("ok");
-            until!(app.status(&done).await == "done");
-            running.push(l.sub("codex").await);
+        for _ in 0..12 {
+            l.sub("codex").await;
         }
-        assert_eq!(app.reply(&first, "more").await["error"], "Three subagents of this task are already running. Wait for one to finish.");
-        app.one("stop", json!(running.remove(0))).await;
-        until!(app.engine.running() == 3);
-        assert_eq!(l.begin("codex", json!({})).await["error"], "This task has already started the maximum of 10 subagents.");
-        assert_eq!(app.job(&l.id).await["capacity"], json!({ "active": 2, "maxActive": 3, "started": 10, "maxTotal": 10, "remaining": 0 }));
-        // Counted again from the stored tasks.
-        assert_eq!(f.open().listed(&l.id).await["capacity"]["started"], 10);
+        assert_eq!(app.engine.running(), 13);
+    });
+}
+
+#[test]
+fn managers_run_teams_of_any_depth_and_stop_with_everything_under_them() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let manager = l.begin("codex", json!({ "role": "manager", "team": " Frontend " })).await["result"].clone();
+        assert_eq!((&manager["role"], &manager["team"]), (&json!("manager"), &json!("Frontend")));
+        let manager = connected(&f, text(&manager, "id")).await;
+        assert!(manager.child.prompt().await.starts_with("You manage the Frontend team "));
+        let sibling = l.sub("codex").await;
+        let mut boss = connected(&f, &manager.sub("claude").await).await;
+        assert!(boss.child.prompt().await.starts_with("You are a worker in the Frontend team. "));
+        let mut all = vec![manager.id.clone(), boss.id.clone()];
+        for agent in ["copilot", "codex", "claude", "codex"] {
+            let next = boss.sub(agent).await;
+            assert_eq!((text(&app.job(&next).await, "parentId"), &app.job(&next).await["team"]), (boss.id.as_str(), &json!("Frontend")));
+            boss = connected(&f, &next).await;
+            all.push(next);
+        }
+        // Each task only reaches the subagents it started itself.
+        assert_eq!(l.call("wait_for_subagents", json!({ "ids": [boss.id] })).await["error"], "All IDs must belong to subagents started by this task.");
+        assert_eq!(l.call("message_subagent", json!({ "id": boss.id, "text": "hi" })).await["error"], "The ID must belong to a subagent started by this task.");
+        app.one("stop", json!(manager.id)).await;
+        for id in &all {
+            until!(app.status(id).await == "stopped");
+        }
+        assert_eq!((app.status(&l.id).await, app.status(&sibling).await), ("running".into(), "running".into()));
+    });
+}
+
+#[test]
+fn stopping_a_lead_reaches_workers_whose_manager_has_finished() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let manager = connected(&f, text(&l.begin("codex", json!({ "role": "manager", "team": "Backend" })).await["result"], "id")).await;
+        let worker = connected(&f, &manager.sub("codex").await).await;
+        let deepest = worker.sub("codex").await;
+        for boss in [&worker, &manager] {
+            boss.child.params("turn/start").await;
+            boss.child.finish("Too early");
+            until!(app.status(&boss.id).await == "done");
+        }
+        let child = f.child(&deepest).await;
+        assert_eq!(app.status(&deepest).await, "running");
+        app.one("stop", json!(l.id)).await;
+        until!(app.status(&deepest).await == "stopped" && child.gone.get());
+    });
+}
+
+#[test]
+fn a_lead_that_became_read_only_cannot_use_a_writing_subagent() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let writer = l.sub("codex").await;
+        f.child(&writer).await.params("turn/start").await;
+        l.child.send(json!({ "type": "system", "session_id": "abc" }));
+        l.child.send(json!({ "type": "result", "result": "Started", "session_id": "abc" }));
+        l.child.exit(0);
+        until!(app.status(&l.id).await == "done");
+        app.save(json!({ "claudeMode": "plan" })).await;
+        app.reply(&l.id, "Only look from now on").await;
+        let child = f.turn(&l.id, 1).await;
+        let l = Lead { id: l.id, pipe: child.env("MC_SUBAGENT_PIPE").into(), token: child.env("MC_SUBAGENT_TOKEN").into(), child };
+        assert_eq!(l.call("message_subagent", json!({ "id": writer, "text": "Write it" })).await["error"], "This task is read-only, so it can only message read-only subagents.");
+        let reader = l.sub("codex").await;
+        f.child(&reader).await.params("turn/start").await;
+        assert_eq!(l.call("message_subagent", json!({ "id": reader, "text": "Look again" })).await["ok"], true);
+    });
+}
+
+#[test]
+fn a_message_continues_a_finished_subagent_and_unfinished_teams_are_reported() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let manager = connected(&f, text(&l.begin("codex", json!({ "role": "manager", "team": "Backend" })).await["result"], "id")).await;
+        let worker = manager.sub("codex").await;
+        let helper = f.child(&worker).await;
+        helper.params("turn/start").await;
+        manager.child.params("turn/start").await;
+        manager.child.finish("Too early");
+        let ids = json!({ "ids": [manager.id] });
+        let found = l.call("wait_for_subagents", ids.clone()).await["result"]["results"][0].take();
+        assert_eq!((&found["done"], &found["result"], &found["stillWorking"]), (&json!(true), &json!("Too early"), &json!(1)));
+        until!(app.job(&manager.id).await["canReply"] == true);
+        for (text, error) in [(" ".to_string(), "Provide a message (up to 100 KB)."), ("x".repeat(100 * 1024 + 1), "Provide a message (up to 100 KB).")] {
+            assert_eq!(l.call("message_subagent", json!({ "id": manager.id, "text": text })).await["error"], error);
+        }
+        assert_eq!(l.call("message_subagent", json!({ "id": manager.id, "text": "Wait for your worker" })).await["result"]["status"], "running");
+        let again = f.turn(&manager.id, 1).await;
+        assert!(again.prompt().await.starts_with("Wait for your worker"));
+        assert_eq!(again.env("MC_SUBAGENT_TOKEN").len(), 64);
+        helper.finish("Built");
+        until!(app.status(&worker).await == "done");
+        again.finish("All done");
+        let found = l.call("wait_for_subagents", ids).await["result"]["results"][0].take();
+        assert_eq!((&found["result"], found.get("stillWorking")), (&json!("All done"), None));
     });
 }
 
@@ -279,6 +374,8 @@ fn a_subagent_never_gets_a_model_that_is_off() {
         let started = l.begin("claude", json!({ "effort": "max" })).await["result"].clone();
         // Saving usage caps what an agent chose for another.
         assert_eq!((text(&started, "model"), text(&started, "effort")), ("opus", "medium"));
+        let boss = l.begin("claude", json!({ "effort": "max", "role": "manager", "team": "Design" })).await["result"].clone();
+        assert_eq!(boss["effort"], "high");
         app.save(json!({ "models": { "claude/fable": true }, "saveUsage": false })).await;
         assert_eq!(listed().await[0], "fable");
         let started = l.begin("claude", json!({ "effort": "max" })).await["result"].clone();
@@ -329,7 +426,7 @@ fn waiting_reports_each_result_once_and_wakes_for_the_next_one() {
         };
         let (first, _) = tokio::join!(l.call("wait_for_subagents", both.clone()), end(&one, "First result"));
         let first = &first["result"];
-        assert_eq!((&first["allDone"], first["results"].as_array().unwrap().len(), &first["capacity"]["active"]), (&json!(false), 2, &json!(1)));
+        assert_eq!((&first["allDone"], first["results"].as_array().unwrap().len()), (&json!(false), 2));
         assert_eq!((&first["results"][0]["result"], &first["results"][0]["filesChanged"], &first["results"][1]["done"]), (&json!("First result"), &json!([]), &json!(false)));
         assert!(first["results"][1].get("result").is_none());
         let single = l.call("wait_for_subagents", json!({ "ids": [one] })).await["result"].take();
@@ -348,8 +445,8 @@ fn waiting_reports_each_result_once_and_wakes_for_the_next_one() {
         });
         let second = &second["result"];
         assert_eq!((&second["allDone"], &second["results"][0]["result"], &second["results"][1]["result"]), (&json!(true), &json!("First result"), &json!("Second result")));
-        for bad in [json!({}), json!({ "ids": [] }), json!({ "ids": vec!["x"; 11] })] {
-            assert_eq!(l.call("wait_for_subagents", bad).await["error"], "Provide 1 to 10 subagent IDs.");
+        for bad in [json!({}), json!({ "ids": [] }), json!({ "ids": vec!["x"; 51] })] {
+            assert_eq!(l.call("wait_for_subagents", bad).await["error"], "Provide 1 to 50 subagent IDs.");
         }
         // Another task's subagents are not its business.
         let other = lead(&f, &app, codex()).await;
@@ -365,6 +462,74 @@ fn waiting_reports_each_result_once_and_wakes_for_the_next_one() {
         });
         assert_eq!(ended["ok"], true);
         assert_eq!(app.state().await["settings"]["subagentsByProject"], json!({ &f.project: true }));
+    });
+}
+
+#[test]
+fn a_message_from_the_user_ends_the_wait() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let id = l.sub("codex").await;
+        f.child(&id).await.params("turn/start").await;
+        let began = std::time::Instant::now();
+        let (waited, _) = tokio::join!(l.call("wait_for_subagents", json!({ "ids": [id] })), async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            // Claude confirms it only after the wait, so nothing waits for the answer here.
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), app.reply(&l.id, "Change of plan")).await;
+        });
+        assert_eq!(waited["result"]["results"][0]["done"], false);
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
+    });
+}
+
+#[test]
+fn a_lead_answers_the_permission_requests_of_its_own_subagents() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let id = l.sub("codex").await;
+        let child = f.child(&id).await;
+        child.params("turn/start").await;
+        let ids = json!({ "ids": [id] });
+        let respond = async |l: &Lead, id: &str, request: &Value, choice: &str| l.call("answer_subagent", json!({ "id": id, "request": request, "choice": choice })).await;
+        for (choice, allowed) in [("allow", true), ("deny", false)] {
+            // A request ends the wait.
+            let (waited, asked) = tokio::join!(l.call("wait_for_subagents", ids.clone()), async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                child.ask_command("npm publish")
+            });
+            let found = &waited["result"]["results"][0];
+            assert_eq!((&found["done"], &found["approval"]["command"]), (&json!(false), &json!("npm publish")), "{waited}");
+            let request = &found["approval"]["request"];
+            assert_eq!(respond(&l, &id, request, "always").await["error"], "Choose allow or deny.");
+            assert_eq!(respond(&l, &id, &json!("other"), "allow").await["error"], "This request was already answered.");
+            assert_eq!(respond(&l, &l.id, request, "allow").await["error"], "The ID must belong to a subagent started by this task.");
+            assert!(child.answered(asked).is_none());
+            assert_eq!(respond(&l, &id, request, choice).await["ok"], true);
+            assert_eq!(child.answer(asked).await, allowed);
+            assert!(app.job(&id).await["need"].is_null());
+            assert_eq!(respond(&l, &id, request, choice).await["error"], "This request was already answered.");
+        }
+        // Its parent answers, so Windows does not tell the user.
+        assert!(f.notices.borrow().iter().all(|n| n["id"] != json!(id)));
+        // One too long to pass on whole is for the user.
+        let asked = child.ask_command(&"x".repeat(30 * 1024));
+        until!(app.job(&id).await["need"]["kind"] == "approval");
+        assert!(f.notices.borrow().iter().any(|n| n["id"] == json!(id)));
+        let request = app.job(&id).await["need"]["id"].clone();
+        assert_eq!(respond(&l, &id, &request, "allow").await["error"], "Only the user can answer this request.");
+        assert!(child.answered(asked).is_none());
+        app.answer(&id, &request, "deny").await;
+
+        // A read-only subagent gets more only from the user.
+        let result = l.begin("claude", json!({ "readOnly": true })).await;
+        let reader = text(&result["result"], "id");
+        f.child(reader).await.send(json!({ "type": "control_request", "request_id": "r1",
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "t1", "input": { "command": "npm test" } } }));
+        until!(app.job(reader).await["need"]["kind"] == "approval");
+        assert_eq!(respond(&l, reader, &json!("r1"), "allow").await["error"], "Only the user can answer this request.");
+        assert_eq!(app.job(reader).await["need"]["id"], "r1");
     });
 }
 
@@ -411,7 +576,7 @@ fn the_tool_speaks_mcp_over_the_real_pipe() {
         assert_eq!(ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await, None);
         assert_eq!(ask(request("ping", json!({}))).await.unwrap()["result"], json!({}));
         let tools = ask(request("tools/list", json!({}))).await.unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "wait_for_subagents"]);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent"]);
         for (message, code) in [(json!([]), -32600), (request("other", json!({})), -32601), (request("tools/call", json!({ "name": "rm" })), -32602)] {
             assert_eq!(ask(message).await.unwrap()["error"]["code"], code);
         }
@@ -421,7 +586,7 @@ fn the_tool_speaks_mcp_over_the_real_pipe() {
         };
         let (bad, listed) = call("list_subagents", json!({})).await;
         assert!(!bad && serde_json::from_str::<Value>(&listed).unwrap()["agents"].as_array().unwrap().len() > 1);
-        assert_eq!(call("start_subagent", json!({ "agent": "free" })).await, (true, "Free models cannot be used as a subagent.".into()));
+        assert_eq!(call("start_subagent", json!({ "agent": "other" })).await, (true, "Choose an agent: claude, codex, gemini, copilot, grok, kimi, free.".into()));
         let (_, started) = call("start_subagent", json!({ "agent": "copilot", "title": "MCP child", "task": "Check UI" })).await;
         let id = serde_json::from_str::<Value>(&started).unwrap()["id"].clone();
         let child = f.child(id.as_str().unwrap()).await;

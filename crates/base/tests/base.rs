@@ -66,6 +66,24 @@ fn unfinished_tasks_become_stopped() {
     assert!(!dir.path().join("jobs/one.json").exists());
 }
 #[test]
+fn a_working_team_keeps_its_finished_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path()).unwrap();
+    for (id, parent, status) in [("lead", "", "done"), ("manager", "lead", "done"), ("worker", "manager", "running"), ("sibling", "manager", "failed"),
+        ("alone", "", "done"), ("a", "b", "done"), ("b", "a", "done"), ("orphan", "gone", "done")] {
+        let mut row = job::create_job(id, "app", "claude", "p", "hello", None);
+        row["status"] = json!(status);
+        if !parent.is_empty() {
+            row["parentId"] = json!(parent);
+        }
+        store.remember(&std::rc::Rc::new(std::cell::RefCell::new(row)));
+    }
+    assert_eq!(store.prune(0), 4);
+    assert_eq!(store.clear_history().unwrap()["count"], 0);
+    store.get("worker").unwrap().borrow_mut()["status"] = json!("done");
+    assert_eq!(store.prune(0), 4);
+}
+#[test]
 fn files_stay_inside() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap();

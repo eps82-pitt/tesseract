@@ -13,7 +13,7 @@ const NOT_INSTALLED: &str = "Git is not installed. Install it from git-scm.com, 
 
 /// Never sent to an agent as an attachment. The user can still see and edit these files.
 pub fn sensitive(name: &str) -> bool {
-    test(re!(r"(?i)(^|[\\/])(?:\.env[^\\/]*|\.npmrc|\.netrc|\.git-credentials|\.credentials\.json|auth\.json|tokens?\.json|omniroute-key\.bin|hosts\.ya?ml|credentials[^\\/]*\.json|id_(?:rsa|ed25519|ecdsa)|[^\\/]*\.(?:pem|key|pfx|p12))$"), name)
+    test(re!(r"(?i)(^|[\\/])(?:\.env[^\\/]*|\.npmrc|\.netrc|\.git-credentials|\.credentials\.json|auth\.json|tokens?\.json|[a-z]+-key\.bin|hosts\.ya?ml|credentials[^\\/]*\.json|id_(?:rsa|ed25519|ecdsa)|[^\\/]*\.(?:pem|key|pfx|p12))$"), name)
 }
 
 pub(crate) fn strings(args: &[&str]) -> Vec<String> {

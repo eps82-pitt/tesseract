@@ -1,6 +1,7 @@
 //! Agents that all work the same way: the Agent Client Protocol, their own sign-in and one permission setting.
 //! Perplexity has no agent for Windows, so its models run in OpenCode with the user's API key, as Perplexity describes.
-use crate::{Env, js::test, re};
+//! Free models run there too, with a key for each service.
+use crate::{Env, agents::cli_name, js::test, re};
 use serde_json::{Value, json};
 
 pub struct Extra {
@@ -28,6 +29,14 @@ pub fn extra(id: &str) -> Option<&'static Extra> {
 pub fn is_extra(id: &str) -> bool {
     extra(id).is_some()
 }
+/// Free models work like these agents, but have no setting or sign-in of their own.
+pub fn works_like_extra(id: &str) -> bool {
+    is_extra(id) || id == "free"
+}
+/// What OpenCode calls a service of the free models, see `providers.rs`.
+pub fn free_provider(id: &str) -> String {
+    format!("free-{id}")
+}
 pub fn mode_key(id: &str) -> String {
     format!("{id}Mode")
 }
@@ -46,10 +55,21 @@ pub fn args(agent: &str, mode: &str, everything: bool) -> Vec<String> {
     list.into_iter().map(String::from).collect()
 }
 
+/// A service that OpenCode reaches with the user's own key. Has no `Debug`, because of the key.
+pub struct Keyed {
+    pub id: String,
+    /// The one variable that gets the key.
+    pub env: &'static str,
+    pub key: String,
+    /// The service and its models, unless OpenCode knows them.
+    pub config: Option<Value>,
+}
+
 /// Added to the environment. OpenCode allows everything unless told otherwise.
-pub fn environment(agent: &str, mode: &str, key: Option<&str>) -> Env {
+/// `keyed` holds the services with a key, for the agents that need one.
+pub fn environment(agent: &str, mode: &str, keyed: &[Keyed]) -> Env {
     let mut env = Env::default();
-    if extra(agent).map(|e| e.cli) != Some("opencode") {
+    if cli_name(agent) != "opencode" {
         return env;
     }
     let change = match mode { "read-only" => "deny", "edits" => "allow", _ => "ask" };
@@ -59,13 +79,20 @@ pub fn environment(agent: &str, mode: &str, key: Option<&str>) -> Env {
     // A project's own settings for these two would otherwise win over the lines above.
     let mut config = json!({ "autoupdate": false, "share": "disabled", "permission": permission,
         "agent": { "build": { "permission": permission }, "plan": { "permission": permission } } });
-    if agent == "perplexity" {
-        config["enabled_providers"] = json!(["perplexity-agent"]);
+    if agent != "opencode" {
+        config["enabled_providers"] = keyed.iter().map(|k| k.id.as_str()).collect();
+        for service in keyed {
+            if let Some(known) = &service.config {
+                config["provider"][&service.id] = known.clone();
+            }
+            env.set(service.env, service.key.as_str());
+        }
+    }
+    if agent == "free" {
+        // Tesseract names the task itself, and some services allow only 20 requests a day.
+        config["agent"]["title"] = json!({ "disable": true });
     }
     env.set("OPENCODE_CONFIG_CONTENT", config.to_string());
-    if let (Some(key), "perplexity") = (key, agent) {
-        env.set("PERPLEXITY_API_KEY", key);
-    }
     env
 }
 
@@ -79,7 +106,7 @@ pub fn talk_options(agent: &str, mode: &str, model: &str, effort: &str) -> Value
     };
     let mut config = vec![];
     if !model.is_empty() {
-        config.push(json!(["model", model]));
+        config.push(json!(["model", if agent == "free" { free_provider(model) } else { model.into() }]));
     }
     if !effort.is_empty() && agent == "grok" {
         config.push(json!(["reasoning_effort", effort]));

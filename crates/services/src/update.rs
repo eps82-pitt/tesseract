@@ -76,7 +76,7 @@ impl Updater {
     }
     async fn get(&self, url: String, accept: &str, timeout: Duration) -> Result<Response, String> {
         let headers = vec![("Accept", accept.to_string()), ("User-Agent", "Tesseract".to_string())];
-        let res = (self.fetch)(Request { url, headers, timeout, local: false }).await?;
+        let res = (self.fetch)(Request { url, headers, timeout, private: false }).await?;
         if res.ok() { Ok(res) } else { Err(format!("GitHub answered {}", res.status)) }
     }
 

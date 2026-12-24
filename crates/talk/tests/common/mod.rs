@@ -100,7 +100,7 @@ pub fn start(agent: &str, setup: Setup) -> Agent {
             known.borrow_mut().push(id.into());
         })), ..Default::default() });
     let _ = slot.set(Rc::downgrade(&parser));
-    let codex = agent == "codex" || agent == "free";
+    let codex = agent == "codex";
     let play = Agent { job, parser, host, stdin, sessions, sent: Default::default(), prompts: Default::default(), answers: Default::default(),
         input: RefCell::new(input), codex, thread: RefCell::new(if codex { "thread" } else { "session" }.into()), id: Cell::new(100), prompt: Cell::new(0) };
     play.host.start("work", &setup.files);
