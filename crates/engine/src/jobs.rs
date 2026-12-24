@@ -167,6 +167,10 @@ fn continuation(store: &Store, id: &str) -> String {
     let team = if children_of(store, id).next().is_some() { " Collect the results of your subagents with wait_for_subagents." } else { "" };
     format!("{CONTINUATION}{team}")
 }
+/// Whether the app wrote this reply, not the user.
+fn is_own(reply: &str) -> bool {
+    reply.starts_with(CONTINUATION) || reply == TEAM_ENDED
+}
 fn id_of(job: &Job) -> String {
     text(&job.borrow(), "id").to_string()
 }
@@ -643,7 +647,7 @@ impl Engine {
             if let Some(reply) = reply.as_ref().filter(|_| at.is_none() && !job["followUp"].is_object()) {
                 let before = json!({ "status": job["status"], "now": job["now"], "lastActivity": job["lastActivity"], "ended": job["ended"],
                     "need": job["need"], "canReply": job["canReply"] });
-                job["followUp"] = json!({ "text": reply, "files": files, "before": before });
+                job["followUp"] = json!({ "text": reply, "files": files, "before": before, "own": is_own(reply) });
             }
             js::assign(&mut job, json!({ "status": "queued", "now": at.as_ref().map_or("Waiting for a free slot".into(), |at| format!("Continues at {at}")),
                 "lastActivity": now(), "ended": null, "need": null, "canReply": false }));
@@ -1020,7 +1024,7 @@ impl Engine {
         let _ = parser.set(Rc::downgrade(&stream));
         self.follow(child, proc.clone(), stream, sanitize, token);
         // Going on by itself is still the turn the user asked for.
-        let same_turn = reply.as_ref().is_some_and(|r| r.starts_with(CONTINUATION) || r == TEAM_ENDED);
+        let same_turn = reply.as_ref().is_some_and(|r| is_own(r));
         self.begin_turn(&proc, same_turn, move || host.start(&prompt, &file_values(&files)));
         Ok(json!({ "ok": true, "id": id }))
     }

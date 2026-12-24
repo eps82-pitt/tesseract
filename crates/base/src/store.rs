@@ -75,8 +75,11 @@ pub fn withdraw(job: &mut Value) -> bool {
         return false;
     }
     let (said, at) = (text(&waiting, "text"), now());
-    append_message(job, "user", said, &at);
-    add_step(job, json!({ "at": at, "kind": "say", "text": "Message not sent", "detail": limit(said), "ok": null }));
+    // What the app wrote itself means nothing to the user.
+    if waiting["own"] != true {
+        append_message(job, "user", said, &at);
+        add_step(job, json!({ "at": at, "kind": "say", "text": "Message not sent", "detail": limit(said), "ok": null }));
+    }
     assign(job, waiting["before"].clone());
     true
 }

@@ -431,7 +431,7 @@ impl Git {
             self.check_operation(root).await?;
             let Branch { name, state, .. } = self.branch_info(root).await?;
             let upstream = text(&state, "upstream");
-            if upstream.is_empty() || !test(re!(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$"), &name) {
+            if !upstream.starts_with(&format!("{name}/")) || !test(re!(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$"), &name) {
                 return Err("This branch has no remote branch to pull from.".to_string());
             }
             self.run_with(root, &["fetch", &name], None, 120).await?;

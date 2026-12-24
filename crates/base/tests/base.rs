@@ -129,3 +129,13 @@ fn gemini_lists() {
     let usage = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/gemini-usage.json")).unwrap();
     assert!(gemini::parse_usage(&usage)["five_hour"]["usedPercent"].is_number());
 }
+
+#[test]
+fn a_withdrawn_reply_stays_only_when_the_user_wrote_it() {
+    for (own, messages) in [(false, 1), (true, 0)] {
+        let mut job = base::json!({ "source": "app", "status": "queued", "messages": [], "steps": [],
+            "followUp": { "text": "And more", "files": [], "own": own, "before": { "status": "done" } } });
+        assert!(base::store::withdraw(&mut job));
+        assert_eq!((job["status"].as_str(), job["messages"].as_array().unwrap().len()), (Some("done"), messages));
+    }
+}

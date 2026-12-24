@@ -147,7 +147,7 @@ impl Undo {
         let _turn = self.settled(root).await;
         self.ready.borrow_mut().remove(id);
         self.forget(id, root).await;
-        if self.slow.borrow().contains(root) {
+        if self.slow.borrow().contains(&root.to_lowercase()) {
             return false;
         }
         let started = Instant::now();
@@ -155,7 +155,7 @@ impl Undo {
         if ok {
             self.ready.borrow_mut().insert(id.into());
         } else if started.elapsed() >= MAX_TIME {
-            self.slow.borrow_mut().insert(root.into());
+            self.slow.borrow_mut().insert(root.to_lowercase());
         }
         ok
     }
