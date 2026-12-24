@@ -259,6 +259,25 @@ const fileView = (() => {
     editor.setSelectionRange(start,end < 0 ? value.length : end);
     editor.scrollTop = (line-1)*parseFloat(getComputedStyle(editor).lineHeight) - editor.clientHeight/3;
   }
+  // An agent may have changed the open file. Unsaved edits stay: Save already warns.
+  async function reload() {
+    const opened = current, stamp = opened?.stamp;
+    if (!opened || saving || dirty()) return;
+    const file = await bridge.readFile(project,opened.path).catch(() => null);
+    if (current !== opened || opened.stamp !== stamp || saving || dirty() || !file?.ok || file.stamp === stamp) return;
+    if (file.kind !== opened.kind) return show(opened.path,file);
+    opened.stamp = file.stamp;
+    if (file.kind === 'image') preview.querySelector('img').src = file.url;
+    if (file.kind !== 'text') return;
+    const {selectionStart,selectionEnd,scrollTop,scrollLeft} = editor;
+    editor.value = file.text;
+    opened.original = editor.value;
+    editor.setSelectionRange(selectionStart,selectionEnd);
+    editor.scrollTop = scrollTop;
+    editor.scrollLeft = scrollLeft;
+    update();
+  }
+  addEventListener('focus',reload);
   async function select(path,line) {
     if (current?.path === path) {
       browser.classList.add('reading');
@@ -366,5 +385,5 @@ const fileView = (() => {
     project = null;
     return true;
   }
-  return {open,leave,find,save,select,searchText};
+  return {open,leave,find,save,select,searchText,reload};
 })();
