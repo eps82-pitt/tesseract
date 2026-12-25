@@ -60,7 +60,7 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
         let config = std::fs::read_to_string(f.data.join("subagents-claude.json")).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&config).unwrap(), json!({ "mcpServers": { "tesseract": { "command": "tesseract.exe", "args": ["--subagent-tool"] } } }));
         let said = l.child.prompt().await;
-        assert!(said.starts_with("Subagents are enabled: ") && said.contains("whichever that is, your own agent and model included"));
+        assert!(said.starts_with("Subagents are enabled: ") && said.contains("whichever that is, your own agent and model included") && said.contains("Work as a company by default"));
         assert!(said.replace(SAVE_CONTEXT, "").replace(ASK_FOR_TITLE, "").split_whitespace().count() < 360);
         assert!(!l.child.line().contains(&l.token) && !said.contains(&l.token) && !config.contains(&l.token));
         assert!(l.child.line().contains("--mcp-config ") && l.child.line().contains("--allowedTools mcp__tesseract__list_subagents,"));
@@ -69,7 +69,7 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
         until!(app.status(&l.id).await != "running");
         app.reply(&l.id, "and more").await;
         let next = f.turn(&l.id, 1).await;
-        assert_eq!(next.prompt().await, "Subagents are still on. Use message_subagent for more work on what a subagent already did, and start new ones for new independent parts. Check limits first.\n\nand more");
+        assert_eq!(next.prompt().await, "Subagents are still on: keep working as a company, and work alone only for a plain question or a quick change of a few lines. Use message_subagent for more work on what a subagent already did, and start a manager for each new area. Check limits first.\n\nand more");
         assert_ne!(next.env("MC_SUBAGENT_TOKEN"), l.token);
 
         let l = lead(&f, &app, codex()).await;

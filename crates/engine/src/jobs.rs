@@ -876,7 +876,7 @@ impl Engine {
             prompt = match (first, truthy(&row["subagent"])) {
                 (true, false) => format!("{PROMPT}\n\n{prompt}"),
                 (true, true) => format!("{}\n\n{prompt}", role_prompt(text(row, "role"), text(row, "team"))),
-                (false, false) => format!("Subagents are still on. Use message_subagent for more work on what a subagent already did, and start new ones for new independent parts. Check limits first.\n\n{prompt}"),
+                (false, false) => format!("Subagents are still on: keep working as a company, and work alone only for a plain question or a quick change of a few lines. Use message_subagent for more work on what a subagent already did, and start a manager for each new area. Check limits first.\n\n{prompt}"),
                 (false, true) => prompt,
             };
         }

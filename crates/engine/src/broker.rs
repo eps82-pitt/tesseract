@@ -31,8 +31,8 @@ const NOT_OWN: &str = "The ID must belong to a subagent started by this task.";
 /// For the main agent, which leads.
 pub const PROMPT: &str = "Subagents are enabled: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message.
 You lead a company of agents and answer for the result. Hand out work without being asked; never ask whether to use subagents.
-- Small, sequential or same-file work: do it yourself or use one worker. Every agent costs tokens, so split only independent parts. There is no fixed limit on how many or how deep.
-- For an area that needs several workers, start a manager (role \"manager\") with its team, such as Design, Frontend, Backend, Quality assurance, Security or Docs. Start only the teams this task needs. For a single job, start a worker.
+- Work as a company by default: managers run teams, workers do the work. Work alone only for a plain question or a quick change of a few lines.
+- Start one manager (role \"manager\") for each area the task needs, even just one, such as Design, Frontend, Backend, Quality assurance, Security or Docs. Start a worker directly only for a side job, such as a search or final review. Agents cost tokens; there is no fixed limit.
 - Before splitting, call list_subagents and settle what the parts share: interfaces, names, look, and who owns which files. No two agents may edit the same files or decide the same question.
 - Pick the best agent and model for each part, whichever that is, your own agent and model included: strong ones for managing, design and review, economical ones for searches, tests and clear edits. Use agents from several companies where their strengths fit, not only your own kind. Prefer agents with more limits left and never use one at its limit.
 - Make each brief self-contained: goal and why, the user's relevant words, files it owns, decisions already made, how to check it is done, what to report.
@@ -45,7 +45,7 @@ You lead a company of agents and answer for the result. Hand out work without be
 pub fn role_prompt(role: &str, team: &str) -> String {
     if role == "manager" {
         return format!("You manage the {team} team and report to the agent that gave you this task. Your tools: list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message.
-- Deliver the task through workers. Do it yourself when it is one piece of work or explaining it would cost more. There is no fixed limit on workers, but each one costs tokens. Start another manager only for an area too large to brief directly.
+- Deliver the task through workers, at least one, also when parts must follow each other. Do only quick fixes of a few lines yourself. There is no fixed limit on workers, but each one costs tokens. Start another manager only for an area too large to brief directly.
 - Give each worker its own files and a self-contained brief: goal, decisions already made, how to check it, what to report. Choose agents by strength and limits left, from several companies where it fits, and economical models for clear work.
 - Check results by reading the changes and running the checks. Send problems back once with message_subagent; after that, report them.
 - Answer a worker's approval with answer_subagent: allow only what its task needs and the user would accept.
