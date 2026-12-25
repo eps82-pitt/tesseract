@@ -859,9 +859,9 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .shortcut-key.recording { border-color:var(--accent); background:var(--accent-tint); color:var(--text) }
 
 /* Versions table */
-.version-list { display:grid }
+.version-list { display:grid; grid-template-columns:minmax(100px,1fr) 90px 90px auto; column-gap:10px }
 .version-row {
-  display:grid; grid-template-columns:minmax(100px,1fr) 90px 90px auto;
+  display:grid; grid-column:1/-1; grid-template-columns:subgrid;
   align-items:center; gap:10px; padding:11px 0; font-size:var(--sm);
 }
 .version-row + .version-row { border-top:1px solid var(--line) }
@@ -884,7 +884,7 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
   }
   #settings-nav button { width:auto; flex:none; white-space:nowrap }
   #settings-panel { padding:16px 14px 36px }
-  .version-row { grid-template-columns:minmax(80px,1fr) 1fr auto }
+  .version-list { grid-template-columns:minmax(80px,1fr) 1fr auto }
   .version-row .ver-latest { display:none }
 }
 @media (max-width:690px) {
