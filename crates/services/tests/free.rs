@@ -72,6 +72,21 @@ fn a_key_is_saved_only_when_the_service_accepts_it() {
 }
 
 #[test]
+fn openrouter_tells_how_many_free_requests_are_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let reply = Rc::new(RefCell::new(json!({ "data": { "free_model_daily_requests": { "used": 1, "limit": 50, "remaining": 49 } } })));
+    let told = reply.clone();
+    let (free, _) = keys(dir.path(), move |request| if request.url.ends_with("/key") { answer(200, told.borrow().to_string()) } else { all_good(request) });
+    run(async {
+        assert_eq!(free.left().await, json!({}));
+        free.save("openrouter", &json!(SECRET)).await.unwrap();
+        assert_eq!(free.left().await, json!({ "openrouter": { "limit": 50, "left": 49 } }));
+        *reply.borrow_mut() = json!({ "data": {} });
+        assert_eq!(free.left().await, json!({}));
+    });
+}
+
+#[test]
 fn a_kilo_token_is_checked_by_the_model_list() {
     let dir = tempfile::tempdir().unwrap();
     let (free, _) = keys(dir.path(), |request| {

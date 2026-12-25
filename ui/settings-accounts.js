@@ -6,7 +6,8 @@ const accountsSection = (() => {
     'signed-out': 'Signed out',
     unknown: 'Unknown'
   };
-  let lastRows = null, loading = false, requestSeq = 0;
+  let lastRows = null, loading = false, requestSeq = 0, freeModelsOpen = false;
+  const openManage = new Set();
 
   function promptText({ title, label, initial = '', okLabel = 'Save' }) {
     const dialog = $('#prompt-dialog');
@@ -191,7 +192,7 @@ const accountsSection = (() => {
         const connected = !eligible(row);
         steps.hidden = links.hidden = connected;
         write(done, connected ? row.name + ' is connected.' : '');
-        host.replaceChildren(...(connected ? [] : [renderServiceRow(row, reload)]));
+        host.replaceChildren(...(connected ? [] : [renderServiceRow(row, reload, true)]));
       }
     };
   }
@@ -229,7 +230,7 @@ const accountsSection = (() => {
         if (!options.length) return [];
         const el = create('optgroup');
         el.label = name;
-        el.append(create('legend', '', name), ...options.map(([value, label]) => {
+        el.append(...options.map(([value, label]) => {
           const option = create('option', '', label);
           option.value = value;
           return option;
@@ -253,28 +254,34 @@ const accountsSection = (() => {
 
   function renderFreeModels(row, errorBox, reload) {
     const connected = (row.providers || []).filter(p => p.keySaved);
+    if (!connected.length) return null;
+    const totalModels = connected.reduce((sum, p) => sum + (p.models?.length || 0), 0);
     const wrap = create('div', 'account-card');
     wrap.dataset.agent = 'free';
-    const top = create('div', 'account-top');
-    const info = create('div', 'account-id');
-    const nameLine = create('div', 'account-name-line');
-    const ready = row.installed && connected.length > 0;
-    nameLine.append(create('strong', '', 'Free models'),
-      create('span', 'state-pill' + (ready ? ' connected' : ''), ready ? 'Ready' : connected.length ? 'Needs OpenCode' : 'Not set up'));
-    info.append(nameLine, create('span', 'account-meta', connected.length
-      ? 'Slower than the others, but uses none of your plans.'
-      : 'No services yet. Pick one under Add a service.'));
-    top.append(serviceLogo('free'), info);
-    wrap.append(top);
+    const cardSearch = ['free models', 'test', 'remove', 'key'];
+    if (!row.installed) cardSearch.push('opencode', 'install');
+
+    const details = create('details', 'settings-more');
+    details.open = freeModelsOpen;
+    const summary = create('summary');
+    summary.onclick = () => { freeModelsOpen = !details.open; }; // not ontoggle: search opens it too
+    summary.append('Free models', create('small', '',
+      (connected.length === 1 ? '1 service' : connected.length + ' services') + ' · ' +
+      (totalModels === 1 ? '1 model' : totalModels + ' models')));
+    details.append(summary);
 
     for (const provider of connected) {
+      const modelNames = (provider.models || []).map(m => m.name);
+      const count = modelNames.length;
       const line = create('div', 'free-service');
+      line.dataset.search = ['free models', provider.name, ...modelNames, 'test', 'remove', 'key'].join(' ').toLowerCase();
+      cardSearch.push(provider.name, ...modelNames);
       const id = create('div', 'account-id');
-      const name = create('div', 'account-name-line');
-      name.append(create('strong', '', provider.name), costBadge(provider.cost));
+      const countEl = create('span', 'account-meta', count === 1 ? '1 model' : count + ' models');
+      if (modelNames.length) countEl.title = modelNames.join(', ');
       const result = create('span', 'account-meta');
       result.setAttribute('role', 'status');
-      id.append(name, create('span', 'account-meta', provider.models.map(m => m.name).join(', ') || 'No models'), result);
+      id.append(create('strong', '', provider.name), countEl, result);
       const actions = create('div', 'account-actions');
       const test = makeButton('Test', '', async () => {
         write(result, 'Testing…');
@@ -290,14 +297,14 @@ const accountsSection = (() => {
       remove.setAttribute('aria-label', 'Remove ' + provider.name);
       actions.append(test, remove);
       line.append(id, actions);
-      wrap.append(line);
+      details.append(line);
     }
-    if (connected.length) {
-      if (!row.installed) {
-        const install = create('div', 'profile-row');
-        install.append(create('small', '', 'OpenCode is needed to run these models.'), installOpenCode(errorBox, reload));
-        wrap.append(install);
-      }
+    wrap.dataset.search = cardSearch.join(' ').toLowerCase();
+    wrap.append(details);
+    if (!row.installed) {
+      const install = create('div', 'profile-row');
+      install.append(create('small', '', 'OpenCode is needed to run these models.'), installOpenCode(errorBox, reload));
+      wrap.append(install);
     }
     wrap.append(errorBox);
     return wrap;
@@ -331,7 +338,30 @@ const accountsSection = (() => {
     return form;
   }
 
-  function renderServiceRow(row, reload) {
+  function isListed(row) {
+    if (row.agent === 'free') return (row.providers || []).some(p => p.keySaved);
+    if (row.agent === 'github') return true;
+    if (row.installed === false) return false;
+    if (row.state === 'connected' || row.state === 'unknown') return true;
+    const enabled = data.settings?.enabledAgents;
+    return row.state === 'signed-out' && Array.isArray(enabled) && enabled.includes(row.agent);
+  }
+
+  function manageButton(row, panel) {
+    const show = () => {
+      panel.hidden = !openManage.has(row.agent);
+      button.setAttribute('aria-expanded', String(!panel.hidden));
+    };
+    const button = makeButton('Manage', '', () => {
+      if (!openManage.delete(row.agent)) openManage.add(row.agent);
+      show();
+    });
+    button.setAttribute('aria-label', 'Manage ' + row.name);
+    show();
+    return button;
+  }
+
+  function renderServiceRow(row, reload, inAdder = false) {
     const errorBox = create('p', 'error');
     errorBox.setAttribute('role', 'alert');
 
@@ -339,27 +369,37 @@ const accountsSection = (() => {
 
     const cardEl = create('div', 'account-card');
     cardEl.dataset.agent = row.agent;
+    const searchTerms = [row.name, row.agent, row.account, row.plan];
+    if (Array.isArray(row.profiles)) searchTerms.push(...row.profiles.map(p => p.name));
+    if (Array.isArray(row.accounts)) searchTerms.push(...row.accounts);
+
     const top = create('div', 'account-top');
     top.append(serviceLogo(row.agent));
 
     const info = create('div', 'account-id');
     const nameLine = create('div', 'account-name-line');
     nameLine.append(create('strong', '', row.name));
-    const pill = create('span', 'state-pill ' + (row.installed === false ? '' : row.state || 'unknown'),
-      row.installed === false ? 'Not installed' : STATE_LABELS[row.state] || 'Unknown');
-    nameLine.append(pill);
-    if (row.plan) nameLine.append(create('span', 'state-pill', row.plan));
+    if (row.installed === false) {
+      nameLine.append(create('span', 'state-pill', 'Not installed'));
+    } else if (row.state !== 'connected') {
+      nameLine.append(create('span', 'state-pill ' + (row.state || 'unknown'), STATE_LABELS[row.state] || 'Unknown'));
+    }
     info.append(nameLine);
 
     const metaParts = [];
     if (row.installed === false) metaParts.push(NEEDS[row.agent]);
-    else if (row.account) metaParts.push(row.account);
-    else if (row.state === 'signed-out') metaParts.push('Not signed in');
-    else if (row.agent === 'copilot' && row.state === 'unknown') metaParts.push('Shows as connected after a successful credits check or job');
+    else {
+      if (row.account) metaParts.push(row.account);
+      if (row.plan) metaParts.push(row.plan);
+      if (!metaParts.length && row.state === 'signed-out') metaParts.push('Not signed in');
+      if (row.agent === 'copilot' && row.state === 'unknown') {
+        metaParts.push('Shows as connected after a successful credits check or job');
+      }
+    }
     if (metaParts.length) info.append(create('span', 'account-meta', metaParts.join(' · ')));
     top.append(info);
 
-    const actions = create('div', 'account-actions');
+    const topActions = create('div', 'account-actions');
     const runAccount = async (payload, onTerminalExit = reload) => {
       const res = await attempt(() => bridge.accountAction(payload), false, errorBox);
       if (!res) return null;
@@ -373,33 +413,50 @@ const accountsSection = (() => {
     };
 
     if (row.installed === false) {
-      if (row.agent !== 'github') actions.append(makeButton('Install', '', () => runAccount({ agent: row.agent, action: 'install' })));
-      top.append(actions);
+      searchTerms.push('install', NEEDS[row.agent]);
+      if (row.agent !== 'github') topActions.append(makeButton('Install', '', () => runAccount({ agent: row.agent, action: 'install' })));
+      top.append(topActions);
+      cardEl.dataset.search = searchTerms.filter(Boolean).join(' ').toLowerCase();
       cardEl.append(top, errorBox);
       return cardEl;
     }
 
     if (row.agent === 'perplexity') {
-      cardEl.append(top);
+      searchTerms.push('key');
       if (row.state === 'connected') {
-        actions.append(makeButton('Remove key', 'danger', () => runAccount({ agent: 'perplexity', action: 'removeKey' })));
-        top.append(actions);
-      } else cardEl.append(keyForm(errorBox, () => { settingsView.flashSaved(); reload(); }));
-      cardEl.append(errorBox);
+        searchTerms.push('remove');
+        const manageActions = create('div', 'account-actions');
+        manageActions.append(makeButton('Remove key', 'danger', () => runAccount({ agent: 'perplexity', action: 'removeKey' })));
+        const panel = create('div', 'account-manage');
+        panel.append(manageActions);
+        if (!inAdder) {
+          topActions.append(manageButton(row, panel));
+          top.append(topActions);
+        }
+        cardEl.append(top, panel, errorBox);
+      } else {
+        searchTerms.push('sign in');
+        cardEl.append(top, keyForm(errorBox, () => { settingsView.flashSaved(); reload(); }), errorBox);
+      }
+      cardEl.dataset.search = searchTerms.filter(Boolean).join(' ').toLowerCase();
       return cardEl;
     }
 
-    const signIn = makeButton(row.agent === 'opencode' ? 'Add provider' : row.state === 'connected' ? 'Sign in again' : 'Sign in',
-      row.state === 'connected' ? '' : 'primary',
-      () => runAccount({ agent: row.agent, action: 'signin', profile: row.active || 'default' }));
-    actions.append(signIn);
+    const signedOut = row.state === 'signed-out';
+    const managePanel = create('div', 'account-manage');
+    const manageActions = create('div', 'account-actions');
 
-    top.append(actions);
-    cardEl.append(top);
+    const signInLabel = row.agent === 'opencode' ? 'Add provider' : row.state === 'connected' ? 'Sign in again' : 'Sign in';
+    const signIn = makeButton(signInLabel, row.state === 'connected' ? '' : 'primary',
+      () => runAccount({ agent: row.agent, action: 'signin', profile: row.active || 'default' }));
+    searchTerms.push('sign in');
+    if (inAdder || signedOut) topActions.append(signIn);
+    else manageActions.append(signIn);
 
     const supportsProfiles = ['claude', 'codex', 'copilot'].includes(row.agent);
     if (supportsProfiles) {
-      actions.append(makeButton('Add another account', '', async () => {
+      searchTerms.push('switch', 'add account');
+      manageActions.append(makeButton('Add another account', '', async () => {
         const name = await promptText({ title: 'Add another ' + row.name + ' account', label: 'Name, such as School', okLabel: 'Add account' });
         if (!name) return;
         const res = await attempt(() => bridge.accountAction({ agent: row.agent, action: 'add', name }), false, errorBox);
@@ -414,15 +471,18 @@ const accountsSection = (() => {
       }));
     }
     if (!['copilot', 'kimi'].includes(row.agent) && row.state === 'connected') {
-      actions.append(makeButton('Sign out', '', async () => {
+      searchTerms.push('sign out');
+      manageActions.append(makeButton('Sign out', '', async () => {
         if (!await decide('Sign out of ' + row.name + '?',
           'Opens the terminal to run ' + row.name + '’s own sign-out command.', 'Sign out')) return;
         runAccount({ agent: row.agent, action: 'signout', profile: row.active || 'default' });
       }));
     }
+
+    let profileRow = null;
     // With one account there is nothing to choose.
     if (supportsProfiles && row.profiles?.length > 1) {
-      const prow = create('div', 'profile-row');
+      profileRow = create('div', 'profile-row');
       const label = create('small', '', 'Account in use');
       const sel = create('select', 'settings-select');
       sel.setAttribute('aria-label', row.name + ' account in use');
@@ -439,11 +499,12 @@ const accountsSection = (() => {
         settingsView.flashSaved();
         reload();
       };
-      prow.append(label, sel);
+      profileRow.append(label, sel);
 
       const currentProfile = row.profiles.find(p => p.id === (row.active || 'default'));
       if (currentProfile && currentProfile.id !== 'default') {
-        prow.append(makeButton('Rename', '', async () => {
+        searchTerms.push('rename', 'remove');
+        manageActions.append(makeButton('Rename', '', async () => {
           const name = await promptText({
             title: 'Rename account', label: 'Name', initial: currentProfile.name, okLabel: 'Rename'
           });
@@ -454,7 +515,7 @@ const accountsSection = (() => {
           if (res?.ok) { settingsView.flashSaved(); reload(); }
         }));
 
-        prow.append(makeButton('Remove', 'danger', async () => {
+        manageActions.append(makeButton('Remove', 'danger', async () => {
           if (row.agent === 'copilot') {
             const first = await bridge.accountAction({ agent: 'copilot', action: 'remove', profile: currentProfile.id }).catch(e => ({ ok: false, error: e.message }));
             if (first?.needsSignOut) {
@@ -476,12 +537,13 @@ const accountsSection = (() => {
           runAccount({ agent: row.agent, action: 'remove', profile: currentProfile.id });
         }));
       }
-      cardEl.append(prow);
     }
 
+    let githubRow = null;
     if (row.agent === 'github' && Array.isArray(row.accounts) && row.accounts.length > 1) {
-      const grow = create('div', 'profile-row');
-      grow.append(create('small', '', 'Switch GitHub account'));
+      searchTerms.push('switch');
+      githubRow = create('div', 'profile-row');
+      githubRow.append(create('small', '', 'Switch GitHub account'));
       const sel = create('select', 'settings-select');
       sel.setAttribute('aria-label', 'GitHub account');
       for (const login of row.accounts) {
@@ -498,11 +560,22 @@ const accountsSection = (() => {
         if (!ok) { sel.value = row.account || row.accounts[0]; return; }
         runAccount({ agent: 'github', action: 'switch', name: target });
       });
-      grow.append(sel, switchBtn);
-      cardEl.append(grow);
+      githubRow.append(sel, switchBtn);
     }
 
+    if (manageActions.children.length) managePanel.append(manageActions);
+    if (githubRow) managePanel.append(githubRow);
+
+    if (!inAdder && managePanel.children.length) {
+      topActions.append(manageButton(row, managePanel));
+    }
+
+    top.append(topActions);
+    cardEl.append(top);
+    if (profileRow) cardEl.append(profileRow);
+    if (managePanel.children.length) cardEl.append(managePanel);
     cardEl.append(errorBox);
+    cardEl.dataset.search = searchTerms.filter(Boolean).join(' ').toLowerCase();
     return cardEl;
   }
 
@@ -538,14 +611,14 @@ const accountsSection = (() => {
     const section = create('div', 'settings-section');
     const head = create('div', 'settings-group-head');
     head.append(create('h2', '', 'Accounts'));
-    const refreshBtn = makeButton('Refresh status', '', () => load(list, errorBox, true));
+    const refreshBtn = makeButton('Refresh', '', () => load(list, errorBox, true));
     const headActions = create('div', 'account-actions');
-    headActions.append(makeButton('Open setup guide', '', () => welcomeView.open()), refreshBtn);
+    headActions.append(makeButton('Setup guide', '', () => welcomeView.open()), refreshBtn);
     head.append(headActions);
     section.append(head);
 
     section.append(create('p', 'muted',
-      'Tesseract never reads or stores login tokens. Sign-in runs each tool’s own command in the terminal. Switching accounts is always your choice.'));
+      'Sign-in runs in the terminal. Tesseract doesn’t store login tokens.'));
 
     const errorBox = create('p', 'error');
     errorBox.setAttribute('role', 'alert');
@@ -563,6 +636,7 @@ const accountsSection = (() => {
     list.adder.update(rows);
     list.replaceChildren();
     const visible = rows
+      .filter(isListed)
       .sort((a, b) => SERVICE_ORDER.indexOf(a.agent) - SERVICE_ORDER.indexOf(b.agent));
     if (!visible.length) {
       const empty = create('div', 'settings-row');
@@ -570,7 +644,10 @@ const accountsSection = (() => {
       list.append(empty);
       return;
     }
-    for (const row of visible) list.append(renderServiceRow(row, reload));
+    for (const row of visible) {
+      const el = renderServiceRow(row, reload);
+      if (el) list.append(el);
+    }
   }
 
   async function load(list, errorBox, force) {
@@ -589,9 +666,12 @@ const accountsSection = (() => {
       return;
     }
     lastRows = rows;
+    // A key may be new or gone, so the usage card asks again.
+    if (force) freeAsked = 0;
     // Redrawing would wipe a key that is being entered.
-    if (!force && [...list.querySelectorAll('input')].some(input => input.value)) return;
+    if (!force && [...list.querySelectorAll('input'), ...list.adder.querySelectorAll('input')].some(input => input.value)) return;
     draw(list, rows, () => load(list, errorBox, true));
+    settingsView.filterPanel();
   }
 
   return { render, setup };

@@ -317,14 +317,18 @@ impl Services {
     }
 
     pub async fn free_models(&self, input: &Value) -> Value {
-        // The terminal it runs in, for the page to show.
-        let mut terminal = json!({});
+        // The terminal it runs in, or what is left, for the page to show.
+        let mut more = json!({});
         let result = match text(input, "action") {
             "status" => Ok(None),
+            "left" => {
+                more = json!({ "left": self.free.left().await });
+                Ok(None)
+            }
             "install" => {
                 let result = self.install("free", "OpenCode");
                 if is_ok(&result) {
-                    terminal = result;
+                    more = result;
                     Ok(None)
                 } else { Err(text(&result, "error").into()) }
             }
@@ -350,7 +354,7 @@ impl Services {
             Ok(Some(note)) => json!({ "ok": true, "note": note }),
             Err(error) => fail(error),
         };
-        assign(&mut out, terminal);
+        assign(&mut out, more);
         assign(&mut out, self.free_status());
         out
     }

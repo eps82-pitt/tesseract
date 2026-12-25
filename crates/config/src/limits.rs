@@ -113,6 +113,7 @@ fn windows(agent: &str) -> &'static [&'static str] {
         "codex" => &["primary", "secondary"],
         "gemini" => &["five_hour", "weekly"],
         "copilot" => &["monthly"],
+        "grok" => &["plan"],
         _ => &[],
     }
 }
@@ -174,6 +175,7 @@ pub struct Options {
     /// Claude's `/usage` text for an account.
     pub ask_claude: Option<Box<dyn Fn(String) -> Answer>>,
     pub ask_gemini: Option<Box<dyn Fn() -> Answer>>,
+    pub ask_grok: Option<Box<dyn Fn() -> Answer>>,
     pub profile: Box<dyn Fn(&str) -> String>,
     /// The environment of an agent's account.
     pub profile_env: Box<dyn Fn(&str, &str) -> Env>,
@@ -184,7 +186,7 @@ pub struct Options {
 impl Options {
     pub fn new(data: PathBuf, home: PathBuf, env: Env) -> Self {
         Options { data, home, env, github: None, window_open: Box::new(|| false), refresh: Box::new(|| {}), ask_claude: None,
-            ask_gemini: None, profile: Box::new(|_| "default".into()), profile_env: Box::new(|_, _| Env::default()),
+            ask_gemini: None, ask_grok: None, profile: Box::new(|_| "default".into()), profile_env: Box::new(|_, _| Env::default()),
             enabled: Box::new(|_| true), now: Box::new(js::now_ms) }
     }
 }
@@ -200,8 +202,10 @@ pub struct Limits {
     next_copilot: Cell<f64>,
     next_claude: Cell<f64>,
     next_gemini: Cell<f64>,
+    next_grok: Cell<f64>,
     github_revision: Cell<u32>,
     gemini_revision: Cell<u32>,
+    grok_revision: Cell<u32>,
     timer: RefCell<Option<tokio::task::JoinHandle<()>>>,
     me: Weak<Limits>,
 }
@@ -211,7 +215,8 @@ impl Limits {
         let file = options.data.join("limits.json");
         let limits = Rc::new_cyclic(|me| Limits { file, o: options, history: Default::default(), notes: Default::default(),
             dirty: Cell::new(false), closed: Cell::new(false), polling: Cell::new(false), next_copilot: Cell::new(0.0),
-            next_claude: Cell::new(0.0), next_gemini: Cell::new(0.0), github_revision: Cell::new(0), gemini_revision: Cell::new(0), timer: Default::default(),
+            next_claude: Cell::new(0.0), next_gemini: Cell::new(0.0), github_revision: Cell::new(0), gemini_revision: Cell::new(0),
+            next_grok: Cell::new(0.0), grok_revision: Cell::new(0), timer: Default::default(),
             me: me.clone() });
         let saved = read_json(&limits.file).filter(js::truthy);
         for (key, samples) in saved.iter().flat_map(|s| s.as_object()).flatten() {
@@ -240,7 +245,7 @@ impl Limits {
         let Sample { at, used_percent, resets_at, minutes } = sample;
         if self.closed.get() || !at.is_finite() || at > now || at < now - MAX_AGE || !(0.0..=100.0).contains(&used_percent)
             || !resets_at.is_finite() || resets_at <= now || resets_at > 8.64e15
-            || agent != "copilot" && minutes.is_none_or(|m| m <= 0)
+            || minutes.map_or(!["copilot", "grok"].contains(&agent), |m| m <= 0)
         {
             return;
         }
@@ -314,6 +319,19 @@ impl Limits {
             let sample = Sample { at: self.now(), used_percent: used, resets_at: reset, minutes: Some(length(id)) };
             self.record("gemini", id, sample, &(self.o.profile)("gemini"));
         }
+        self.publish();
+    }
+
+    fn grok(&self, output: &str) {
+        let data: Value = serde_json::from_str(output).unwrap_or_default();
+        let period = &data["currentPeriod"];
+        let time = |key: &str| js::parse_date(text(period, key)).map(|t| t as f64);
+        let used = data["creditUsagePercent"].as_f64().filter(|n| *n >= 0.0);
+        let (Some(used), Some(start), Some(end)) = (used, time("start"), time("end")) else { return };
+        // A month has no fixed length, so it goes without one, like Copilot's.
+        let minutes = Some(((end - start) / MINUTE).round() as i64).filter(|m| *m < 28 * 1440);
+        let sample = Sample { at: self.now(), used_percent: used.min(100.0), resets_at: end, minutes };
+        self.record("grok", "plan", sample, &(self.o.profile)("grok"));
         self.publish();
     }
 
@@ -425,6 +443,18 @@ impl Limits {
                 }
             });
         }
+        if let Some(ask) = &self.o.ask_grok && due("grok", &self.next_grok, 5.0) {
+            let revision = self.grok_revision.get();
+            let (answer, me) = (ask(), self.me.clone());
+            tokio::task::spawn_local(async move {
+                let output = answer.await;
+                if let (Some(output), Some(me)) = (output, me.upgrade())
+                    && !me.closed.get() && revision == me.grok_revision.get()
+                {
+                    me.grok(&output);
+                }
+            });
+        }
         let account = (self.o.profile)("codex");
         let env = (self.o.profile_env)("codex", &account);
         let root = env.get("CODEX_HOME").map_or_else(|| self.o.home.join(".codex"), PathBuf::from);
@@ -452,7 +482,7 @@ impl Limits {
             let note = match agent {
                 "copilot" => self.notes.borrow().get(&account).cloned().unwrap_or_default(),
                 "free" => "Free limits vary by service".into(),
-                _ if is_extra(agent) => format!("{name} does not share its limits with Tesseract"),
+                _ if is_extra(agent) && windows(agent).is_empty() => format!("{name} does not share its limits with Tesseract"),
                 _ => String::new(),
             };
             let (mut list, mut read_at) = (vec![], 0.0_f64);
@@ -494,6 +524,11 @@ impl Limits {
             self.gemini_revision.set(self.gemini_revision.get().wrapping_add(1));
             forget("gemini/");
             self.next_gemini.set(0.0);
+        }
+        if agent == "grok" {
+            self.grok_revision.set(self.grok_revision.get().wrapping_add(1));
+            forget("grok/");
+            self.next_grok.set(0.0);
         }
         if self.timer.borrow().is_some() && let Some(me) = self.me.upgrade() {
             tokio::task::spawn_local(async move { me.poll().await });

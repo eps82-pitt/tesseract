@@ -54,7 +54,7 @@ button.primary:hover:not(:disabled) {background:color-mix(in srgb,var(--text) 86
 .primary:disabled {background:var(--active); color:var(--muted)}
 :focus-visible,.picker:has(select:focus-visible) {outline:2px solid var(--ring); outline-offset:-2px}
 /* Outlines are for keyboard use; after typing, the browser would also show them on clicks. */
-:root[data-mouse] :is(button,select,input,.picker) {outline:none}
+:root[data-mouse] :is(button,select,input,summary,.picker) {outline:none}
 textarea {display:block; background:none; border:0; padding:0; resize:none; outline:none!important; line-height:1.5}
 textarea::placeholder {color:var(--subtle); opacity:1}
 /* A placeholder wider than its box stays on one line, or a scrollbar appears beside it. */
@@ -293,17 +293,13 @@ option:not(:checked)::checkmark {display:none}
   width:2px; background:var(--agent,var(--line));
 }
 .subagent-count {color:var(--subtle)}
-#parent-link button,.subagent-row {
+#parent-link button {
   width:100%; display:flex; align-items:center; gap:9px; padding:8px 10px;
   border-radius:9px; background:var(--hover); font-size:var(--mid); text-align:left;
 }
-#parent-link button:hover,.subagent-row:hover {background:var(--active)}
-#parent-link .mark,.subagent-row .mark {width:18px; height:18px; flex:none}
+#parent-link button:hover {background:var(--active)}
+#parent-link .mark {width:18px; height:18px; flex:none}
 #parent-link span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.subagent-row-text {flex:1; display:grid; gap:1px}
-.subagent-row-text strong {font-size:var(--mid); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.subagent-row-text small {color:var(--subtle)}
-#subagents-list {display:grid; gap:6px}
 #subagents-section h2 {flex-wrap:wrap}
 #stall-warning {display:flex; align-items:center; gap:8px; background:var(--tint); padding:8px var(--gutter); color:var(--attention); font-size:var(--sm)}
 #stall-warning button {flex:none; margin-left:auto; text-decoration:underline}
@@ -358,7 +354,7 @@ header {border-bottom:1px solid var(--line); padding-top:18px; max-height:34%; o
 #original-prompt[open] .glyph {transform:rotate(90deg)}
 #original-prompt p {white-space:pre-wrap; margin-top:5px}
 #result,#question p,#approval p {line-height:1.57}
-#result>*+* {margin-top:10px}
+:is(#result,.markdown)>*+* {margin-top:10px}
 ul,ol {padding-left:22px}
 pre,code {font:max(13px,.9rem)/1.6 "Cascadia Mono",Consolas,monospace; background:var(--code); border-radius:6px}
 pre {padding:12px; overflow:auto; tab-size:2; white-space:pre-wrap}
@@ -385,7 +381,17 @@ details[open]>summary>.glyph:nth-child(2),details[open]>summary>.glyph:nth-child
 .step-icon {color:var(--muted)}
 [data-kind=error] .step-icon {color:var(--red)}
 [data-kind=handoff] .step-icon {color:var(--text)}
-#steps .detail {margin-left:5.5em}
+#steps>details>.detail {margin-left:5.5em}
+#steps>details>summary {align-items:flex-start}
+#steps .label {min-width:0; overflow-wrap:anywhere}
+#steps>details>summary>.label>span {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden}
+#steps>details>summary>.label>small {display:block; color:var(--subtle)}
+#steps .label>small:empty {display:none}
+.step-text {color:var(--text); padding:2px 5px 8px}
+.step-text>*+* {margin-top:8px}
+#steps>details>summary>.glyph {margin-top:4px}
+#subagents-section h2 {margin-bottom:0}
+#earlier-steps {font-size:var(--sm); color:var(--muted); padding:6px 5px}
 footer {border-top:1px solid var(--line); padding-block:14px}
 #reply {padding:7px 7px 7px 13px; border-radius:11px}
 #message {flex:1; min-height:1.5em; max-height:15vh}
@@ -473,11 +479,11 @@ textarea:focus-visible {outline:2px solid var(--ring)!important; outline-offset:
 #decision p {margin:14px 0 20px; overflow-wrap:anywhere}
 #decision .actions {margin:0; justify-content:flex-end}
 a {color:inherit; text-underline-offset:3px}
-#result :is(h1,h2,h3,h4,h5,h6) {display:block; font-weight:600; line-height:1.35; margin-bottom:0}
-#result :is(h3,h4,h5,h6) {font-size:1rem}
-#result table {border-collapse:collapse; font-size:var(--mid); display:block; overflow:auto}
-#result th,#result td {text-align:left; vertical-align:top; padding:6px 10px; border-bottom:1px solid var(--line)}
-#result th {background:var(--hover)}
+:is(#result,.markdown) :is(h1,h2,h3,h4,h5,h6) {display:block; font-weight:600; line-height:1.35; margin-bottom:0}
+:is(#result,.markdown) :is(h3,h4,h5,h6) {font-size:1rem}
+:is(#result,.markdown) table {border-collapse:collapse; font-size:var(--mid); display:block; overflow:auto}
+:is(#result,.markdown) th,:is(#result,.markdown) td {text-align:left; vertical-align:top; padding:6px 10px; border-bottom:1px solid var(--line)}
+:is(#result,.markdown) th {background:var(--hover)}
 
 /* Attachments and file mentions */
 #composer.attaching,#composer:has(.error:not(:empty)),#reply {flex-wrap:wrap}
@@ -703,7 +709,7 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
   display:flex; align-items:center; gap:8px; max-width:440px;
   background:var(--field); border:1px solid var(--edge); border-radius:9px; padding:5px 10px;
 }
-.settings-search-wrap:focus-within { outline:2px solid var(--ring); outline-offset:-2px }
+:root:not([data-mouse]) .settings-search-wrap:focus-within { outline:2px solid var(--ring); outline-offset:-2px }
 .settings-search-wrap .glyph { width:15px; height:15px; color:var(--muted) }
 #settings-search {
   flex:1; background:none; border:0; padding:2px 0; font-size:var(--mid); outline:none;
@@ -816,7 +822,13 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 .add-card>div>.account-card {border-top:1px solid var(--line); padding-bottom:0}
 .add-card>.error:empty,.add-card>.account-meta:empty,.free-service .account-meta:empty {display:none}
 a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
-.free-service {display:flex; align-items:center; gap:10px; flex-wrap:wrap; border-top:1px solid var(--line); padding-top:10px}
+.free-service {display:flex; align-items:center; gap:10px; flex-wrap:wrap; border-top:1px solid var(--line); padding:10px 0}
+.free-service strong {font-size:var(--mid)}
+.free-service:last-child {padding-bottom:0}
+
+.account-manage {display:grid; gap:8px}
+.account-card[data-agent=free] .settings-more>summary {padding:0}
+.account-card[data-agent=free] .settings-more[open]>summary {padding-bottom:10px}
 
 /* Setup steps */
 .setup-steps { display:grid; gap:10px; padding-top:6px }
@@ -867,7 +879,7 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
   .settings-body { grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr) }
   #settings-nav {
     border-right:0; border-bottom:1px solid var(--line);
-    flex-direction:row; overflow-x:auto; padding:8px 10px; gap:4px;
+    flex-flow:row wrap; padding:8px 10px; gap:2px;
   }
   #settings-nav button { width:auto; flex:none; white-space:nowrap }
   #settings-panel { padding:16px 14px 36px }
@@ -892,6 +904,15 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .model-list details .model-list { margin-top:8px }
 #models .manage { border-top:1px solid var(--line); margin-top:6px }
 #models>p { margin:0; padding:10px 12px; color:var(--muted) }
+
+/* Settings kept closed until needed */
+.settings-more>summary { padding:12px 0; cursor:pointer; font-weight:600; font-size:var(--mid); list-style:none; display:flex; align-items:center; gap:8px }
+.settings-more>summary::-webkit-details-marker { display:none }
+.settings-more>summary::before { content:'▸'; color:var(--muted); width:12px; flex:none }
+.settings-more[open]>summary::before { content:'▾' }
+.settings-more>summary small { font-weight:400; color:var(--muted); margin-left:auto; text-align:right }
+.settings-row + .settings-more, .settings-more + :is(.settings-row,.settings-more) { border-top:1px solid var(--line) }
+.settings-more.quiet>summary { padding:2px 0; font-weight:400; font-size:var(--sm); color:var(--muted) }
 
 /* Setup guide */
 .welcoming {grid-template-columns:minmax(0,1fr)}

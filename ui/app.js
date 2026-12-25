@@ -409,8 +409,8 @@ function usage() {
     }
     const limits = windows(a.id);
     for (const w of limits) reset = Math.min(reset,date(w.resetsAt));
-    // The circle shows the 5-hour limit only; the card adds the weekly one. Copilot has just a monthly limit.
-    const shown = limits.find(w => w.name === '5-hour limit') || limits.find(w => w.name === 'Monthly credits');
+    // The circle shows the 5-hour limit only; the card adds the weekly one. Copilot and Grok have just one limit.
+    const shown = limits.find(w => w.name === '5-hour limit') || (['copilot','grok'].includes(a.id) ? limits[0] : null);
     const used = shown?.usedPercent;
     button.classList.toggle('warning',used >= 80);
     button.classList.toggle('critical',used >= 95);
@@ -455,14 +455,46 @@ function renderUsage() {
   });
   const note = reading?.note || data.agents.find(a => a.id === id)?.note;
   const profileNote = reading?.profile && reading.profile !== 'default' ? 'Profile: ' + reading.profile : '';
-  const free = id === 'free';
-  if (free) {
-    write($('#usage-note'),'Last 7 days · ' + amount(today.week.tokens,'token') + ' · ' + amount(today.week.jobs,'job') +
-      '. Free services limit how fast you can send requests, not a total, so there is no percentage.');
+  if (id === 'free') {
+    renderFreeUsage(today);
+    write($('#usage-note'),'Last 7 days · ' + amount(today.week.tokens,'token') + ' · ' + amount(today.week.jobs,'job'));
   } else write($('#usage-note'),[!limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
   const tokens = today?.tokens == null ? '' : amount(today.tokens,'token') + ' · ';
   write($('#totals'),'Today · ' + tokens + amount(today?.jobs ?? 0,'job'));
   positionUsage();
+}
+// Only OpenRouter tells what is left. For the others the card shows what Tesseract used, not a guess.
+let freeServices = [], freeLeft = {}, freeAsked = 0;
+async function askFreeLeft() {
+  if (Date.now() - freeAsked < 60000) return;
+  freeAsked = Date.now();
+  const res = await bridge.freeModels({action:'left'}).catch(() => null);
+  if (!res?.ok) return void (freeAsked = 0);
+  freeServices = res.providers.filter(p => p.keySaved);
+  freeLeft = res.left;
+  if (anchor?.key === 'free') renderUsage();
+}
+function renderFreeUsage(today) {
+  askFreeLeft();
+  sync($('#limits'),freeServices,s => s.id,() => {
+    const el = create('div','window free');
+    const meter = create('meter');
+    el.append(create('strong'),create('span'),meter,create('small'));
+    return el;
+  },(el,s) => {
+    const [label,value,meter,note] = el.children, left = freeLeft[s.id], used = today.services?.[s.id];
+    write(label,s.name);
+    meter.hidden = !left;
+    if (left) {
+      meter.max = left.limit;
+      meter.value = left.limit - left.left;
+      meter.setAttribute('aria-label',s.name + ' requests used today');
+    }
+    el.classList.toggle('critical',left?.left === 0);
+    write(value,left ? left.left + ' of ' + left.limit + ' requests left' : amount(used?.jobs ?? 0,'job') + ' today');
+    // The daily count starts again at midnight UTC.
+    write(note,left ? 'Resets ' + localTime(new Date().setUTCHours(24,0,0,0)) : s.limits);
+  });
 }
 function positionUsage() {
   const rect = anchor.getBoundingClientRect();

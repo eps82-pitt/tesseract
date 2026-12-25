@@ -102,6 +102,7 @@
       {id:'monthly',name:'Monthly credits',usedPercent:0.5,resetsAt:ago(-14400),forecast:null}
     ]},
     gemini:limitsFor('gemini',12,8,{lasts:true}),
+    grok:{readAt:ago(3),note:'',profile:'default',windows:[{id:'plan',name:'Weekly limit',usedPercent:88,resetsAt:ago(-5800),forecast:null}]},
     free:{readAt:null,note:'Free limits vary by service',profile:'default',windows:[]}
   };
   let serial = 0;
@@ -709,6 +710,7 @@
         return {...answer(),id,title:entry.title};
       }
       if (action === 'status') return answer();
+      if (action === 'left') return {...answer(),left:{openrouter:{limit:50,left:38}}};
       const found = freeState.providers.find(p => p.id === provider);
       if (!found) return fail('Choose a known service.');
       if (action === 'save') {

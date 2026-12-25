@@ -3,12 +3,12 @@
 Builds on SPEC.md (same owners, style, safety and design rules). Build this only after the Workspace features exist.
 
 ## Shape
-Settings becomes a full view, not a small dialog: section list on the left, one section at a time on the right, a search box on top. Ctrl+, opens it, Escape returns. Every change saves at once (no Save button) and shows "Saved" briefly; anything destructive or account-related asks first with an in-page dialog. Sections: Accounts, Agents, Usage, Projects and Git, Notifications, Appearance, Terminal and editor, Shortcuts, History and updates.
+Settings becomes a full view, not a small dialog: section list on the left, one section at a time on the right, a search box on top. Ctrl+, opens it, Escape returns. Every change saves at once (no Save button) and shows "Saved" briefly; anything destructive or account-related asks first with an in-page dialog. Sections: Accounts, Agents (with limits), Projects, Notifications, Appearance (with terminal and editor), General (startup and closing, shortcuts, history, backup, updates). `settingsView.open` still takes the older names `usage`, `terminal`, `shortcuts` and `history`. Rarely used settings sit in closed parts that the search opens. Only connected services and installed agents are listed; the rest is under "Add a service".
 All values are validated in `settings.rs`; unknown or bad saved values fall back to defaults; old settings files keep working.
 
 ## Accounts
 Order: Claude, Codex, Gemini, Copilot, Grok, Perplexity, Kimi, OpenCode, then Free models, then GitHub. Free models comes last in the model picker and usage too.
-A row per service: logo, name, connection state, plan when reported, account label, and Sign in / Sign out / Switch.
+A row per connected service: logo, name, account and plan, and a Manage button for signing in again, adding an account and signing out. The state shows only when something is wrong.
 The app never reads, copies, stores or shows login tokens or credential files. It only runs each tool's own commands. Emails are shown only here, never logged or saved in jobs.
 - claude: `claude auth status --json` (`loggedIn`, `email`, `subscriptionType`), `claude auth login`, `claude auth logout`.
 - codex: `codex login status`, `codex login`, `codex logout`.
@@ -35,12 +35,12 @@ Verified with a real signed-in run (samples: `docs/samples/gemini-run.jsonl`, `d
 
 ## Free models: a key per service (replaces OmniRoute, decided 2026-12-24)
 Agent `free`, "Free models". It runs in OpenCode, like Perplexity, which talks to every service itself; no server of our own. Services are a fixed table in `crates/config/src/providers.rs`, checked by hand on each service's own pages.
-- Bridge: `freeModels({action, provider?, key?})`, actions `status`, `save`, `remove`, `test` (each for one provider) and `install` (OpenCode through winget in the app terminal). Every answer is `{ok, error?, note?, installed, providers}`, and `install` adds the terminal's `id` and `title`; `accounts()` has the same fields in its `free` row.
+- Bridge: `freeModels({action, provider?, key?})`, actions `status`, `left` (adds `left:{<service>:{limit,left}}`, the free requests left today; only OpenRouter tells), `save`, `remove`, `test` (each for one provider) and `install` (OpenCode through winget in the app terminal). Every answer is `{ok, error?, note?, installed, providers}`, and `install` adds the terminal's `id` and `title`; `accounts()` has the same fields in its `free` row.
 - Provider: `{id, name, cost:'free'|'trial'|'paid', limits, privacy, card:boolean, signup, keyPage, steps:[string], hint, keySaved:boolean, models:[{id,name}]}`. `limits`, `privacy` and `steps` are plain sentences for the user; `hint` is what a key looks like, such as `gsk_…`; `signup` and `keyPage` are https links.
 - `save` first asks the service for its models with that key. A refused key is not saved. The answer also gives the models, of which only free ones that can use tools are kept.
 - Keys are encrypted by Windows for this user (`keys.rs`), one file per service, sent only to that service and to OpenCode through its environment, and never returned to the page, logged or saved in jobs.
 - Model ids are `<provider>/<model>`. They work in every project; prompts and code go to outside companies, which each service's privacy text says. Never use subscription logins here.
-- Settings > Accounts: one "Add a service" dropdown lists every service with a Free, Free trial or Paid label. Picking one shows its limits, the steps, links to sign up and to the key page, and a field for the key. Services in use are listed with Test and Remove.
+- Settings > Accounts: one "Add a service" dropdown lists every service with a Free, Free trial or Paid label. Picking one shows its limits, the steps, links to sign up and to the key page, and a field for the key. Services in use are listed with Test and Remove in a closed "Free models" group.
 
 ## Agents
 - `enabledAgents`: turned-off agents disappear from the picker, sidebar usage and handoffs. At least one stays on.
@@ -90,7 +90,7 @@ A list of every app shortcut, each changeable by pressing new keys. Refuse dupli
 - Merge conflict: `git merge --abort`, then confirm the branch, commit and clean state equal those recorded before. If not, stop and show exactly what to check. Never reset or clean.
 - `state().usage` reports the profile in use for each agent (`profile` id beside its limits). Samples are stored under `<agent>/<profile>.<window>`; existing samples belong to the default profile.
 - Profiles exist for claude, codex and copilot only. Gemini has one account (sign out and in to change it). GitHub uses `gh auth switch`, which also changes git pushes and the credits reading; say so before switching.
-- Free models: usage shows jobs and tokens today and over 7 days (from the saved task history), with no percentage and no forecast.
+- Free models: usage shows jobs and tokens today and over 7 days (from the saved task history), and for each service what is left today if it tells, otherwise the jobs of today and its limit in words. Never a guessed number.
 - Finding tools: `agy.exe` from PATH, then `WinGet\Links\agy.exe`, then `WinGet\Packages\Google.AntigravityCLI_*\agy.exe`.
 
 ## Finished modules to connect (do not rewrite)

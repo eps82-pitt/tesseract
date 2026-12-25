@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use config::askmodels::{Ask, ask_copilot, ask_extra};
+use config::askmodels::{Ask, ask_copilot, ask_extra, ask_grok_usage};
 use config::models::{Account, Load, Models};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -160,6 +160,9 @@ fn extra_agents_give_models_efforts_and_a_missing_sign_in() {
         set(json!({ "initialize": { "result": { "authMethods": [{ "id": "cached_token" }], "_meta": { "modelState": state } } },
             "session/new": { "result": { "sessionId": "s" } } }));
         assert_eq!(ask_extra(&ask, "grok").await, json!({ "models": [{ "id": "g", "name": "G", "efforts": ["low", "high"] }] }));
+        assert_eq!(ask_grok_usage(&ask).await, None);
+        set(json!({ "_x.ai/billing": { "result": { "config": { "creditUsagePercent": 88 } } } }));
+        assert_eq!(ask_grok_usage(&ask).await.unwrap(), r#"{"creditUsagePercent":88}"#);
         set(json!({ "session/new": { "result": { "configOptions": [{ "category": "model",
             "options": [{ "value": "perplexity-agent/x", "name": "Perplexity Agent / Sonar" }] }] } } }));
         assert_eq!(ask_extra(&ask, "perplexity").await["models"], json!([{ "id": "perplexity-agent/x", "name": "Sonar", "efforts": [] }]));

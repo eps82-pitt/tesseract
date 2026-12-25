@@ -197,6 +197,18 @@ pub async fn ask_copilot(options: &Ask) -> Value {
     json!({ "models": models })
 }
 
+/// How much of the plan is used, from Grok's own billing method: `{creditUsagePercent, currentPeriod: {start, end}}`.
+/// `grok usage` tells this only on some installations.
+pub async fn ask_grok_usage(options: &Ask) -> Option<String> {
+    let result = ask(options, &extra::args("grok", "read-only", false), initialize(), |row, stdin| {
+        if row["id"] == 1 {
+            send(stdin, json!({ "jsonrpc": "2.0", "id": 2, "method": "_x.ai/billing", "params": {} }));
+        }
+        (row["id"] == 2).then_some(row)
+    }, || {}).await?;
+    result["result"]["config"].is_object().then(|| result["result"]["config"].to_string())
+}
+
 const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// The other agents list their models once a session starts, which also shows whether they are signed in.

@@ -277,6 +277,7 @@ fn free_models_are_set_up_from_the_page() {
         assert_eq!((&saved["ok"], &saved["installed"], &saved["note"]), (&json!(true), &json!(false), &Value::Null));
         assert_eq!(saved["providers"][3]["models"], json!([{ "id": "zai/glm-4.7-flash", "name": "GLM 4.7 Flash" }]));
         assert_eq!(find(&s.services.accounts().await, "free")["providers"], saved["providers"]);
+        assert_eq!(free(json!({ "action": "left" })).await["left"], json!({}));
         assert!(s.services.has_free_key() && s.services.can_use_free("zai/any") && !s.services.can_use_free("google/any"));
         let refused = free(json!({ "action": "save", "provider": "other", "key": SECRET })).await;
         assert_eq!((&refused["error"], refused["providers"].is_array()), (&json!("Choose a known service."), true));

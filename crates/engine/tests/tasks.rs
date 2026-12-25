@@ -948,7 +948,8 @@ fn free_models_run_in_any_project_and_their_key_stays_hidden() {
         child.finish("The key is simulated-key");
         until!(app.status(&id).await == "done");
         assert_eq!(app.job(&id).await["result"], "The key is [redacted]");
-        assert_eq!(app.state().await["usage"]["today"]["free"]["jobs"], 1);
+        let used = app.state().await["usage"]["today"]["free"].clone();
+        assert_eq!((&used["jobs"], &used["services"]["zai"]["jobs"]), (&json!(1), &json!(1)));
         assert!(!std::fs::read_to_string(f.data.join("jobs").join(format!("{id}.json"))).unwrap().contains("simulated-key"));
 
         // A waiting task starts by itself, but not without its key.

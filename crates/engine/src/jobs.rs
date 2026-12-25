@@ -7,7 +7,7 @@ use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, i
     rules::{continue_after_reset, is_continuation_due}, savings::{HELPER_CONTEXT, SAVE_CONTEXT, auto_effort},
     store::{Store, has_copy, usage, withdraw}, stuck::detect_stall, titles::ASK_FOR_TITLE};
 use chrono::{Duration as Days, Local, TimeZone};
-use config::{limits::{self, Limits}, models::{Account, Load, Models}, notifications::Notifications, settings::{Settings, project_path}};
+use config::{askmodels::{Ask, ask_grok_usage}, limits::{self, Limits}, models::{Account, Load, Models}, notifications::Notifications, settings::{Settings, project_path}};
 use indexmap::IndexMap;
 use services::{http, keys::{Cipher, UserCipher}, services::{Options as ServiceOptions, Services}, update::Updater};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -247,6 +247,7 @@ impl Engine {
             refresh: Box::new(linked!(|e| { e.notices.check(&e.limits.state()); e.refresh() }, ())),
             ask_claude: Some(Box::new(linked!(|e, account: String| Box::pin(async move { e.ask_claude(&account).await }), Box::pin(async { None })))),
             ask_gemini: Some(Box::new({ let services = services.clone(); move || { let services = services.clone(); Box::pin(async move { services.ask_gemini().await }) } })),
+            ask_grok: Some(Box::new(linked!(|e| Box::pin(async move { e.ask_grok().await }), Box::pin(async { None })))),
             profile: { let services = services.clone(); Box::new(move |agent| services.profile(agent)) },
             profile_env: { let services = services.clone(); Box::new(move |agent, id| services.profile_env(agent, Some(id)).unwrap_or_default()) },
             enabled: Box::new(linked!(|e, agent: &str| e.is_enabled(agent), true)),
@@ -395,6 +396,11 @@ impl Engine {
         let output = run_tool(&file, &args, options).await.unwrap_or_else(|e| e.stdout);
         // Signed out or an older version: usage stays unknown.
         serde_json::from_str::<Value>(&output).ok()?["result"].as_str().map(String::from)
+    }
+
+    async fn ask_grok(&self) -> Option<String> {
+        let ask = Ask { file: self.agent_file("grok")?, data: self.data.clone(), env: self.env.clone() };
+        ask_grok_usage(&ask).await
     }
 
     // What a task may do

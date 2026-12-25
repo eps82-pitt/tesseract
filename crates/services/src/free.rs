@@ -1,7 +1,7 @@
 //! The user's own keys for services with free models, one encrypted file each.
 use crate::http::{Fetch, Request, Response};
 use crate::keys::{Cipher, Key};
-use base::{Value, extra::Keyed, files::is_link, is_ok, js::text};
+use base::{Value, extra::Keyed, json, files::is_link, is_ok, js::text};
 use config::{models::Models, providers::{PROVIDERS, Provider, provider_of}};
 use std::cell::Cell;
 use std::path::Path;
@@ -159,6 +159,18 @@ impl FreeKeys {
             self.models.set_free(service, Some(models));
         }
         Ok(Self::note(service))
+    }
+    /// The free requests left today, by service. Only OpenRouter tells.
+    pub async fn left(&self) -> Value {
+        let Ok(entry) = self.entry("openrouter") else { return json!({}) };
+        let (Some(url), Ok(Some(key))) = (entry.service.check, entry.key.read()) else { return json!({}) };
+        let Ok(answer) = self.get(entry.service, url, &key).await else { return json!({}) };
+        let body = answer.json().await.unwrap_or_default();
+        let today = &body["data"]["free_model_daily_requests"];
+        match (today["limit"].as_u64(), today["remaining"].as_u64()) {
+            (Some(limit), Some(left)) if limit > 0 => json!({ "openrouter": { "limit": limit, "left": left.min(limit) } }),
+            _ => json!({}),
+        }
     }
     pub fn remove(&self, id: &str) -> Result<Option<String>, String> {
         let entry = self.entry(id)?;

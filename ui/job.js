@@ -80,50 +80,90 @@ function detail() {
   el.append(summary,create('div','detail'));
   return el;
 }
+const WORK = {read:['Read','file'], edit:['Edited','file'], run:['Ran','command'], search:['Searched','time']};
+function workSummary(items) {
+  const counts = {};
+  for (const {kind} of items) counts[kind] = (counts[kind] || 0) + 1;
+  const text = Object.entries(counts).map(([kind,n]) => WORK[kind][0] + ' ' + amount(n,WORK[kind][1])).join(', ');
+  return text[0] + text.slice(1).toLowerCase();
+}
+// A long task shows its latest rows; the button above them brings back the rest.
+const LATEST = 6;
+let shownSteps = [], allSteps = false;
+// One row holds what the agent said and the work that followed. Problems and handoffs get their own.
 function showSteps(steps) {
+  shownSteps = steps;
   const runs = [];
-  const verbs = {read:'Read', edit:'Edited', run:'Ran', search:'Searched'};
   for (const s of steps) {
     const kind = s.blocked ? 'blocked' : s.ok === false ? 'error' : s.kind;
     const last = runs.at(-1);
-    if (Object.hasOwn(verbs,kind) && last?.kind === kind) last.items.push(s);
+    if (!Object.hasOwn(WORK,kind)) runs.push({id:s.id,kind,said:s,items:[]});
+    else if (last?.kind === 'say' || last && !last.said) last.items.push(s);
     else runs.push({id:s.id,kind,items:[s]});
   }
   write($('#step-count'),String(steps.length));
-  sync($('#steps'),runs,r => r.id,() => {
+  const earlier = $('#earlier-steps'), hidden = Math.max(0,runs.length - LATEST);
+  earlier.hidden = !hidden;
+  write(earlier,allSteps ? 'Show less' : 'Show ' + hidden + ' earlier');
+  sync($('#steps'),allSteps ? runs : runs.slice(-LATEST),r => r.id,() => {
     const el = detail();
     el.firstChild.prepend(create('time'),create('i','step-icon'));
+    el.firstChild.querySelector('.label').append(create('span'),create('small'));
     return el;
-  },(el,{kind,items}) => {
-    const s = items[0], count = items.length;
-    const title = count === 1 ? (kind === 'say' ? plain(s.text) : s.text) : kind === 'search' ? count + ' searches' :
-      verbs[kind] + ' ' + count + (kind === 'run' ? ' commands' : ' files');
-    const head = el.firstChild;
+  },(el,{kind,said,items}) => {
+    const s = said || items[0], work = said ? items : items.length > 1 ? items : [];
+    const head = el.firstChild, [title,summary] = head.querySelector('.label').children;
     write(head.querySelector('time'),clock.format(new Date(s.at)));
-    write(head.querySelector('.label'),title);
-    if (el.dataset.kind !== kind) {
-      el.dataset.kind = kind;
-      head.children[1].replaceChildren(icon(kind === 'error' ? 'failed' : kind));
+    write(title,said ? (kind === 'say' ? plain(s.text) : s.text) : work.length ? workSummary(work) : s.text);
+    write(summary,said && work.length ? workSummary(work) : '');
+    const mixed = !said && work.some(item => item.kind !== kind) ? 'run' : kind;
+    if (el.dataset.kind !== mixed) {
+      el.dataset.kind = mixed;
+      head.children[1].replaceChildren(icon(mixed === 'error' ? 'failed' : mixed));
     }
-    // Keep long command output out of the document until requested.
-    function fill() {
+    const parts = [...(said || !work.length ? [s] : []),...work];
+    const fill = () => {
       if (!el.open) return el.lastChild.replaceChildren();
-      let missing = false;
-      sync(el.lastChild,items,item => item.id,() => create('pre'),(pre,item) => {
-        // Live updates leave step output out, so fetch it once and keep what is shown.
-        if (item.detail === undefined) {
-          if (!pre.textContent) { pre.textContent = 'Loading…'; missing = true; }
-          return;
-        }
-        write(pre, (count > 1 ? item.text + (item.detail ? '\n' : '') : '') +
-          (item.detail || (count === 1 ? new Date(item.at).toLocaleString() : '')));
-      });
-      if (missing) loadOutput(items,fill);
-    }
-    el.ontoggle = fill;
+      sync(el.lastChild,parts,item => item.id,item => item === s && !(work.length && !said) ? create('div','step-text') : stepRow(),
+        (row,item) => row.localName === 'details' ? row.show(item) : showOutput(row,item,fill));
+    };
+    el.ontoggle = e => { if (e.target === el) fill(); };
     fill();
   });
 }
+// Long output stays out of the document until its own row is opened.
+function stepRow() {
+  const row = detail();
+  row.className = 'step-row';
+  row.show = item => {
+    write(row.querySelector('.label'),item.text);
+    const fill = () => {
+      if (!row.open) return row.lastChild.replaceChildren();
+      if (!row.lastChild.firstChild) row.lastChild.append(create('div'));
+      showOutput(row.lastChild.firstChild,item,fill);
+    };
+    row.ontoggle = fill;
+    fill();
+  };
+  return row;
+}
+function showOutput(el,item,again) {
+  // Live updates leave step output out, so fetch it once and keep what is shown.
+  if (item.detail === undefined) {
+    if (!el.firstChild) {
+      el.append(create('pre','','Loading…'));
+      loadOutput([item],again);
+    }
+    return;
+  }
+  if (item.kind === 'say') return markdown(el,item.detail || item.text);
+  if (!el.firstChild) el.append(create('pre'));
+  write(el.firstChild,item.detail || new Date(item.at).toLocaleString());
+}
+$('#earlier-steps').onclick = () => {
+  allSteps = !allSteps;
+  showSteps(shownSteps);
+};
 async function loadOutput(items,done) {
   const id = selected;
   const full = await bridge.job(id).catch(() => null);
@@ -359,28 +399,11 @@ function updateFamilyLinks(j) {
     parentSec.replaceChildren();
   }
   const subSec = $('#subagents-section');
-  const children = [...jobs.values()].filter(c => c.parentId === j.id && c.id !== j.id)
-    .sort((a, b) => date(a.started) - date(b.started) || a.id.localeCompare(b.id));
+  // The task list shows each of them.
+  const children = [...jobs.values()].filter(c => c.parentId === j.id && c.id !== j.id);
   subSec.hidden = !children.length;
   const running = children.filter(c => c.status === 'running').length;
   write($('#subagent-total'),children.length + (running ? ' · ' + running + ' running' : ''));
-  if (children.length) {
-    sync($('#subagents-list'), children, c => c.id, c => {
-      const btn = create('button', 'subagent-row');
-      btn.type = 'button';
-      const txt = create('span', 'subagent-row-text');
-      txt.append(create('strong'), create('small'));
-      btn.append(mark(c.agent), txt, create('span', 'state'));
-      btn.onclick = () => openTask(c.id);
-      return btn;
-    }, (btn, c) => {
-      write(btn.children[1].children[0], c.title);
-      write(btn.children[1].children[1], [roleName(c),modelName(c)].filter(Boolean).join(' · '));
-      stateLabel(btn.children[2], c);
-    });
-  } else {
-    $('#subagents-list').replaceChildren();
-  }
 }
 function updateHeading(j, loading) {
   const title = $('#title');
@@ -510,6 +533,8 @@ function review(j, loading = false) {
   showSteps(j.steps);
 }
 $('#stall-warning button').onclick = () => {
+  allSteps = true;
+  showSteps(shownSteps);
   const item = [...document.querySelectorAll('#steps [data-kind=error]')].at(-1);
   if (!item) return;
   item.open = true;
@@ -519,6 +544,7 @@ $('#stall-warning button').onclick = () => {
 function clearDetails() {
   markdown($('#result'),'');
   $('#question p').textContent = '';
+  allSteps = false;
   $('#steps').replaceChildren();
   $('#step-count').textContent = '';
 }
@@ -569,7 +595,6 @@ function clearPanel() {
   $('#parent-link').hidden = true;
   $('#parent-link').replaceChildren();
   $('#subagents-section').hidden = true;
-  $('#subagents-list').replaceChildren();
   write($('#wt-error'),'');
   write($('#limit-error'),'');
   attachments.reply.close();

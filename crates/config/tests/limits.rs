@@ -204,6 +204,36 @@ fn gemini_poll_in_flight_is_dropped_after_switch() {
 }
 
 #[test]
+fn grok_reports_its_plan_until_the_account_changes() {
+    run(async {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let at = now_ms();
+        let clock = Rc::new(Cell::new(at));
+        let days = Rc::new(Cell::new(7));
+        let mut o = options(home, &clock);
+        o.window_open = Box::new(|| true);
+        o.enabled = Box::new(|agent| agent == "grok");
+        let length = days.clone();
+        o.ask_grok = Some(Box::new(move || {
+            let end = at + 3600000;
+            let output = json!({ "creditUsagePercent": 88.0, "currentPeriod": { "start": iso(end - length.get() * 1440 * MINUTE), "end": iso(end) } });
+            Box::pin(async move { Some(output.to_string()) })
+        }));
+        let limits = Limits::new(o);
+        assert_eq!(limits.state()["grok"]["note"], "");
+        limits.poll().await;
+        until(|| limits.state()["grok"]["windows"][0]["usedPercent"] == 88).await;
+        assert_eq!(limits.state()["grok"]["windows"][0]["name"], "Weekly limit");
+        days.set(30);
+        limits.switched("grok");
+        assert_eq!(limits.state()["grok"]["windows"], json!([]));
+        limits.poll().await;
+        until(|| limits.state()["grok"]["windows"][0]["name"] == "Monthly credits").await;
+    });
+}
+
+#[test]
 fn claude_usage_text_gives_both_limits_with_local_reset_times() {
     use chrono::{Local, TimeZone};
     let at = |y, m, d, h, min| Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap().timestamp();

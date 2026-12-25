@@ -325,6 +325,7 @@ pub fn usage(jobs: &[Job]) -> Value {
     }
     debug_assert!(EXTRA.iter().all(|e| today[e.id].is_object()));
     today["free"]["week"] = json!({ "tokens": 0, "jobs": 0 });
+    today["free"]["services"] = json!({});
     let add = |total: &mut Value, tokens: f64| {
         total["jobs"] = json!(total["jobs"].as_i64().unwrap_or(0) + 1);
         if let Some(n) = total["tokens"].as_f64() {
@@ -341,6 +342,14 @@ pub fn usage(jobs: &[Job]) -> Value {
         }
         if local(started).date_naive() == date {
             add(&mut today[text(&job, "agent")], tokens);
+            // The model's name starts with its service.
+            if let Some((service, _)) = text(&job, "model").split_once('/').filter(|_| text(&job, "agent") == "free") {
+                let total = &mut today["free"]["services"][service];
+                if total.is_null() {
+                    *total = json!({ "tokens": 0, "jobs": 0 });
+                }
+                add(total, tokens);
+            }
         }
     }
     json!({ "today": today })

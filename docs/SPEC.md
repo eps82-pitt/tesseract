@@ -144,7 +144,7 @@ Handoffs that Claude makes on its own use the helper's default model.
 "New project" beside "Add project" (rename that one "Open folder"). It asks for a name in a small dialog, creates the folder in `settings.projectsFolder` (default `~/dev`, changeable in Settings), runs `git init`, adds it and selects it. `newProject(name) -> {ok, path?, error?}`: reject empty names, path separators, `..`, characters and reserved names Windows forbids, and names that already exist. Never overwrite.
 
 ## Usage limits
-In the sidebar each agent has a small ring (about 18 px) filled by percent used of its 5-hour limit only (Copilot: monthly credits), with the percent beside it; the weekly limit appears only in the card. It keeps the agent's color, turns yellow from 80% and red from 95%, always with the number. Hover, focus or click opens a card with:
+In the sidebar each agent has a small ring (about 18 px) filled by percent used of its 5-hour limit only (Copilot: monthly credits; Grok: its one plan limit), with the percent beside it; the weekly limit appears only in the card. It keeps the agent's color, turns yellow from 80% and red from 95%, always with the number. Hover, focus or click opens a card with:
 - every limit window: name ("5-hour limit", "Weekly limit", "Monthly credits"), bar, percent used and percent left, reset time in local time;
 - tokens and jobs today;
 - the forecast: "At this pace you run out around 6:40 PM", or "At this pace you will not run out before it resets". Take pace from samples of the last 60 minutes in the same window (at least 3 samples over 10 minutes with a rise); otherwise say "Not enough activity to predict yet". Always worded as an estimate.
@@ -156,6 +156,7 @@ Sources, all local or through the user's own signed-in tool:
 - claude: stream-json lines `{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.21,"resetsAt":<unix s>},"seven_day":{...}}}}` (utilization is 0 to 1). Arrives only while the app runs a Claude job. Between jobs, every 5 minutes while the window is open, ask Claude Code's own `/usage` command (`claude -p --output-format json --no-session-persistence`, `/usage` on stdin): it answers locally, with no model call and no tokens. Never send a real prompt just to read limits.
 - codex: `rate_limits` in `token_count` events of the newest `~/.codex/sessions/**/*.jsonl`: `primary` and `secondary` with `used_percent`, `window_minutes` (300 is 5-hour, 10080 is weekly), `resets_at` (unix s). Read only file tails, every 60 s at most.
 - copilot: `gh api copilot_internal/user --jq .quota_snapshots.premium_interactions` (`percent_remaining`, `entitlement`, `remaining`) and `quota_reset_date`; at start and every 15 minutes while the window is open. Credits may be shown as numbers. If gh is missing or it fails: unknown with a note.
+- grok: `_x.ai/billing` over its agent connection, without a session, a model call or tokens: `config.creditUsagePercent` and `config.currentPeriod` with `start` and `end`. Every 5 minutes while the window is open. `grok usage` refuses on installations without its background service.
 
 ## Light theme
 All text needs 4.5:1. Known faults: "All projects", "Settings" and "Ctrl N" in the sidebar were nearly invisible.

@@ -9,15 +9,12 @@ const settingsView = (() => {
   const closeBtn = $('#settings-close');
 
   const SECTIONS = [
-    { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot grok perplexity kimi opencode github oauth key setup guide' },
-    { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions claude codex copilot gemini grok perplexity kimi opencode subagents instructions' },
-    { id: 'usage', label: 'Usage', icon: 'bell', keywords: 'limit warn warning threshold percent on limit wait ask stop reset save tokens effort subagents' },
-    { id: 'projects', label: 'Projects and Git', icon: 'branch', keywords: 'folder project branch worktree pattern run command default instructions free models' },
+    { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot grok perplexity kimi opencode github oauth key setup guide free models openrouter google ai studio nvidia z.ai kilo sambanova cohere cerebras' },
+    { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions read only plan automatic file edits allow everything claude codex copilot gemini grok perplexity kimi opencode subagents instructions usage limit warn warning threshold percent on limit wait ask stop reset save tokens' },
+    { id: 'projects', label: 'Projects', icon: 'branch', keywords: 'folder project git branch worktree pattern run command default instructions permissions other folders always allowed commands' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', keywords: 'notify alert finished failed needs you limit warning sound quiet hours' },
-    { id: 'appearance', label: 'Appearance', icon: 'palette', keywords: 'theme dark light system windows accent color colour density compact comfortable text size' },
-    { id: 'terminal', label: 'Terminal and editor', icon: 'terminal', keywords: 'shell powershell cmd bash font size editor vscode cursor visual studio explorer open in' },
-    { id: 'shortcuts', label: 'Shortcuts', icon: 'key', keywords: 'keyboard hotkey binding keybind reset' },
-    { id: 'history', label: 'History and updates', icon: 'history', keywords: 'tasks retention clear export import json about version update' }
+    { id: 'appearance', label: 'Appearance', icon: 'palette', keywords: 'theme dark light system windows accent color colour density compact comfortable text size terminal shell powershell cmd bash font editor vscode cursor visual studio explorer open files in' },
+    { id: 'general', label: 'General', icon: 'settings', keywords: 'startup start tray login close keyboard shortcuts hotkey binding keybind reset new task go to file search history tasks retention clear export import backup json about version updates reset all start hidden in tray open with windows save open file toggle terminal' }
   ];
 
   const DEFAULT_SHORTCUTS = {
@@ -31,6 +28,25 @@ const settingsView = (() => {
     file: 'Go to file',
     search: 'Search in files',
     save: 'Save open file'
+  };
+
+  // Old section ids that are now groups inside another section.
+  const ALIASES = { usage: 'agents', terminal: 'appearance', shortcuts: 'general', history: 'general' };
+
+  const READ_ONLY = 'Can inspect files only; cannot edit anything.';
+  const EDITS = 'Can edit files without asking for each change.';
+  const PLAN = ['plan', 'Plan only', 'Reads and suggests changes without editing files.'];
+  const AUTO = ['auto', 'Automatic', 'Checks each action and pauses when it needs your help.'];
+  const OTHER_MODES = [['read-only', 'Read only', READ_ONLY],
+    ['edits', 'Allow file edits', 'Can edit files in the project without asking. Asks before running commands.']];
+  // Every agent also gets "Allow everything"; Free models has no permission setting.
+  const MODES = {
+    claude: [PLAN, AUTO, ['acceptEdits', 'Allow file edits', 'Can edit files and run common test commands without asking. Other checks still apply.']],
+    codex: [['read-only', 'Read only', READ_ONLY],
+      ['workspace-write', 'Allow edits in project folder', 'Can edit and create files inside the project folder without asking each time.']],
+    gemini: [PLAN, AUTO, ['accept-edits', 'Allow file edits', EDITS]],
+    copilot: [['false', 'Read only', READ_ONLY], ['true', 'Allow file edits', EDITS]],
+    grok: OTHER_MODES, perplexity: OTHER_MODES, kimi: OTHER_MODES, opencode: OTHER_MODES
   };
 
   const ACCENTS = [
@@ -50,6 +66,7 @@ const settingsView = (() => {
   let recordingKey = null;
   let lastVersions = null;
   let uid = 0;
+  const openState = new Map(); // which disclosures are open, kept across redraws
   const nextId = prefix => 'st-' + prefix + '-' + (++uid);
 
   function flashSaved() {
@@ -198,50 +215,150 @@ const settingsView = (() => {
     return wrap;
   }
 
+  function makeToggle(label, help, checked, onChange) {
+    const id = nextId('chk');
+    const { label: check, input } = makeCheckbox(checked, '', on => onChange(on, row.errorBox), { id });
+    const row = makeRow(label, help, check, { forId: id });
+    row.input = input;
+    return row;
+  }
+
+  function makeGroup(title, anchor) {
+    const group = create('div', 'settings-group');
+    if (anchor) group.dataset.anchor = anchor;
+    if (title) {
+      const head = create('div', 'settings-group-head');
+      head.append(create('h3', '', title));
+      group.append(head);
+    }
+    return group;
+  }
+
+  function makeDisclosure(key, title, cls, openAtFirst = false) {
+    const box = create('details', cls);
+    box.dataset.key = key;
+    box.open = openState.get(key) ?? openAtFirst;
+    const summary = create('summary', '', title);
+    summary.onclick = () => openState.set(key, !box.open); // not ontoggle: search opens boxes too
+    box.append(summary);
+    return box;
+  }
+
   // Each account's own models, so people with other plans see other lists.
-  function fillModels(group, changed) {
+  function modelsBox(agent, errorBox, changed) {
+    const box = makeDisclosure('models-' + agent.id, '', 'settings-more quiet');
+    box.style.flexBasis = '100%';
+    const count = () => {
+      const all = data.agents.find(a => a.id === agent.id)?.options || agent.options;
+      write(box.firstChild, 'Models (' + all.filter(m => m.on).length + ' of ' + all.length + ')');
+    };
+    const list = create('div', 'model-list');
+    const add = (target, model) => {
+      const { label } = makeCheckbox(model.on, model.name, async (on, input) => {
+        if (await save({ models: { [agent.id + '/' + model.id]: on } }, errorBox)) {
+          await refresh();
+          count();
+          changed();
+        } else input.checked = !on;
+      });
+      target.append(label);
+      if (model.free) target.append(create('small', 'risk-note', 'Free. The provider may keep your prompts and code.'));
+      if (model.paid) target.append(create('small', 'risk-note', 'Can charge extra usage credits, depending on your plan.'));
+    };
+    for (const model of agent.options) if (!model.older) add(list, model);
+    const older = agent.options.filter(m => m.older);
+    if (older.length) {
+      const more = makeDisclosure('older-' + agent.id, 'Older versions', '', older.some(m => m.on));
+      const oldList = create('div', 'model-list');
+      more.append(oldList);
+      for (const model of older) add(oldList, model);
+      list.append(more);
+    }
+    count();
+    box.append(list);
+    return box;
+  }
+
+  function fillAgents(group, changed) {
+    const error = create('p', 'error');
+    error.setAttribute('role', 'alert');
     const head = create('div', 'settings-group-head');
-    const again = makeButton('Check again', '', async () => {
+    const again = makeButton('Refresh models', '', async () => {
       again.disabled = true;
       write(again, 'Checking…');
       const result = await attempt(() => bridge.refreshModels(), false, error);
       await refresh();
       if (result?.ok) {
-        fillModels(group, changed);
+        fillAgents(group, changed);
         changed();
       } else {
         again.disabled = false;
-        write(again, 'Check again');
+        write(again, 'Refresh models');
       }
     });
-    head.append(create('h3', '', 'Models'), again);
-    const error = create('p', 'error');
-    error.setAttribute('role', 'alert');
-    group.replaceChildren(head);
-    for (const agent of data.agents) {
-      if (!agent.available || agent.signedOut || agent.enabled === false || !agent.options?.length) continue;
-      const boxes = create('div', 'model-list');
-      const add = (target, model) => {
-        const { label } = makeCheckbox(model.on, model.name, async (on, box) => {
-          if (await save({ models: { [agent.id + '/' + model.id]: on } }, error)) {
-            await refresh();
-            changed();
-          } else box.checked = !on;
-        });
-        target.append(label);
-        if (model.free) target.append(create('small', 'risk-note', 'Free. The provider may keep your prompts and code.'));
-        if (model.paid) target.append(create('small', 'risk-note', 'Can charge extra usage credits, depending on your plan.'));
-      };
-      for (const model of agent.options) if (!model.older) add(boxes, model);
-      const older = agent.options.filter(m => m.older);
-      if (older.length) {
-        const more = create('details'), list = create('div', 'model-list');
-        more.open = older.some(m => m.on);
-        more.append(create('summary', '', 'Older versions'), list);
-        for (const model of older) add(list, model);
-        boxes.append(more);
+    head.append(create('h2', '', 'Agents'), again);
+    const risk = create('p', 'risk-note');
+    const listed = data.agents.filter(a => a.available);
+    const updateRisk = () => {
+      const names = listed.filter(a => MODES[a.id] && !a.signedOut && data.settings.enabledAgents.includes(a.id) &&
+        String(data.settings[modeKeys[a.id]]) === 'everything').map(a => a.name);
+      risk.hidden = !names.length;
+      write(risk, 'Allow everything is on for ' + names.join(', ').replace(/, ([^,]*)$/, ' and $1') + '. ' +
+        (names.length > 1 ? 'They' : 'It') + ' can run, change or delete anything on this computer without asking.');
+    };
+    updateRisk();
+    group.replaceChildren(head, risk);
+
+    for (const agent of listed) {
+      const id = agent.id, name = agent.name, on = data.settings.enabledAgents.includes(id);
+      const ctrl = create('div', 'settings-row-ctrl');
+      const boxId = nextId('enable');
+      const row = makeRow(name, agent.signedOut ? 'Signed out' : '', ctrl, { forId: boxId });
+      row.firstChild.style.flexBasis = '90px';
+      row.style.alignItems = 'center';
+      row.style.rowGap = '6px';
+      const extras = [];
+      if (!agent.signedOut && MODES[id]) {
+        const key = modeKeys[id];
+        const modes = [...MODES[id], ['everything', 'Allow everything']];
+        const sel = makeSelect(modes.map(([value, label]) => ({ value, label })), String(data.settings[key]), name + ' permissions');
+        const describe = () => { sel.title = modes.find(m => m[0] === sel.value)?.[2] || ''; };
+        describe();
+        sel.onchange = async () => {
+          const value = sel.value === 'true' ? true : sel.value === 'false' ? false : sel.value;
+          if (value === 'everything' && !await decide('Allow everything for ' + name + '?', name +
+            ' can run any command and change or delete any file on this computer without asking, in every project.', 'Allow everything') ||
+            !await save({ [key]: value }, row.errorBox)) sel.value = String(data.settings[key]);
+          describe();
+          updateRisk();
+        };
+        ctrl.append(sel);
+        extras.push(sel);
+        row.dataset.search += ' permissions ' + modes.map(m => m[1]).join(' ').toLowerCase();
       }
-      group.append(makeRow(agent.name, '', boxes, { full: true }));
+      if (!agent.signedOut && agent.options?.length) {
+        const models = modelsBox(agent, row.errorBox, changed);
+        row.insertBefore(models, row.errorBox);
+        extras.push(models);
+        row.dataset.search += ' models ' + agent.options.map(m => m.name).join(' ').toLowerCase();
+      }
+      const showExtras = shown => { for (const el of extras) el.hidden = !shown; };
+      showExtras(on);
+      const { label: check } = makeCheckbox(on, '', async (next, input) => {
+        write(error, '');
+        const current = data.settings.enabledAgents;
+        if (!next && current.length <= 1) {
+          input.checked = true;
+          write(error, 'At least one agent must stay turned on.');
+          return;
+        }
+        if (await save({ enabledAgents: next ? [...new Set([...current, id])] : current.filter(a => a !== id) }, error)) {
+          showExtras(next);
+          updateRisk();
+        } else input.checked = !next;
+      }, { id: boxId, ariaLabel: 'Enable ' + name });
+      ctrl.append(check);
+      group.append(row);
     }
     group.append(error);
   }
@@ -249,168 +366,20 @@ const settingsView = (() => {
   function renderAgents(container) {
     const s = data.settings;
     const section = create('div', 'settings-section');
-    section.append(create('h2', '', 'Agents'));
 
-    // Enable / disable agents
-    const enabledGroup = create('div', 'settings-group');
-    const enabledHead = create('div', 'settings-group-head');
-    enabledHead.append(create('h3', '', 'Available agents'));
-    enabledGroup.append(enabledHead);
-    const enabledErr = create('p', 'error');
-    enabledErr.setAttribute('role', 'alert');
-
-    for (const agent of data.agents) {
-      const checked = s.enabledAgents.includes(agent.id);
-      const { label } = makeCheckbox(checked, 'Enabled', async (on, box) => {
-        write(enabledErr, '');
-        const current = data.settings.enabledAgents;
-        if (!on && current.length <= 1) {
-          box.checked = true;
-          write(enabledErr, 'At least one agent must stay turned on.');
-          return;
-        }
-        const next = on ? [...new Set([...current, agent.id])] : current.filter(id => id !== agent.id);
-        const ok = await save({ enabledAgents: next }, enabledErr);
-        if (!ok) box.checked = !on;
-      }, { ariaLabel: 'Enable ' + agent.name });
-      const row = makeRow(agent.name,
-        agent.available && agent.signedOut ? 'Signed out. Sign in under Accounts.' : agent.available ? 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
-        label);
-      enabledGroup.append(row);
-    }
-    section.append(enabledGroup, enabledErr);
-
-    const modelGroup = create('div', 'settings-group');
-    section.append(modelGroup);
-
-    // Defaults & Subagents
-    const defGroup = create('div', 'settings-group');
-    const defRow = makeRow('Default model', 'Prefills the composer when a project has no saved choice.', null);
-    defRow.ctrlWrap.append(buildChoiceControl(s.defaultChoice, 'None', next => save({ defaultChoice: next }, defRow.errorBox)));
-    defGroup.append(defRow);
-    fillModels(modelGroup, () => defRow.ctrlWrap.replaceChildren(
-      buildChoiceControl(data.settings.defaultChoice, 'None', next => save({ defaultChoice: next }, defRow.errorBox))));
-
-    const subRow = makeRow('Allow subagents by default', 'Initial state of the Subagents switch for projects without a saved choice.', null);
-    const { label: subToggle } = makeCheckbox(s.handoffs?.enabled !== false, 'Enabled', async on => {
-      await save({ handoffs: { ...data.settings.handoffs, enabled: on } }, subRow.errorBox);
-    });
-    subRow.ctrlWrap.append(subToggle);
-    defGroup.append(subRow);
-    section.append(defGroup);
-
-    // Permissions per agent
-    const permGroup = create('div', 'settings-group');
-    const permHead = create('div', 'settings-group-head');
-    permHead.append(create('h3', '', 'Permissions'));
-    permGroup.append(permHead);
-
-    const allowAll = { value: 'everything', label: 'Allow everything' };
-    const allowAllHelp = 'Can run, change or delete anything on this computer without asking.';
-    const savePermission = async (sel, key, name, row, help) => {
-      const value = sel.value === 'true' ? true : sel.value === 'false' ? false : sel.value;
-      help();
-      if (value === 'everything' && !await decide('Allow everything for ' + name + '?', name +
-        ' can run any command and change or delete any file on this computer without asking, in every project.', 'Allow everything') ||
-        !await save({ [key]: value }, row.errorBox)) sel.value = String(data.settings[key]);
-      help();
-    };
-    const claudeSel = makeSelect([
-      { value: 'plan', label: 'Plan only' },
-      { value: 'auto', label: 'Automatic' },
-      { value: 'acceptEdits', label: 'Allow file edits' },
-      allowAll
-    ], s.claudeMode, 'Claude permissions', nextId('claude'));
-    const claudeRow = makeRow('Claude', '', claudeSel, { forId: claudeSel.id });
-    const updateClaudeHelp = () => {
-      const small = claudeRow.querySelector('small') || claudeRow.firstChild.appendChild(create('small'));
-      small.className = ['acceptEdits', 'everything'].includes(claudeSel.value) ? 'risk-note' : '';
-      write(small, {
-        auto: 'Checks each action and pauses when it needs your help.',
-        acceptEdits: 'Can edit files and run common test commands without asking. Other checks still apply.',
-        plan: 'Reads and suggests changes without editing files.',
-        everything: allowAllHelp
-      }[claudeSel.value]);
-    };
-    updateClaudeHelp();
-    claudeSel.onchange = () => savePermission(claudeSel, 'claudeMode', 'Claude', claudeRow, updateClaudeHelp);
-    permGroup.append(claudeRow);
-
-    const codexSel = makeSelect([
-      { value: 'read-only', label: 'Read only' },
-      { value: 'workspace-write', label: 'Allow edits in project folder' },
-      allowAll
-    ], s.codexMode, 'Codex permissions', nextId('codex'));
-    const codexRow = makeRow('Codex', '', codexSel, { forId: codexSel.id });
-    const updateCodexHelp = () => {
-      const small = codexRow.querySelector('small') || codexRow.firstChild.appendChild(create('small'));
-      small.className = codexSel.value !== 'read-only' ? 'risk-note' : '';
-      write(small, codexSel.value === 'everything' ? allowAllHelp : codexSel.value === 'workspace-write'
-        ? 'Can edit and create files inside the project folder without asking each time.'
-        : 'Can inspect files only; cannot edit anything.');
-    };
-    updateCodexHelp();
-    codexSel.onchange = () => savePermission(codexSel, 'codexMode', 'Codex', codexRow, updateCodexHelp);
-    permGroup.append(codexRow);
-
-    const geminiSel = makeSelect([
-      { value: 'plan', label: 'Plan only' },
-      { value: 'auto', label: 'Automatic' },
-      { value: 'accept-edits', label: 'Allow file edits' },
-      allowAll
-    ], s.geminiMode, 'Gemini permissions', nextId('gemini'));
-    const geminiRow = makeRow('Gemini', '', geminiSel, { forId: geminiSel.id });
-    const updateGeminiHelp = () => {
-      const small = geminiRow.querySelector('small') || geminiRow.firstChild.appendChild(create('small'));
-      small.className = ['accept-edits', 'everything'].includes(geminiSel.value) ? 'risk-note' : '';
-      write(small, {
-        auto: 'Checks each action and pauses when it needs your help.',
-        'accept-edits': 'Can edit files without asking for each change.',
-        plan: 'Reads and suggests changes without editing files.',
-        everything: allowAllHelp
-      }[geminiSel.value]);
-    };
-    updateGeminiHelp();
-    geminiSel.onchange = () => savePermission(geminiSel, 'geminiMode', 'Gemini', geminiRow, updateGeminiHelp);
-    permGroup.append(geminiRow);
-
-    const copilotSel = makeSelect([
-      { value: 'false', label: 'Read only' },
-      { value: 'true', label: 'Allow file edits' },
-      allowAll
-    ], String(s.copilotEdits), 'Copilot permissions', nextId('copilot'));
-    const copilotRow = makeRow('Copilot', '', copilotSel, { forId: copilotSel.id });
-    const updateCopilotHelp = () => {
-      const small = copilotRow.querySelector('small') || copilotRow.firstChild.appendChild(create('small'));
-      small.className = copilotSel.value !== 'false' ? 'risk-note' : '';
-      write(small, copilotSel.value === 'everything' ? allowAllHelp : copilotSel.value === 'true'
-        ? 'Can edit files without asking for each change.'
-        : 'Can inspect files only; cannot edit anything.');
-    };
-    updateCopilotHelp();
-    copilotSel.onchange = () => savePermission(copilotSel, 'copilotEdits', 'Copilot', copilotRow, updateCopilotHelp);
-    permGroup.append(copilotRow);
-
-    for (const id of ['grok', 'perplexity', 'kimi', 'opencode']) {
-      const agent = data.agents.find(a => a.id === id), key = modeKeys[id];
-      if (!agent?.available) continue;
-      const sel = makeSelect([{ value: 'read-only', label: 'Read only' }, { value: 'edits', label: 'Allow file edits' }, allowAll],
-        s[key], agent.name + ' permissions', nextId(id));
-      const row = makeRow(agent.name, ' ', sel, { forId: sel.id });
-      const help = () => {
-        const small = row.querySelector('small');
-        small.className = sel.value === 'read-only' ? '' : 'risk-note';
-        write(small, { edits: 'Can edit files in the project without asking. Asks before running commands.',
-          'read-only': 'Can inspect files only; cannot edit anything.', everything: allowAllHelp }[sel.value]);
-      };
-      help();
-      sel.onchange = () => savePermission(sel, key, agent.name, row, help);
-      permGroup.append(row);
-    }
-    section.append(permGroup);
+    const agentGroup = makeGroup();
+    const defGroup = makeGroup();
+    const defRow = makeRow('Default model', '', null);
+    const drawDefault = () => defRow.ctrlWrap.replaceChildren(
+      buildChoiceControl(data.settings.defaultChoice, 'None', next => save({ defaultChoice: next }, defRow.errorBox)));
+    drawDefault();
+    fillAgents(agentGroup, drawDefault);
+    defGroup.append(defRow, makeToggle('Allow subagents by default', 'For projects without their own choice.', s.handoffs?.enabled !== false,
+      (on, error) => save({ handoffs: { ...data.settings.handoffs, enabled: on } }, error)));
+    section.append(agentGroup, defGroup, usageGroup());
 
     // Standing instructions
-    const instrGroup = create('div', 'settings-group');
+    const instrGroup = makeGroup();
     const instrArea = create('textarea');
     instrArea.id = nextId('instr');
     instrArea.maxLength = 4000;
@@ -438,16 +407,11 @@ const settingsView = (() => {
     container.append(section);
   }
 
-  function renderUsage(container) {
+  function usageGroup() {
     const s = data.settings;
-    const section = create('div', 'settings-section');
-    section.append(create('h2', '', 'Usage'));
-
-    const group = create('div', 'settings-group');
-    const saver = makeRow('Reduce AI usage', 'New chats request shorter output and focused reads. Subagents use at most Medium when available.', null);
-    const { label } = makeCheckbox(s.saveUsage !== false, 'Enabled', on => save({saveUsage:on},saver.errorBox));
-    saver.ctrlWrap.append(label);
-    group.append(saver);
+    const group = makeGroup('Limits', 'usage');
+    group.append(makeToggle('Reduce AI usage', 'New chats request shorter output and focused reads. Subagents use at most Medium when available.',
+      s.saveUsage !== false, (on, error) => save({ saveUsage: on }, error)));
     const warnOpts = [{ value: 'off', label: 'Off' }];
     for (let n = 50; n <= 95; n += 5) warnOpts.push({ value: String(n), label: n + '%' });
     if (s.warnAt !== 'off' && !warnOpts.some(o => o.value === String(s.warnAt))) {
@@ -468,16 +432,15 @@ const settingsView = (() => {
     limitSel.onchange = () => save({ onLimit: limitSel.value }, limitRow.errorBox);
     group.append(limitRow);
 
-    section.append(group);
-    container.append(section);
+    return group;
   }
 
   function renderProjects(container) {
     const s = data.settings;
     const section = create('div', 'settings-section');
-    section.append(create('h2', '', 'Projects and Git'));
+    section.append(create('h2', '', 'Projects'));
 
-    const globalGroup = create('div', 'settings-group');
+    const globalGroup = makeGroup('General');
     const folderInput = create('input');
     folderInput.type = 'text';
     folderInput.id = nextId('folder');
@@ -496,10 +459,8 @@ const settingsView = (() => {
     folderInput.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitFolder(); } };
     globalGroup.append(folderRow);
 
-    const branchRow = makeRow('Branch per task', 'Run each new task in its own Git worktree so parallel tasks cannot overwrite each other.', null);
-    const { label: branchCheck } = makeCheckbox(s.branchPerTask, 'Enabled', on => save({ branchPerTask: on }, branchRow.errorBox));
-    branchRow.ctrlWrap.append(branchCheck);
-    globalGroup.append(branchRow);
+    globalGroup.append(makeToggle('Branch per task', 'Run each new task in its own Git worktree so parallel tasks cannot overwrite each other.',
+      s.branchPerTask, (on, error) => save({ branchPerTask: on }, error)));
 
     const patternInput = create('input');
     patternInput.type = 'text';
@@ -521,10 +482,7 @@ const settingsView = (() => {
     section.append(globalGroup);
 
     // Per-project settings
-    const projGroup = create('div', 'settings-group');
-    const projHead = create('div', 'settings-group-head');
-    projHead.append(create('h3', '', 'Per-project settings'));
-    projGroup.append(projHead);
+    const projGroup = makeGroup();
 
     if (!data.projects.length) {
       const empty = create('div', 'settings-row');
@@ -535,7 +493,7 @@ const settingsView = (() => {
         activeProject = filter || currentProject || data.projects[0].path;
       }
       const projSel = makeSelect(data.projects.map(p => ({ value: p.path, label: p.name })), activeProject, 'Select project', nextId('proj'));
-      const pickRow = makeRow('Project', activeProject, projSel, { forId: projSel.id });
+      const pickRow = makeRow('Project settings', activeProject, projSel, { forId: projSel.id });
       const bodyWrap = create('div');
       projSel.onchange = () => {
         activeProject = projSel.value;
@@ -554,7 +512,7 @@ const settingsView = (() => {
     target.replaceChildren();
     const entry = data.settings.projects?.[project] || {};
 
-    const defRow = makeRow('Default model', 'Overrides the global default for this project.', null);
+    const defRow = makeRow('Default model', '', null);
     const saveChoice = next => saveProject(project, { defaultChoice: next }, defRow.errorBox);
     defRow.ctrlWrap.append(buildChoiceControl(entry.defaultChoice, 'Use global default', saveChoice));
     target.append(defRow);
@@ -585,6 +543,18 @@ const settingsView = (() => {
     }, bptRow.errorBox);
     target.append(bptRow);
 
+    const more = makeDisclosure('project-more', 'More', 'settings-more');
+    const summary = create('small');
+    more.firstChild.append(summary);
+    let commands = 0;
+    const summarize = () => {
+      const folders = saved().folders?.length || 0;
+      write(summary, [folders && folders + (folders === 1 ? ' folder' : ' folders'),
+        commands && commands + (commands === 1 ? ' allowed command' : ' allowed commands'),
+        saved().instructions && 'instructions', saved().branchName && 'branch pattern'].filter(Boolean).join(' · '));
+    };
+    summarize();
+
     const pBranch = create('input');
     pBranch.type = 'text';
     pBranch.id = nextId('pbn');
@@ -593,11 +563,11 @@ const settingsView = (() => {
     const pBranchRow = makeRow('Branch name pattern', 'Leave empty to use the global pattern.', pBranch, { forId: pBranch.id });
     const commitPBranch = () => {
       const branchName = pBranch.value.trim();
-      if (branchName !== (saved().branchName || '')) saveProject(project, { branchName: branchName || null }, pBranchRow.errorBox);
+      if (branchName !== (saved().branchName || '')) saveProject(project, { branchName: branchName || null }, pBranchRow.errorBox).then(summarize);
     };
     pBranch.onblur = commitPBranch;
     pBranch.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitPBranch(); } };
-    target.append(pBranchRow);
+    more.append(pBranchRow);
 
     const permSel = makeSelect([
       { value: 'agent', label: 'Use each agent’s setting' },
@@ -614,13 +584,13 @@ const settingsView = (() => {
         !await saveProject(project, { allowEverything: on }, permRow.errorBox)) permSel.value = saved().allowEverything ? 'everything' : 'agent';
       permRisk();
     };
-    target.append(permRow);
+    target.append(permRow, more);
 
     const folderWrap = create('div', 'folder-list');
     const foldersRow = makeRow('Other folders', 'Agents working in this project can also read and change files here.', folderWrap, { full: true });
     const drawFolders = () => {
       const folders = saved().folders || [];
-      const set = async next => { if (await saveProject(project, { folders: next }, foldersRow.errorBox)) drawFolders(); };
+      const set = async next => { if (await saveProject(project, { folders: next }, foldersRow.errorBox)) { drawFolders(); summarize(); } };
       folderWrap.replaceChildren(...folders.map(folder => {
         const line = create('div');
         const remove = iconButton('close', 'Remove ' + folder);
@@ -633,7 +603,7 @@ const settingsView = (() => {
       }));
     };
     drawFolders();
-    target.append(foldersRow);
+    more.append(foldersRow);
 
     const ruleWrap = create('div', 'folder-list');
     const rulesRow = makeRow('Always allowed', 'Commands agents run in this project without asking.', ruleWrap, { full: true });
@@ -642,6 +612,8 @@ const settingsView = (() => {
       const res = await attempt(() => bridge.rules(project), true, rulesRow.errorBox);
       if (!res?.ok) return;
       rulesRow.hidden = !res.rules.length;
+      commands = res.rules.length;
+      summarize();
       ruleWrap.replaceChildren(...res.rules.map(({ agent, rule }) => {
         const line = create('div');
         const remove = iconButton('close', 'Remove ' + rule);
@@ -653,7 +625,7 @@ const settingsView = (() => {
       }));
     };
     drawRules();
-    target.append(rulesRow);
+    more.append(rulesRow);
 
     const pInstr = create('textarea');
     pInstr.id = nextId('pinstr');
@@ -670,13 +642,13 @@ const settingsView = (() => {
     pInstr.oninput = () => {
       write(count, pInstr.value.length.toLocaleString() + ' / 4,000');
       clearTimeout(timer);
-      timer = setTimeout(() => saveProject(project, { instructions: pInstr.value }, pInstrRow.errorBox), 500);
+      timer = setTimeout(() => saveProject(project, { instructions: pInstr.value }, pInstrRow.errorBox).then(summarize), 500);
     };
     pInstr.onblur = () => {
       clearTimeout(timer);
-      if (pInstr.value !== (saved().instructions || '')) saveProject(project, { instructions: pInstr.value }, pInstrRow.errorBox);
+      if (pInstr.value !== (saved().instructions || '')) saveProject(project, { instructions: pInstr.value }, pInstrRow.errorBox).then(summarize);
     };
-    target.append(pInstrRow);
+    more.append(pInstrRow);
   }
 
   function renderNotifications(container) {
@@ -685,10 +657,8 @@ const settingsView = (() => {
     section.append(create('h2', '', 'Notifications'));
 
     const group = create('div', 'settings-group');
-    const masterRow = makeRow('Notifications', 'Show Windows alerts while Tesseract is unfocused.', null);
-    const { label: masterToggle } = makeCheckbox(s.notify !== false, 'Enabled', on => save({ notify: on }, masterRow.errorBox));
-    masterRow.ctrlWrap.append(masterToggle);
-    group.append(masterRow);
+    group.append(makeToggle('Notifications', 'Show Windows alerts while Tesseract is unfocused.', s.notify !== false,
+      (on, error) => save({ notify: on }, error)));
 
     const events = [
       ['finished', 'Task finished'],
@@ -698,23 +668,16 @@ const settingsView = (() => {
       ['sound', 'Play sound']
     ];
     for (const [key, label] of events) {
-      const row = makeRow(label, '', null);
-      const { label: chk } = makeCheckbox(s.notifications?.[key] !== false, 'On',
-        on => save({ notifications: { ...data.settings.notifications, [key]: on } }, row.errorBox),
-        { ariaLabel: label });
-      row.ctrlWrap.append(chk);
-      group.append(row);
+      group.append(makeToggle(label, '', s.notifications?.[key] !== false,
+        (on, error) => save({ notifications: { ...data.settings.notifications, [key]: on } }, error)));
     }
     section.append(group);
 
     // Quiet hours
     const quietGroup = create('div', 'settings-group');
     const q = s.quietHours || { enabled: false, from: '22:00', to: '08:00' };
-    const quietRow = makeRow('Quiet hours', 'Needs-you notices wait until quiet hours end; others stay silent.', null);
-    const { label: qToggle } = makeCheckbox(!!q.enabled, 'Enabled',
-      on => save({ quietHours: { ...data.settings.quietHours, enabled: on } }, quietRow.errorBox));
-    quietRow.ctrlWrap.append(qToggle);
-    quietGroup.append(quietRow);
+    quietGroup.append(makeToggle('Quiet hours', 'Needs-you notices wait until quiet hours end; others stay silent.', !!q.enabled,
+      (on, error) => { fromInput.disabled = toInput.disabled = !on; return save({ quietHours: { ...data.settings.quietHours, enabled: on } }, error); }));
 
     const timeCtrl = create('div');
     timeCtrl.style.display = 'flex';
@@ -728,42 +691,13 @@ const settingsView = (() => {
     toInput.type = 'time';
     toInput.value = q.to || '08:00';
     toInput.setAttribute('aria-label', 'Quiet hours end');
+    fromInput.disabled = toInput.disabled = !q.enabled;
     timeCtrl.append(fromInput, create('span', 'muted', 'to'), toInput);
     const timeRow = makeRow('Schedule', 'May cross midnight.', timeCtrl);
     fromInput.onchange = () => { if (fromInput.value) save({ quietHours: { ...data.settings.quietHours, from: fromInput.value } }, timeRow.errorBox); };
     toInput.onchange = () => { if (toInput.value) save({ quietHours: { ...data.settings.quietHours, to: toInput.value } }, timeRow.errorBox); };
     quietGroup.append(timeRow);
     section.append(quietGroup);
-
-    // Startup and closing
-    const startGroup = create('div', 'settings-group');
-    const startHead = create('div', 'settings-group-head');
-    startHead.append(create('h3', '', 'Startup and closing'));
-    startGroup.append(startHead);
-
-    const loginRow = makeRow('Open with Windows',
-      data.packaged ? 'Launch Tesseract automatically when you sign in to Windows.' : 'Only available in the packaged app, not when running from source.', null);
-    const { label: loginChk, input: loginBox } = makeCheckbox(!!s.openAtLogin, 'Enabled',
-      on => save({ openAtLogin: on }, loginRow.errorBox));
-    loginBox.disabled = !data.packaged;
-    loginRow.ctrlWrap.append(loginChk);
-    startGroup.append(loginRow);
-
-    const hiddenRow = makeRow('Start hidden in tray', '', null);
-    const { label: hiddenChk } = makeCheckbox(!!s.startHidden, 'Enabled',
-      on => save({ startHidden: on }, hiddenRow.errorBox));
-    hiddenRow.ctrlWrap.append(hiddenChk);
-    startGroup.append(hiddenRow);
-
-    const closeSel = makeSelect([
-      { value: 'ask', label: 'Ask every time' },
-      { value: 'tray', label: 'Keep running in tray' },
-      { value: 'quit', label: 'Stop them and quit' }
-    ], s.closeAction || 'ask', 'When closing with running tasks', nextId('closeaction'));
-    const closeRow = makeRow('When closing while tasks run', '', closeSel, { forId: closeSel.id });
-    closeSel.onchange = () => save({ closeAction: closeSel.value }, closeRow.errorBox);
-    startGroup.append(closeRow);
-    section.append(startGroup);
 
     container.append(section);
   }
@@ -828,19 +762,16 @@ const settingsView = (() => {
     container.append(section);
   }
 
-  function renderTerminal(container) {
+  function terminalGroup() {
     const s = data.settings;
-    const section = create('div', 'settings-section');
-    section.append(create('h2', '', 'Terminal and editor'));
-
-    const group = create('div', 'settings-group');
+    const group = makeGroup('Terminal and editor', 'terminal');
     const shells = Array.isArray(data.shells) ? data.shells : [];
     const shellSel = makeSelect(
       shells.length ? shells.map(sh => ({ value: sh.id, label: sh.name })) : [{ value: '', label: 'None detected', disabled: true }],
       s.shell || shells[0]?.id || '', 'Default shell', nextId('shell')
     );
     shellSel.disabled = !shells.length;
-    const shellRow = makeRow('Default shell', 'Detected shells on this computer.', shellSel, { forId: shellSel.id });
+    const shellRow = makeRow('Default shell', '', shellSel, { forId: shellSel.id });
     shellSel.onchange = () => save({ shell: shellSel.value }, shellRow.errorBox);
     group.append(shellRow);
 
@@ -850,7 +781,7 @@ const settingsView = (() => {
     fontInput.max = '24';
     fontInput.id = nextId('tfont');
     fontInput.value = String(s.terminalFontSize || 14);
-    const fontRow = makeRow('Terminal font size', '10 to 24 pixels.', fontInput, { forId: fontInput.id });
+    const fontRow = makeRow('Terminal font size', '', fontInput, { forId: fontInput.id });
     fontInput.onchange = () => {
       const n = Number(fontInput.value);
       if (!Number.isInteger(n) || n < 10 || n > 24) {
@@ -867,12 +798,10 @@ const settingsView = (() => {
       s.editor || editors[0]?.id || '', 'Default editor', nextId('editor')
     );
     editorSel.disabled = !editors.length;
-    const editorRow = makeRow('Open in', 'Used by the Open button in task and file views.', editorSel, { forId: editorSel.id });
+    const editorRow = makeRow('Open files in', '', editorSel, { forId: editorSel.id });
     editorSel.onchange = () => save({ editor: editorSel.value }, editorRow.errorBox);
     group.append(editorRow);
-
-    section.append(group);
-    container.append(section);
+    return group;
   }
 
   function eventToShortcut(e) {
@@ -891,21 +820,31 @@ const settingsView = (() => {
     return { value: (ctrl ? 'Ctrl+' : '') + (alt ? 'Alt+' : '') + (shift ? 'Shift+' : '') + key };
   }
 
-  function renderShortcuts(container) {
+  function startupGroup() {
+    const s = data.settings;
+    const group = makeGroup('Startup and closing');
+    const login = makeToggle('Open with Windows', data.packaged ? '' : 'Only available in the packaged app, not when running from source.',
+      !!s.openAtLogin, (on, error) => save({ openAtLogin: on }, error));
+    login.input.disabled = !data.packaged;
+    const closeSel = makeSelect([
+      { value: 'ask', label: 'Ask every time' },
+      { value: 'tray', label: 'Keep running in tray' },
+      { value: 'quit', label: 'Stop them and quit' }
+    ], s.closeAction || 'ask', 'When closing with running tasks', nextId('closeaction'));
+    const closeRow = makeRow('When closing while tasks run', '', closeSel, { forId: closeSel.id });
+    closeSel.onchange = () => save({ closeAction: closeSel.value }, closeRow.errorBox);
+    group.append(login, makeToggle('Start hidden in tray', '', !!s.startHidden, (on, error) => save({ startHidden: on }, error)), closeRow);
+    return group;
+  }
+
+  function shortcutsGroup() {
     const s = data.settings;
     const current = { ...DEFAULT_SHORTCUTS, ...(s.shortcuts || {}) };
-    const section = create('div', 'settings-section');
-    const head = create('div', 'settings-group-head');
-    head.append(create('h2', '', 'Shortcuts'));
+    const group = makeGroup('', 'shortcuts');
+    const box = makeDisclosure('shortcuts', 'Shortcuts', 'settings-more');
+    group.append(box);
     const groupErr = create('p', 'error');
     groupErr.setAttribute('role', 'alert');
-    head.append(makeButton('Reset all', '', async () => {
-      if (!await save({ shortcuts: null }, groupErr)) return;
-      renderSection();
-    }));
-    section.append(head);
-
-    const group = create('div', 'settings-group');
     for (const [actionId, label] of Object.entries(SHORTCUT_LABELS)) {
       const ctrl = create('div');
       ctrl.style.display = 'flex';
@@ -917,6 +856,7 @@ const settingsView = (() => {
       keyBtn.setAttribute('aria-label', label + ' shortcut: ' + current[actionId] + '. Click to change.');
       const resetBtn = iconButton('refresh', 'Reset ' + label + ' shortcut');
       const row = makeRow(label, '', ctrl);
+      row.dataset.search += ' shortcut';
 
       const stopRecording = () => {
         if (recordingKey !== actionId) return;
@@ -963,25 +903,30 @@ const settingsView = (() => {
       };
 
       ctrl.append(keyBtn, resetBtn);
-      group.append(row);
+      box.append(row);
     }
 
-    section.append(group, groupErr);
-    container.append(section);
+    const reset = makeButton('Reset all', '', async () => {
+      if (!await save({ shortcuts: null }, groupErr)) return;
+      renderSection();
+    });
+    reset.dataset.search = 'reset all shortcuts';
+    box.append(reset, groupErr);
+    return group;
   }
 
-  function renderHistory(container) {
+  function renderGeneral(container) {
     const s = data.settings;
     const section = create('div', 'settings-section');
-    section.append(create('h2', '', 'History and updates'));
+    section.append(create('h2', '', 'General'), startupGroup(), shortcutsGroup());
 
-    const histGroup = create('div', 'settings-group');
+    const histGroup = makeGroup('History', 'history');
     const sizeSel = makeSelect([
       { value: '100', label: '100 tasks' },
       { value: '300', label: '300 tasks' },
       { value: '1000', label: '1,000 tasks' }
     ], String(s.historySize || 300), 'Keep finished tasks', nextId('hsize'));
-    const sizeRow = makeRow('Keep finished tasks', 'Older finished records are removed automatically.', sizeSel, { forId: sizeSel.id });
+    const sizeRow = makeRow('Keep finished tasks', '', sizeSel, { forId: sizeSel.id });
     sizeSel.onchange = () => save({ historySize: Number(sizeSel.value) }, sizeRow.errorBox);
     histGroup.append(sizeRow);
 
@@ -991,7 +936,7 @@ const settingsView = (() => {
     clearCtrl.style.gap = '8px';
     clearCtrl.style.alignItems = 'center';
     const clearRow = makeRow('Clear finished tasks', 'Removes Tesseract history only. Project files and agent logs stay untouched.', clearCtrl);
-    clearCtrl.append(clearNote, makeButton('Clear finished tasks', 'danger', async () => {
+    clearCtrl.append(clearNote, makeButton('Clear', 'danger', async () => {
       if (!await decide('Clear all finished tasks?',
         'This removes finished, failed and stopped tasks from Tesseract’s list. Project files are never touched.', 'Clear history')) return;
       const res = await attempt(() => bridge.clearHistory(), false, clearRow.errorBox);
@@ -1004,10 +949,7 @@ const settingsView = (() => {
     section.append(histGroup);
 
     // Export / Import
-    const ioGroup = create('div', 'settings-group');
-    const ioHead = create('div', 'settings-group-head');
-    ioHead.append(create('h3', '', 'Backup settings'));
-    ioGroup.append(ioHead);
+    const ioGroup = makeGroup('Backup');
 
     let includeProjects = false;
     const { label: incChk } = makeCheckbox(false, 'Include projects and folder paths', on => { includeProjects = on; });
@@ -1018,7 +960,7 @@ const settingsView = (() => {
     }));
     ioGroup.append(expRow);
 
-    const impRow = makeRow('Import settings', 'Loads a previously exported JSON file.', null);
+    const impRow = makeRow('Import settings', '', null);
     impRow.ctrlWrap.append(makeButton('Import JSON', '', async () => {
       const res = await attempt(() => bridge.importSettings(), true, impRow.errorBox);
       if (res?.ok && res.settings) {
@@ -1032,21 +974,19 @@ const settingsView = (() => {
     section.append(ioGroup);
 
     // About & Updates
-    const aboutGroup = create('div', 'settings-group');
-    const aboutHead = create('div', 'settings-group-head');
-    aboutHead.append(create('h3', '', 'About and updates'));
+    const aboutGroup = makeGroup();
+    const about = makeDisclosure('updates', 'Updates', 'settings-more');
+    aboutGroup.append(about);
     const checkBtn = makeButton('Check for updates', '', () => loadVersions(verList, appVer, aboutErr, checkBtn));
-    aboutHead.append(checkBtn);
-    aboutGroup.append(aboutHead);
 
     const appVer = create('div', 'settings-row');
     appVer.append(create('strong', '', 'Tesseract'), create('small', 'muted', data.appUpdate?.text || ''));
-    aboutGroup.append(appVer);
+    appVer.dataset.search = 'tesseract updates about version check ' + (lastVersions?.tools || []).map(t => t.name).join(' ').toLowerCase();
 
     const verList = create('div', 'version-list');
     const aboutErr = create('p', 'error');
     aboutErr.setAttribute('role', 'alert');
-    aboutGroup.append(verList, aboutErr);
+    about.append(appVer, verList, aboutErr, checkBtn);
     section.append(aboutGroup);
 
     if (lastVersions) drawVersions(verList, appVer, lastVersions, aboutErr, checkBtn);
@@ -1097,7 +1037,7 @@ const settingsView = (() => {
     lastVersions = res;
     // Settings may have been redrawn while this was checking.
     if (!list.isConnected) {
-      if (isOpen && activeSection === 'history') renderSection();
+      if (isOpen && activeSection === 'general') renderSection();
       return;
     }
     drawVersions(list, appVer, res, errorBox, btn);
@@ -1106,7 +1046,9 @@ const settingsView = (() => {
   function renderNav(filterText = '') {
     const q = filterText.trim().toLowerCase();
     navEl.replaceChildren();
-    const matches = SECTIONS.filter(sec => !q || (sec.label + ' ' + sec.keywords).toLowerCase().includes(q));
+    const models = (data?.agents || []).flatMap(a => [a.name, ...(a.options || []).map(m => m.name)]).join(' ');
+    const matches = SECTIONS.filter(sec => !q ||
+      (sec.label + ' ' + sec.keywords + (sec.id === 'agents' ? ' ' + models : '')).toLowerCase().includes(q));
     if (matches.length && !matches.some(sec => sec.id === activeSection)) activeSection = matches[0].id;
     for (const sec of matches) {
       const b = create('button');
@@ -1129,28 +1071,32 @@ const settingsView = (() => {
     const renderers = {
       accounts: accountsSection.render,
       agents: renderAgents,
-      usage: renderUsage,
       projects: renderProjects,
       notifications: renderNotifications,
-      appearance: renderAppearance,
-      terminal: renderTerminal,
-      shortcuts: renderShortcuts,
-      history: renderHistory
+      appearance: container => { renderAppearance(container); container.lastChild.append(terminalGroup()); },
+      general: renderGeneral
     };
     (renderers[activeSection] || accountsSection.render)(panelEl);
+    filterPanel();
+  }
+
+  function filterPanel() {
     const q = searchEl.value.trim().toLowerCase();
-    if (q) {
-      const rows = [...panelEl.querySelectorAll('.settings-row')];
-      const anyHit = rows.some(row => row.dataset.search?.includes(q));
-      if (anyHit) {
-        for (const row of rows) {
-          if (row.dataset.search) row.hidden = !row.dataset.search.includes(q);
-        }
-        for (const group of panelEl.querySelectorAll('.settings-group')) {
-          const groupRows = [...group.querySelectorAll('.settings-row')];
-          if (groupRows.length && groupRows.every(r => r.hidden)) group.hidden = true;
-        }
-      }
+    if (!q) return;
+    const hit = el => el.dataset.search.includes(q);
+    const items = [...panelEl.querySelectorAll('[data-search]')];
+    if (!items.some(hit)) return; // the section matched by keyword only
+    for (const item of items) item.hidden = !hit(item);
+    for (const box of panelEl.querySelectorAll('details')) {
+      const inside = [...box.querySelectorAll('[data-search]')];
+      const found = inside.length ? inside.some(hit) : box.textContent.toLowerCase().includes(q);
+      if (found) box.open = true;
+      // A box inside a matching row stays usable even when the words are not in it.
+      else if (!box.parentElement.closest('[data-search]')) box.hidden = true;
+    }
+    for (const group of panelEl.querySelectorAll('.settings-group')) {
+      const inside = [...group.querySelectorAll('[data-search]')];
+      if (inside.length) group.hidden = inside.every(el => el.hidden);
     }
   }
 
@@ -1168,7 +1114,9 @@ const settingsView = (() => {
     if (narrow.matches && selected != null) closeTask(false);
     if (!isOpen) previousFocus = document.activeElement;
     isOpen = true;
-    if (section && SECTIONS.some(s => s.id === section)) activeSection = section;
+    const target = ALIASES[section] || section;
+    if (SECTIONS.some(s => s.id === target)) activeSection = target;
+    if (section === 'shortcuts') openState.set('shortcuts', true);
     if (projectPath) activeProject = projectPath;
     searchEl.value = '';
     setMainVisibility(true);
@@ -1176,6 +1124,7 @@ const settingsView = (() => {
     renderNav();
     renderSection();
     panelEl.focus({ preventScroll: true });
+    if (ALIASES[section]) panelEl.querySelector('[data-anchor="' + section + '"]')?.scrollIntoView({ block: 'start' });
   }
 
   function close() {
@@ -1195,9 +1144,9 @@ const settingsView = (() => {
   };
 
   return {
-    open, close, flashSaved, parts: { makeRow, makeSelect, makeCheckbox, makeButton, buildChoiceControl, renderAppearance, save },
+    open, close, flashSaved, filterPanel, parts: { makeRow, makeSelect, makeCheckbox, makeButton, buildChoiceControl, renderAppearance, save },
     isOpen: () => isOpen,
     isRecording: () => recordingKey != null,
-    refreshIfOpen: () => { if (isOpen && activeSection !== 'accounts' && activeSection !== 'shortcuts' && !panelEl.contains(document.activeElement)) renderSection(); }
+    refreshIfOpen: () => { if (isOpen && activeSection !== 'accounts' && recordingKey == null && !panelEl.contains(document.activeElement)) renderSection(); }
   };
 })();

@@ -25,6 +25,23 @@ function conversationMessages(j) {
   return messages;
 }
 
+function highlight(root,pattern) {
+  const found = [], nodes = [], walk = document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) nodes.push(walk.currentNode);
+  for (const node of nodes) {
+    const text = node.data, parts = [];
+    let start = 0;
+    for (const match of text.matchAll(pattern)) {
+      const mark = create('mark','',match[0]);
+      parts.push(text.slice(start,match.index),mark);
+      found.push(mark);
+      start = match.index + match[0].length;
+    }
+    if (parts.length) node.replaceWith(...parts,text.slice(start));
+  }
+  return found;
+}
+
 let conversationView;
 function showConversation(j,query = '') {
   const root = $('#conversation');
@@ -99,15 +116,13 @@ function buildConversation(root,id) {
           item.append(time);
         }
         item.append(body);
-        let start = 0;
-        item.matchesFound = [];
-        if (pattern) for (const match of text.matchAll(pattern)) {
-          const mark = create('mark','',match[0]);
-          body.append(text.slice(start,match.index),mark);
-          item.matchesFound.push(mark);
-          start = match.index + match[0].length;
+        // What the user typed stays as typed.
+        if (role === 'user') body.append(text);
+        else {
+          body.className = 'markdown';
+          markdown(body,text);
         }
-        body.append(text.slice(start));
+        item.matchesFound = pattern ? highlight(body,pattern) : [];
       }
       for (const mark of item.matchesFound) hits.push(mark);
     });
