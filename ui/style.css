@@ -355,6 +355,7 @@ header {border-bottom:1px solid var(--line); padding-top:18px; max-height:34%; o
 #original-prompt p {white-space:pre-wrap; margin-top:5px}
 #result,#question p,#approval p {line-height:1.57}
 :is(#result,.markdown)>*+* {margin-top:10px}
+.markdown>ul {list-style:disc}
 ul,ol {padding-left:22px}
 pre,code {font:max(13px,.9rem)/1.6 "Cascadia Mono",Consolas,monospace; background:var(--code); border-radius:6px}
 pre {padding:12px; overflow:auto; tab-size:2; white-space:pre-wrap}

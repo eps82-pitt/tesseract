@@ -12,7 +12,7 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 - **A team for bigger tasks.** With **Subagents** on, the main agent leads: it starts managers for areas such as design, frontend, backend and quality assurance, and they start their own workers. They text each other when their parts must fit together. The **Team** tab shows who works for whom and what each one is doing.
 - **Voice typing.** Click the microphone and speak. It uses the voice typing built into Windows.
 - **You stay in charge.** An agent that needs permission asks you: allow once, always allow, or deny. You can also send it a message while it works.
-- **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how much work the free models did.
+- **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how many free OpenRouter requests are left today.
 - **Review and commit.** Read the changes, choose files, commit, pull and push.
 - **Undo.** In a Git project, one click takes back what a task did in its last turn. Files you changed afterwards stay as they are.
 - **Editor basics.** File tree, search, quick edits and a terminal.
@@ -69,9 +69,9 @@ Choose **Open folder**, type what you want done, choose a model and press **Star
 ## Good to know
 
 - **Agents can change files and run commands** in the project you choose. Use Git, and review the changes before you commit. **Settings > Agents** sets what each one may do, from read-only to **Allow everything**. Each project can also allow other folders.
-- **Branch per task** (Settings > Projects and Git) gives each task its own copy, so tasks running side by side cannot overwrite each other.
+- **Branch per task** (Settings > Projects) gives each task its own copy, so tasks running side by side cannot overwrite each other.
 - **Your data stays on your computer**, in `%APPDATA%\Tesseract`. Your prompts and code go only to the agents you use. Tesseract itself only looks for updates, on GitHub, npm and winget.
-- **Free models** are optional. Under **Settings > Accounts > Add a service**, pick a service marked Free or Free trial (such as OpenRouter), create your own account and paste its API key. They run in [OpenCode](https://opencode.ai). They are off for every project until you allow them, because prompts and code go to outside companies that may keep them.
+- **Free models** are optional. Under **Settings > Accounts > Add a service**, pick a service marked Free or Free trial (such as OpenRouter), create your own account and paste its API key. They run in [OpenCode](https://opencode.ai). Prompts and code go to outside companies that may keep them, so do not use them for private projects.
 
 ## If something is wrong
 
@@ -80,7 +80,7 @@ Choose **Open folder**, type what you want done, choose a model and press **Star
 | An agent says "Not installed" | Run its command in PowerShell (`claude`, `codex`, `agy`, `copilot`, `grok`, `kimi` or `opencode`). If that works, restart Tesseract. |
 | An agent is signed out | **Settings > Accounts > Sign in** |
 | No usage is shown | It appears after the first task or within a few minutes. |
-| Tesseract does not update | **Settings > History and updates > Check for updates**, or install the latest release over the old one. |
+| Tesseract does not update | **Settings > General > Check for updates**, or install the latest release over the old one. |
 
 Still stuck? [Open an issue](https://github.com/eps82-pitt/tesseract/issues) with what you did and what you saw.
 

@@ -259,7 +259,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "base"
-version = "0.3.0"
+version = "0.3.3"
 dependencies = [
  "chrono",
  "fancy-regex",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.3.0"
+version = "0.3.3"
 dependencies = [
  "base",
  "chrono",
@@ -1007,7 +1007,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "0.3.0"
+version = "0.3.3"
 dependencies = [
  "base",
  "chrono",
@@ -3296,7 +3296,7 @@ dependencies = [
 
 [[package]]
 name = "services"
-version = "0.3.0"
+version = "0.3.3"
 dependencies = [
  "base",
  "base64 0.22.1",
@@ -3556,7 +3556,7 @@ dependencies = [
 
 [[package]]
 name = "talk"
-version = "0.3.0"
+version = "0.3.3"
 dependencies = [
  "base",
  "base64 0.22.1",
@@ -3883,7 +3883,7 @@ dependencies = [
 
 [[package]]
 name = "tesseract"
-version = "0.3.0"
+version = "0.3.3"
 dependencies = [
  "base",
  "engine",
@@ -5078,7 +5078,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "work"
-version = "0.3.0"
+version = "0.3.3"
 dependencies = [
  "base",
  "base64 0.22.1",
