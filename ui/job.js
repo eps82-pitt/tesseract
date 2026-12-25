@@ -635,7 +635,7 @@ $('#retry').onclick = async () => {
       !await decide('Replace your draft?', 'The original task will replace the text and attachments in the composer.', 'Replace')) return;
   if (!await chooseProject(job.project,'tasks')) return;
   // The same agent tries again, not whichever was picked last.
-  const agent = visibleAgents(job.project).find(a => a.id === job.agent && a.available);
+  const agent = visibleAgents().find(a => a.id === job.agent && a.available);
   if (agent?.models.some(m => m.id === job.model)) remember(job.agent,job.model,job.autoEffort ? '' : job.effort || '');
   attachments.composer.sent(attachments.composer.ids());
   promptBox.value = job.prompt;

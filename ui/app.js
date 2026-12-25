@@ -217,10 +217,9 @@ function resolvedTheme() {
 osLight.onchange = () => {
   if (data?.settings?.theme === 'system') render();
 };
-// Agents that are not installed or signed out only show in Settings. Free models only count for a project that allows them. The sidebar counts them everywhere.
-function visibleAgents(project) {
-  return data.agents.filter(a => a.enabled !== false && a.available && !a.signedOut &&
-    (a.id !== 'free' || data.settings.projects?.[project]?.allowFreeModels));
+// Agents that are not installed or signed out only show in Settings.
+function visibleAgents() {
+  return data.agents.filter(a => a.enabled !== false && a.available && !a.signedOut);
 }
 function editorInfo() {
   const id = data?.settings?.editor || 'vscode';
@@ -378,8 +377,7 @@ function windows(id) {
 const amount = (n,word) => n.toLocaleString() + ' ' + word + (n === 1 ? '' : 's');
 function usage() {
   let reset = Infinity;
-  const free = data.agents.filter(a => a.id === 'free' && a.enabled !== false && a.available);
-  sync($('#usage'),[...visibleAgents(),...free],a => a.id,a => {
+  sync($('#usage'),visibleAgents(),a => a.id,a => {
     const button = create('button',a.id);
     button.setAttribute('aria-haspopup','dialog');
     button.setAttribute('aria-controls','usage-card');
@@ -752,7 +750,7 @@ function feed() {
   }
   if (shown.size && !$('#feed .task[tabindex="0"]')) $('#feed .task').tabIndex = 0;
   const noProjects = !data.projects.length;
-  const noAgents = !visibleAgents(filter || currentProject).length;
+  const noAgents = !visibleAgents().length;
   $('#empty').hidden = !noProjects && !noAgents && [...jobs.values()].some(j => !filter || j.project === filter);
   $('#empty>i,#empty>.glyph').hidden = noAgents;
   $('#empty h2').textContent = noAgents ? 'Set up an agent' : noProjects ? 'Add your first project' : filter ? 'No tasks in ' + projectName(filter) : 'No tasks yet';

@@ -130,14 +130,14 @@ const settingsView = (() => {
     return b;
   }
 
-  function buildChoiceControl(current, allowNone, onPick, allowFree = false) {
+  function buildChoiceControl(current, allowNone, onPick) {
     const wrap = create('div');
     wrap.style.display = 'flex';
     wrap.style.flexWrap = 'wrap';
     wrap.style.gap = '6px';
     wrap.style.alignItems = 'center';
 
-    const list = data.agents.filter(a => (allowFree || a.id !== 'free') && a.available && !a.signedOut && a.models?.length);
+    const list = data.agents.filter(a => a.available && !a.signedOut && a.models?.length);
     const modelSel = create('select', 'settings-select');
     modelSel.setAttribute('aria-label', 'Default model');
     if (allowNone) {
@@ -274,7 +274,7 @@ const settingsView = (() => {
         if (!ok) box.checked = !on;
       }, { ariaLabel: 'Enable ' + agent.name });
       const row = makeRow(agent.name,
-        agent.available && agent.signedOut ? 'Signed out. Sign in under Accounts.' : agent.available ? agent.id === 'free' ? 'Show in the picker for projects that allow them.' : 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
+        agent.available && agent.signedOut ? 'Signed out. Sign in under Accounts.' : agent.available ? 'Show in the picker, sidebar usage and subagents.' : (agent.note || 'Not installed on this computer.'),
         label);
       enabledGroup.append(row);
     }
@@ -556,7 +556,7 @@ const settingsView = (() => {
 
     const defRow = makeRow('Default model', 'Overrides the global default for this project.', null);
     const saveChoice = next => saveProject(project, { defaultChoice: next }, defRow.errorBox);
-    defRow.ctrlWrap.append(buildChoiceControl(entry.defaultChoice, 'Use global default', saveChoice, !!entry.allowFreeModels));
+    defRow.ctrlWrap.append(buildChoiceControl(entry.defaultChoice, 'Use global default', saveChoice));
     target.append(defRow);
 
     const runInput = create('input');
@@ -654,16 +654,6 @@ const settingsView = (() => {
     };
     drawRules();
     target.append(rulesRow);
-
-    const freeRow = makeRow('Allow free models', 'Prompts and code go to outside companies that may keep them.', null);
-    const { label: freeCheck } = makeCheckbox(!!entry.allowFreeModels, 'Allowed', async on => {
-      await saveProject(project, { allowFreeModels: on }, freeRow.errorBox);
-      // The default model list above depends on this.
-      const now = saved();
-      defRow.ctrlWrap.replaceChildren(buildChoiceControl(now.defaultChoice, 'Use global default', saveChoice, !!now.allowFreeModels));
-    });
-    freeRow.ctrlWrap.append(freeCheck);
-    target.append(freeRow);
 
     const pInstr = create('textarea');
     pInstr.id = nextId('pinstr');

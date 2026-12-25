@@ -248,7 +248,7 @@ Calls: `list_subagents()` gives each enabled, installed agent with its models, o
 
 **Messages.** `send_message({to, text, waitForReply?})` texts any other working agent under the same main task, whoever started it, up to 4,000 characters. `list_subagents` gives the caller's own id (`you`) and who else is at work (`working`). The text arrives during the other agent's turn, says who sent it and that it is not from the user, and shows as a step in that task, never as a message from the user. It ends that agent's wait. It never wakes a finished agent. With `waitForReply` the call returns on the next message to the caller, when the other agent ends, or after the same time as a wait. In a read-only main task it only reaches read-only subagents. Agents that cannot read while they work (Grok, Kimi, free models) can send but not receive; the sender is told.
 
-**Free models** can lead and be subagents, only in projects that allow them.
+**Free models** can lead and be subagents, in any project.
 
 **Ending.** A stopped or failed task at any level stops everything under it, except a main task waiting at a limit. A task that finishes while its subagents still work is resumed once, when the last one below it has ended, and told to collect their results; not if it was stopped, continued or waits for the user. A finished subagent cannot be removed while the task that started it may still need it. Finished tasks of a team that still works are kept, whatever the history size. A finished subagent whose own subagents still work reports `stillWorking: n`.
 

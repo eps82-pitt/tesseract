@@ -272,7 +272,7 @@ impl Settings {
             return;
         }
         let mut entry = values["projects"][project].as_object().cloned().map_or_else(js::object, Value::Object);
-        for key in ["branchPerTask", "allowFreeModels", "allowEverything", "branchName"] {
+        for key in ["branchPerTask", "allowEverything", "branchName"] {
             if input.get(key) == Some(&Value::Null) {
                 delete(&mut entry, key);
             } else if key == "branchName" {
@@ -299,17 +299,13 @@ impl Settings {
                 .map(|rule| json!({ "agent": rule["agent"], "command": rule["command"] })).take(200).collect();
             entry["allowedCommands"] = json!(rules);
         }
-        let free = entry["allowFreeModels"] == true;
-        if let Some(next) = self.choice(&input["defaultChoice"], loading).filter(|n| n["agent"] != "free" || free) {
+        if let Some(next) = self.choice(&input["defaultChoice"], loading) {
             entry["defaultChoice"] = next;
         }
-        if input.get("defaultChoice") == Some(&Value::Null) || entry["defaultChoice"]["agent"] == "free" && !free {
+        if input.get("defaultChoice") == Some(&Value::Null) {
             delete(&mut entry, "defaultChoice");
         }
         values["projects"][project] = entry;
-        if !free && values["modelByProject"][project]["agent"] == "free" {
-            delete(&mut values["modelByProject"], project);
-        }
     }
 
     fn merge(&self, input: &Value, loading: bool) {
@@ -392,8 +388,7 @@ impl Settings {
             if !self.has_project(project) {
                 continue;
             }
-            let free = values["projects"][project.as_str()]["allowFreeModels"] == true;
-            if let Some(next) = self.choice(item, loading).filter(|n| n["agent"] != "free" || free) {
+            if let Some(next) = self.choice(item, loading) {
                 values["modelByProject"][project.as_str()] = next;
             }
         }

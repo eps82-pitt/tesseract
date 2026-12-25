@@ -11,7 +11,7 @@ function pickers() {
 function choice() {
   const path = projectSelect.value;
   const saved = data.settings.modelByProject[path] || data.settings.projects?.[path]?.defaultChoice || data.settings.defaultChoice;
-  const agent = saved && visibleAgents(path).find(a => a.id === saved.agent && a.available);
+  const agent = saved && visibleAgents().find(a => a.id === saved.agent && a.available);
   const model = agent?.models.find(m => m.id === saved.model);
   if (model) return {agent,model,effort:model.efforts.includes(saved.effort) ? saved.effort : ''};
 }
@@ -106,7 +106,7 @@ function buildModels(last = false) {
   const picked = choice(), active = models.querySelector('.highlight')?.key;
   models.replaceChildren();
   let match, count = 0;
-  const ready = visibleAgents(projectSelect.value).filter(a => a.models.length);
+  const ready = visibleAgents().filter(a => a.models.length);
   if (!ready.length) models.append(create('p','','No agent is ready yet. Install one or sign in.'));
   for (const agent of ready) {
     const group = create('div');

@@ -922,7 +922,7 @@ fn an_agent_names_its_chat_and_a_slash_command_stays_as_it_is() {
 }
 
 #[test]
-fn free_models_need_consent_each_time_and_their_key_stays_hidden() {
+fn free_models_run_in_any_project_and_their_key_stays_hidden() {
     run(|f| async move {
         f.models();
         assert_eq!(f.open().agent("free").await["note"], "Add a key under Settings > Accounts");
@@ -934,8 +934,6 @@ fn free_models_need_consent_each_time_and_their_key_stays_hidden() {
         assert_eq!((&free["models"][0]["note"], &free["options"][0]["note"]), (&json!("Z.ai"), &json!("Z.ai")));
         assert!(!app.call("accounts", &[]).await.to_string().contains("simulated-key"));
         let choice = json!({ "agent": "free", "model": free["models"][0]["id"] });
-        assert_eq!(app.try_start(choice.clone()).await["error"], "Allow free models for this project first.");
-        app.project(json!({ "allowFreeModels": true })).await;
         let id = app.start(choice.clone()).await;
         let child = f.child(&id).await;
         assert_eq!((child.name.as_str(), child.args.as_slice()), ("opencode", ["acp".to_string()].as_slice()));
@@ -952,11 +950,8 @@ fn free_models_need_consent_each_time_and_their_key_stays_hidden() {
         assert_eq!(app.job(&id).await["result"], "The key is [redacted]");
         assert_eq!(app.state().await["usage"]["today"]["free"]["jobs"], 1);
         assert!(!std::fs::read_to_string(f.data.join("jobs").join(format!("{id}.json"))).unwrap().contains("simulated-key"));
-        app.project(json!({ "allowFreeModels": false })).await;
-        assert_eq!(app.reply(&id, "again").await["error"], "Allow free models for this project first.");
 
         // A waiting task starts by itself, but not without its key.
-        app.project(json!({ "allowFreeModels": true })).await;
         app.save(json!({ "maxRunning": 1 })).await;
         let blocking = app.start(claude()).await;
         let (first, second) = (app.start(choice.clone()).await, app.start(choice.clone()).await);

@@ -426,7 +426,7 @@ impl Engine {
         let folders: Vec<Value> = shared["projects"][text(job, "project")]["folders"].as_array().into_iter().flatten()
             .filter(|f| Path::new(js::string(f)).is_dir()).cloned().collect();
         shared["folders"] = json!(folders);
-        // Free models have no setting of their own, only what the project allows.
+        // Free models have no setting of their own.
         shared[mode_key("free")] = json!("edits");
         let mut modes = |claude: &str, codex: &str, gemini: &str, copilot: bool, extras: &str| {
             js::assign(&mut shared, json!({ "claudeMode": claude, "codexMode": codex, "geminiMode": gemini, "copilotEdits": copilot }));
@@ -457,7 +457,6 @@ impl Engine {
             else if !self.config.has_project(project) || !self.is_available(project) { CHOOSE_PROJECT }
             else if job["worktree"].is_object() && (!self.copies.valid(job) || !Path::new(text(job, "folder")).exists()) { "The branch copy is unavailable." }
             else if self.copies.is_busy(project) { "Wait for the branch operation to finish." }
-            else if agent == "free" && !self.config.with(|v| v["projects"][project]["allowFreeModels"] == true) { "Allow free models for this project first." }
             else if agent == "free" && !self.services.can_use_free(text(job, "model")) { "Add a key for this service under Settings > Accounts first." }
             else if self.agent_file(agent).is_none() { "This agent is not installed" }
             else if agent == "perplexity" && self.services.account_state(agent) != "connected" { "Save a Perplexity API key under Settings > Accounts first." }
@@ -1838,9 +1837,6 @@ impl Lead for Engine {
     }
     fn enabled(&self, agent: &str) -> bool {
         self.is_enabled(agent)
-    }
-    fn free_allowed(&self, project: &str) -> bool {
-        self.config.with(|v| v["projects"][project]["allowFreeModels"] == true)
     }
     fn installed(&self, agent: &str) -> bool {
         self.agent_file(agent).is_some()

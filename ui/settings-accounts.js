@@ -148,9 +148,7 @@ const accountsSection = (() => {
       const models = res.providers?.find(p => p.id === provider.id)?.models.map(m => m.name) || [];
       form.hidden = links.hidden = true;
       steps.replaceChildren(...(installStep ? [installStep] : []));
-      const allowed = data.projects.some(p => data.settings.projects?.[p.path]?.allowFreeModels);
-      write(done, [provider.name + ' is connected.', models.length && 'Now available: ' + models.join(', ') + '.', res.note,
-        !allowed && 'To use them, allow free models for a project under Free models below.']
+      write(done, [provider.name + ' is connected.', models.length && 'Now available: ' + models.join(', ') + '.', res.note]
         .filter(Boolean).join(' '));
       settingsView.flashSaved();
       reload();
@@ -300,11 +298,6 @@ const accountsSection = (() => {
         install.append(create('small', '', 'OpenCode is needed to run these models.'), installOpenCode(errorBox, reload));
         wrap.append(install);
       }
-      const allowed = data.projects.filter(p => data.settings.projects?.[p.path]?.allowFreeModels).map(p => p.name);
-      const projects = create('div', 'profile-row');
-      projects.append(create('small', '', allowed.length ? 'Allowed in: ' + allowed.join(', ') : 'Not allowed in any project yet'),
-        makeButton('Choose projects', allowed.length ? '' : 'primary', () => settingsView.open('projects')));
-      wrap.append(projects);
     }
     wrap.append(errorBox);
     return wrap;

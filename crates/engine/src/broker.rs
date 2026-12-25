@@ -63,8 +63,6 @@ pub fn role_prompt(role: &str, team: &str) -> String {
 pub trait Lead {
     fn is_active(&self, id: &str) -> bool;
     fn enabled(&self, agent: &str) -> bool;
-    /// Free models need the user's permission for each project.
-    fn free_allowed(&self, project: &str) -> bool;
     fn installed(&self, agent: &str) -> bool;
     fn account_state(&self, agent: &str) -> String;
     fn profile(&self, agent: &str) -> String;
@@ -328,7 +326,7 @@ impl Broker {
                 continue;
             }
             let models = lead.models(id);
-            if (is_extra(id) || id == "free") && models.is_empty() || id == "free" && !lead.free_allowed(text(parent, "project")) {
+            if (is_extra(id) || id == "free") && models.is_empty() {
                 continue;
             }
             let info = lead.limits(id);

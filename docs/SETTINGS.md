@@ -39,7 +39,7 @@ Agent `free`, "Free models". It runs in OpenCode, like Perplexity, which talks t
 - Provider: `{id, name, cost:'free'|'trial'|'paid', limits, privacy, card:boolean, signup, keyPage, steps:[string], hint, keySaved:boolean, models:[{id,name}]}`. `limits`, `privacy` and `steps` are plain sentences for the user; `hint` is what a key looks like, such as `gsk_…`; `signup` and `keyPage` are https links.
 - `save` first asks the service for its models with that key. A refused key is not saved. The answer also gives the models, of which only free ones that can use tools are kept.
 - Keys are encrypted by Windows for this user (`keys.rs`), one file per service, sent only to that service and to OpenCode through its environment, and never returned to the page, logged or saved in jobs.
-- Model ids are `<provider>/<model>`. Per project "Allow free models" stays off by default, because prompts and code go to outside companies. Never use subscription logins here.
+- Model ids are `<provider>/<model>`. They work in every project; prompts and code go to outside companies, which each service's privacy text says. Never use subscription logins here.
 - Settings > Accounts: one "Add a service" dropdown lists every service with a Free, Free trial or Paid label. Picking one shows its limits, the steps, links to sign up and to the key page, and a field for the key. Services in use are listed with Test and Remove.
 
 ## Agents
@@ -55,7 +55,7 @@ Agent `free`, "Free models". It runs in OpenCode, like Perplexity, which talks t
 - `onLimit`: `ask` (default), `wait`, `stop`. A job that ends on a usage limit gets status `needs-you`, need.kind `limit`, with buttons "Continue after reset (time)", "Use another agent", "Leave it". `wait` does the first by itself: the job becomes queued with `notBefore` at the reset time plus one minute, survives a restart, resumes the same session, and shows "Continues at 5:13 PM". At most three automatic continuations per job. Subagents of the job go on meanwhile, except with `stop` or "Leave it" and "Use another agent". "Use another agent" fills the composer with the prompt and a note that earlier changes may already be in the folder.
 
 ## Projects and Git
-- `projects[path]`: default choice, instructions, `runCommand` (a Run button opens it in the terminal), allow free models. Opened from a project's menu and from Settings.
+- `projects[path]`: default choice, instructions, `runCommand` (a Run button opens it in the terminal). Opened from a project's menu and from Settings.
 - `branchPerTask` (off by default, also per project) and `branchName`, default `{agent}/{title}`, made safe and unique. When on, a new job in a Git project runs in its own worktree at `<userData>/worktrees/<project>-<id>` on a new branch from the current commit, so parallel tasks cannot overwrite each other. Uncommitted changes are not carried over; say so before starting when there are any. The job's Changes, Files, Terminal and "Open in" use that folder. The finished job offers "Open changes", "Merge into <branch>" (only when the main folder is clean; stop and explain on conflict, leaving nothing half-merged) and "Remove copy" (asks when it holds uncommitted or unmerged work; never forces without that answer). Branches are never deleted automatically.
 
 ## Notifications
