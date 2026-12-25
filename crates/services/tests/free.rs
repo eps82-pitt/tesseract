@@ -72,6 +72,21 @@ fn a_key_is_saved_only_when_the_service_accepts_it() {
 }
 
 #[test]
+fn a_kilo_token_is_checked_by_the_model_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (free, _) = keys(dir.path(), |request| {
+        let key = &request.headers[0].1;
+        // As Kilo answers: the profile refuses all tokens, the list only wrong ones.
+        if request.url.ends_with("/api/profile") || key.ends_with("wrong") { answer(401, "{}") } else { all_good(request) }
+    });
+    run(async {
+        assert_eq!(free.save("kilo", &json!("kilo_pat_wrong")).await.unwrap_err(), "The service did not accept this key.");
+        assert_eq!(free.save("kilo", &json!("another-key")).await.unwrap_err(), "The service did not accept this key.");
+        assert_eq!(free.save("kilo", &json!("kilo_pat_good")).await, Ok(None));
+    });
+}
+
+#[test]
 fn each_key_goes_only_into_its_own_variable() {
     let dir = tempfile::tempdir().unwrap();
     let (free, _) = keys(dir.path(), all_good);

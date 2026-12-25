@@ -93,7 +93,8 @@ impl FreeKeys {
     }
     /// The free models this key can use. Fails when the service refuses the key.
     async fn ask(&self, service: &Provider, key: &str) -> Result<Vec<Value>, String> {
-        if let Some(url) = service.check {
+        // Kilo's profile refuses every access token (kilo_pat_, kilo_bot_), but its model list checks them.
+        if let Some(url) = service.check.filter(|_| service.id != "kilo" || !key.starts_with("kilo_")) {
             // 403 can also mean that a good key may only be used for models.
             if self.get(service, url, key).await?.status == 401 {
                 return Err(REFUSED.into());
