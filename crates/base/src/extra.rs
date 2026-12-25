@@ -100,7 +100,8 @@ pub fn environment(agent: &str, mode: &str, keyed: &[Keyed]) -> Env {
     let mut config = json!({ "autoupdate": false, "share": "disabled", "permission": permission,
         "agent": { "build": { "permission": permission }, "plan": { "permission": permission } } });
     if agent != "opencode" {
-        config["enabled_providers"] = keyed.iter().map(|k| k.id.as_str()).collect();
+        // OpenCode's own free models need no key.
+        config["enabled_providers"] = keyed.iter().map(|k| k.id.as_str()).chain((agent == "free").then_some("opencode")).collect();
         for service in keyed {
             if let Some(known) = &service.config {
                 config["provider"][&service.id] = known.clone();
@@ -126,7 +127,7 @@ pub fn talk_options(agent: &str, mode: &str, model: &str, effort: &str) -> Value
     };
     let mut config = vec![];
     if !model.is_empty() {
-        config.push(json!(["model", if agent == "free" { free_provider(model) } else { model.into() }]));
+        config.push(json!(["model", if agent == "free" && !free_in_opencode(model) { free_provider(model) } else { model.into() }]));
     }
     if !effort.is_empty() && agent == "grok" {
         config.push(json!(["reasoning_effort", effort]));

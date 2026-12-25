@@ -298,7 +298,7 @@ const settingsView = (() => {
     });
     head.append(create('h2', '', 'Agents'), again);
     const risk = create('p', 'risk-note');
-    const listed = data.agents.filter(a => a.available);
+    const listed = data.agents.filter(a => a.available && (a.id !== 'opencode' || a.options?.length));
     const updateRisk = () => {
       const names = listed.filter(a => MODES[a.id] && !a.signedOut && data.settings.enabledAgents.includes(a.id) &&
         String(data.settings[modeKeys[a.id]]) === 'everything').map(a => a.name);

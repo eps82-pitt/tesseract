@@ -77,7 +77,7 @@ const accountsSection = (() => {
     perplexity: { cost: 'paid', label: 'Paid', url: 'https://docs.perplexity.ai', text: 'Answers with web search. Needs an API key, paid per use. Runs in OpenCode.',
       steps: ['Create an account and add credit.', 'Create an API key.', 'Paste the key below and press Save.'] },
     kimi: { cost: 'paid', label: 'Paid', url: 'https://www.kimi.com', text: 'Moonshot’s agent. Needs a paid plan.' },
-    opencode: { cost: 'free', label: 'Free models included', url: 'https://opencode.ai/docs', text: 'An open-source agent with some free models. It also takes keys from many services.',
+    opencode: { cost: 'free', label: 'Free models included', url: 'https://opencode.ai/docs', text: 'An open-source agent. Its free models are listed under Free models. It also takes keys from many services.',
       steps: ['Press Install.', 'To use more models, press Add provider and pick a service.'] }
   };
   const SIGN_IN_STEPS = ['Create an account if you have none.', 'Press Install, if it is shown.', 'Press Sign in and finish in the window that opens.'];
@@ -197,7 +197,9 @@ const accountsSection = (() => {
     };
   }
 
-  const eligible = row => row.installed === false || row.state !== 'connected';
+  // OpenCode's own free models are under Free models, so without a provider of the user it is not in use.
+  const noProvider = row => row.agent === 'opencode' && !data.agents.find(a => a.id === 'opencode')?.options?.length;
+  const eligible = row => row.installed === false || row.state !== 'connected' || noProvider(row);
 
   // One dropdown for everything that can still be added. It stays put while the rows below reload.
   function adder(reload) {
@@ -295,7 +297,7 @@ const accountsSection = (() => {
       });
       test.setAttribute('aria-label', 'Test ' + provider.name);
       remove.setAttribute('aria-label', 'Remove ' + provider.name);
-      actions.append(test, remove);
+      if (!provider.noKey) actions.append(test, remove);
       line.append(id, actions);
       details.append(line);
     }
@@ -341,7 +343,7 @@ const accountsSection = (() => {
   function isListed(row) {
     if (row.agent === 'free') return (row.providers || []).some(p => p.keySaved);
     if (row.agent === 'github') return true;
-    if (row.installed === false) return false;
+    if (row.installed === false || noProvider(row)) return false;
     if (row.state === 'connected' || row.state === 'unknown') return true;
     const enabled = data.settings?.enabledAgents;
     return row.state === 'signed-out' && Array.isArray(enabled) && enabled.includes(row.agent);

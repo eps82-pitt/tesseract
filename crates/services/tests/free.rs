@@ -115,7 +115,7 @@ fn each_key_goes_only_into_its_own_variable() {
     assert!(["OPENROUTER_API_KEY", "NVIDIA_API_KEY", "PERPLEXITY_API_KEY"].iter().all(|name| env.get(name).is_none()));
     let config = config(&env);
     assert!(!config.to_string().contains("key-of"));
-    assert_eq!(config["enabled_providers"], json!(["free-google", "free-zai"]));
+    assert_eq!(config["enabled_providers"], json!(["free-google", "free-zai", "opencode"]));
     let zai = &config["provider"]["free-zai"];
     assert_eq!((&zai["env"], &zai["options"]["baseURL"]), (&json!(["ZHIPU_API_KEY"]), &json!("https://api.z.ai/api/paas/v4")));
     assert_eq!(zai["models"]["glm-4.7-flash"], json!({ "name": "GLM 4.7 Flash", "limit": { "context": 202752, "output": 32000 }, "interleaved": { "field": "reasoning_content" } }));

@@ -316,6 +316,14 @@ impl Models {
         self.found(&format!("free/{}", service.id)).unwrap_or_default()
     }
 
+    /// The free models OpenCode itself offers, without a key. They count as a service of the free models.
+    pub fn free_in_opencode(&self) -> Vec<Value> {
+        self.found(&self.key("opencode")).unwrap_or_default().into_iter().filter(|m| free_in_opencode(text(m, "id"))).map(|mut m| {
+            m["note"] = json!("OpenCode");
+            m
+        }).collect()
+    }
+
     /// Older versions stay valid so replies to earlier jobs keep their model.
     fn all(&self, agent: &str) -> Vec<Value> {
         if agent == "claude" {
@@ -325,10 +333,12 @@ impl Models {
             return self.found(&self.key(agent)).unwrap_or_else(|| self.copilot.clone());
         }
         if agent == "gemini" || is_extra(agent) {
-            return self.found(&self.key(agent)).unwrap_or_default();
+            let mut all = self.found(&self.key(agent)).unwrap_or_default();
+            all.retain(|m| agent != "opencode" || !free_in_opencode(text(m, "id")));
+            return all;
         }
         if agent == "free" {
-            return PROVIDERS.iter().flat_map(|service| self.free_of(service)).collect();
+            return PROVIDERS.iter().flat_map(|service| self.free_of(service)).chain(self.free_in_opencode()).collect();
         }
         if agent != "codex" {
             return vec![];
@@ -353,9 +363,13 @@ impl Models {
         };
         items.into_iter().enumerate().map(|(at, mut item)| {
             let older = current.as_ref().map_or_else(|| truthy(&item["older"]), |keep| !keep[at]);
-            let free = agent == "opencode" && free_in_opencode(text(&item, "id"));
+            let id = text(&item, "id");
+            let free = agent == "free" && free_in_opencode(id);
             let paid = truthy(&item["paid"]);
-            let on = chosen[format!("{agent}/{}", text(&item, "id"))].as_bool().unwrap_or(!(older || paid || free));
+            let on = chosen[format!("{agent}/{id}")].as_bool()
+                // Until 0.3.1 these were models of the agent OpenCode.
+                .or_else(|| chosen[format!("opencode/{id}")].as_bool().filter(|_| free))
+                .unwrap_or(!(older || paid || free));
             item["older"] = json!(older);
             if free {
                 item["free"] = json!(true);

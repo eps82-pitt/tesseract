@@ -1,5 +1,5 @@
 //! Lets a running task start other agents: a private pipe, one token per task, and the calls behind it.
-use base::{Job, Value, agents::{SUBAGENT_ARG, name, valid_id}, extra::{free_in_opencode, is_extra}, fail, is_ok,
+use base::{Job, Value, agents::{SUBAGENT_ARG, name, valid_id}, extra::is_extra, fail, is_ok,
     job::{create_job, limit, short}, js::{self, text, truthy}, json, savings::saved_effort, store::{Store, write_atomic}};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -11,23 +11,16 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 
-// Not Perplexity, which charges for each use.
-const AGENTS: [(&str, &str); 8] = [
+// Not Perplexity, which charges for each use, and not OpenCode, whose providers Tesseract does not know. Its own free models are in `free`.
+const AGENTS: [(&str, &str); 7] = [
     ("claude", "Complex architecture, careful refactoring, and multi-file reasoning"),
     ("codex", "Fast, focused coding, writing tests, and running commands"),
     ("gemini", "Research, large codebase reading, and alternative perspectives"),
     ("copilot", "Quick edits, reviews, and lightweight self-contained tasks"),
     ("grok", "Current web and X information, and focused coding"),
     ("kimi", "Long coding tasks and reading large projects"),
-    ("opencode", "Small, clear tasks at no cost; its free models may keep what they are sent"),
     ("free", "Small, clear tasks at no cost; slower, with low limits"),
 ];
-/// The models a subagent may use. OpenCode's other providers may charge, and Tesseract does not know their prices.
-fn models_for(lead: &dyn Lead, agent: &str) -> Vec<Value> {
-    let mut models = lead.models(agent);
-    models.retain(|m| agent != "opencode" || free_in_opencode(text(m, "id")));
-    models
-}
 // Keeps one answer, at up to 20 KB per result, below what the tool accepts.
 const MAX_WAIT: usize = 50;
 const MAX_REQUEST: usize = 1024 * 1024;
@@ -332,7 +325,7 @@ impl Broker {
             if !lead.enabled(id) || !lead.installed(id) || lead.account_state(id) == "signed-out" {
                 continue;
             }
-            let models = models_for(lead, id);
+            let models = lead.models(id);
             if (is_extra(id) || id == "free") && models.is_empty() {
                 continue;
             }
@@ -478,16 +471,9 @@ impl Broker {
             return fail("This task is read-only, so it can only start read-only subagents.");
         }
         let read_only = parent_read_only || args["readOnly"] == true;
-        let catalog = models_for(lead, agent);
-        let model = Some(text(args, "model")).filter(|m| !m.is_empty()).map_or_else(|| {
-            let standard = lead.standard(agent);
-            // OpenCode's own first model may be one that charges.
-            if agent == "opencode" && !catalog.iter().any(|m| text(m, "id") == standard) {
-                return catalog.first().map_or_else(String::new, |m| text(m, "id").into());
-            }
-            standard
-        }, String::from);
+        let model = Some(text(args, "model")).filter(|m| !m.is_empty()).map_or_else(|| lead.standard(agent), String::from);
         let wanted = text(args, "effort");
+        let catalog = lead.models(agent);
         let Some(selected) = catalog.iter().find(|m| text(m, "id") == model).filter(|_| lead.valid(agent, &model, wanted)) else {
             return fail(format!("Choose a valid model and effort for {agent_name}."));
         };

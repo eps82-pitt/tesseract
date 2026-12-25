@@ -116,6 +116,13 @@ fn a_subagent_gets_the_first_model_of_the_tool_and_free_ones_start_off() {
     let models = models(temp.path());
     assert_eq!(ids(&models, "opencode"), ["Alpha-1", "Zeta-2"]);
     assert_eq!(models.standard("opencode").as_deref(), Some("Zeta-2"));
+    assert_eq!((models.options("free")[0]["id"].clone(), models.options("free")[0]["note"].clone()), (json!("opencode/big-pickle"), json!("OpenCode")));
+    assert!(ids(&models, "free").is_empty());
+    // A choice from when it belonged to the agent OpenCode still counts, until there is a newer one.
+    for (chosen, on) in [(json!({ "opencode/opencode/big-pickle": true }), true), (json!({ "opencode/opencode/big-pickle": true, "free/opencode/big-pickle": false }), false)] {
+        models.connect(Account { chosen: Box::new(move || chosen.clone()), profile: Box::new(|_| "default".into()), codex_home: Box::new(|| None) });
+        assert_eq!(ids(&models, "free").len(), usize::from(on));
+    }
     assert_eq!(models.standard("claude").as_deref(), Some("opus"));
 }
 

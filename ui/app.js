@@ -377,7 +377,8 @@ function windows(id) {
 const amount = (n,word) => n.toLocaleString() + ' ' + word + (n === 1 ? '' : 's');
 function usage() {
   let reset = Infinity;
-  sync($('#usage'),visibleAgents(),a => a.id,a => {
+  // OpenCode may have only free models, which are under Free models.
+  sync($('#usage'),visibleAgents().filter(a => a.models.length || !['opencode','free'].includes(a.id)),a => a.id,a => {
     const button = create('button',a.id);
     button.setAttribute('aria-haspopup','dialog');
     button.setAttribute('aria-controls','usage-card');
@@ -401,9 +402,9 @@ function usage() {
     return button;
   }, (button,a) => {
     button.setAttribute('aria-expanded',anchor === button);
-    if (a.id === 'free' || a.id === 'opencode') {
-      // Each free service limits something else and OpenCode tells no limit, so a percentage would be made up.
-      const text = amount(data.usage.today[a.id]?.jobs ?? 0,'job');
+    if (a.id === 'free') {
+      // Each free service limits something else, so a percentage would be made up.
+      const text = amount(data.usage.today.free?.jobs ?? 0,'job');
       button.setAttribute('aria-label',a.name + ' usage · ' + text + ' today');
       return write(button.lastChild,text);
     }

@@ -57,7 +57,7 @@ fn opencode_gets_the_same_permissions_for_every_agent_that_uses_it() {
             let other = config(agent, mode, &[]);
             assert_eq!(other["permission"], own["permission"]);
             assert_eq!(other["agent"]["build"], own["agent"]["build"]);
-            assert_eq!(other["enabled_providers"], json!([]));
+            assert_eq!(other["enabled_providers"], if agent == "free" { json!(["opencode"]) } else { json!([]) });
         }
         assert_eq!((&own["permission"]["edit"], &own["permission"]["bash"]), (&json!(edit), &json!(bash)));
     }

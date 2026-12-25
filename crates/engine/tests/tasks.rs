@@ -924,7 +924,6 @@ fn an_agent_names_its_chat_and_a_slash_command_stays_as_it_is() {
 #[test]
 fn free_models_run_in_any_project_and_their_key_stays_hidden() {
     run(|f| async move {
-        f.models();
         assert_eq!(f.open().agent("free").await["note"], "Add a key under Settings > Accounts");
         f.models();
         f.free_key("zai", "simulated-key");
@@ -939,7 +938,7 @@ fn free_models_run_in_any_project_and_their_key_stays_hidden() {
         assert_eq!((child.name.as_str(), child.args.as_slice()), ("opencode", ["acp".to_string()].as_slice()));
         assert_eq!((child.env("ZHIPU_API_KEY"), child.env("PERPLEXITY_API_KEY")), ("simulated-key", ""));
         let config: Value = serde_json::from_str(child.env("OPENCODE_CONFIG_CONTENT")).unwrap();
-        assert_eq!((&config["enabled_providers"], &config["permission"]["edit"]["*"]), (&json!(["free-zai"]), &json!("allow")));
+        assert_eq!((&config["enabled_providers"], &config["permission"]["edit"]["*"]), (&json!(["free-zai", "opencode"]), &json!("allow")));
         assert_eq!(child.params("session/set_config_option").await["value"], "free-zai/glm-4.7-flash");
         child.params("session/prompt").await;
         child.ask_command("npm test");
@@ -960,7 +959,9 @@ fn free_models_run_in_any_project_and_their_key_stays_hidden() {
         f.child(&first).await;
         assert_eq!((app.status(&second).await.as_str(), app.engine.running()), ("queued", 1));
         assert_eq!(app.one("freeModels", json!({ "action": "remove", "provider": "zai" })).await["ok"], true);
-        assert_eq!(app.agent("free").await["available"], false);
+        // Only OpenCode's own are left, which need no key.
+        let left = app.agent("free").await;
+        assert_eq!((&left["available"], &left["models"], &left["options"][0]["id"]), (&json!(true), &json!([]), &json!("opencode/big-pickle")));
         assert_eq!(app.reply(&id, "again").await["error"], "Add a key for this service under Settings > Accounts first.");
     });
 }

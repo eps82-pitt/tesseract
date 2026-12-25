@@ -1,7 +1,7 @@
 //! The user's own keys for services with free models, one encrypted file each.
 use crate::http::{Fetch, Request, Response};
 use crate::keys::{Cipher, Key};
-use base::{Value, extra::Keyed, json, files::is_link, is_ok, js::text};
+use base::{Value, extra::{Keyed, free_in_opencode}, json, files::is_link, is_ok, js::text};
 use config::{models::Models, providers::{PROVIDERS, Provider, provider_of}};
 use std::cell::Cell;
 use std::path::Path;
@@ -60,13 +60,19 @@ impl FreeKeys {
         self.keys.iter().find(|entry| entry.service.id == id).ok_or_else(|| "Choose a known service.".into())
     }
     pub fn any(&self) -> bool {
-        self.keys.iter().any(Entry::saved)
+        self.keys.iter().any(Entry::saved) || !self.models.free_in_opencode().is_empty()
     }
     pub fn can_use(&self, model: &str) -> bool {
-        provider_of(model).is_some_and(|service| self.entry(service.id).is_ok_and(Entry::saved))
+        free_in_opencode(model) || provider_of(model).is_some_and(|service| self.entry(service.id).is_ok_and(Entry::saved))
     }
     pub fn rows(&self) -> Vec<Value> {
-        self.keys.iter().map(|entry| entry.service.row(entry.saved(), &self.models.free_of(entry.service))).collect()
+        let mut rows: Vec<Value> = self.keys.iter().map(|entry| entry.service.row(entry.saved(), &self.models.free_of(entry.service))).collect();
+        let own: Vec<Value> = self.models.free_in_opencode().iter().map(|m| json!({ "id": m["id"], "name": m["name"] })).collect();
+        if !own.is_empty() {
+            rows.push(json!({ "id": "opencode", "name": "OpenCode", "cost": "free", "limits": "OpenCode does not say how much is left.",
+                "privacy": "Depends on the model. Some keep prompts or train on them.", "noKey": true, "keySaved": true, "models": own }));
+        }
+        rows
     }
     pub fn keyed(&self) -> Vec<Keyed> {
         self.keys.iter().filter_map(|entry| {
