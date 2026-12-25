@@ -401,9 +401,9 @@ function usage() {
     return button;
   }, (button,a) => {
     button.setAttribute('aria-expanded',anchor === button);
-    if (a.id === 'free') {
-      // Each free service limits something else, so a percentage would be made up.
-      const text = amount(data.usage.today.free?.jobs ?? 0,'job');
+    if (a.id === 'free' || a.id === 'opencode') {
+      // Each free service limits something else and OpenCode tells no limit, so a percentage would be made up.
+      const text = amount(data.usage.today[a.id]?.jobs ?? 0,'job');
       button.setAttribute('aria-label',a.name + ' usage · ' + text + ' today');
       return write(button.lastChild,text);
     }
@@ -458,7 +458,7 @@ function renderUsage() {
   if (id === 'free') {
     renderFreeUsage(today);
     write($('#usage-note'),'Last 7 days · ' + amount(today.week.tokens,'token') + ' · ' + amount(today.week.jobs,'job'));
-  } else write($('#usage-note'),[!limits.length && unknown,profileNote,note].filter(Boolean).join(' · '));
+  } else write($('#usage-note'),[!limits.length && !note && unknown,profileNote,note].filter(Boolean).join(' · '));
   const tokens = today?.tokens == null ? '' : amount(today.tokens,'token') + ' · ';
   write($('#totals'),'Today · ' + tokens + amount(today?.jobs ?? 0,'job'));
   positionUsage();

@@ -90,6 +90,26 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
 }
 
 #[test]
+fn opencode_subagents_use_only_its_free_models() {
+    run(|f| async move {
+        f.models();
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let listed = async || l.list().await["agents"].as_array().unwrap().iter().find(|a| text(a, "id") == "opencode").cloned();
+        assert!(listed().await.is_none());
+        assert_eq!(l.begin("opencode", json!({})).await["error"], "Choose a valid model and effort for OpenCode.");
+        app.save(json!({ "models": { "opencode/opencode/big-pickle": true } })).await;
+        let models = listed().await.unwrap()["models"].clone();
+        assert_eq!(models.as_array().unwrap().iter().map(|m| text(m, "id")).collect::<Vec<_>>(), ["opencode/big-pickle"]);
+        assert_eq!(l.begin("opencode", json!({ "model": "maker/open-1" })).await["error"], "Choose a valid model and effort for OpenCode.");
+        let id = l.sub("opencode").await;
+        assert_eq!(app.job(&id).await["model"], "opencode/big-pickle");
+        assert_eq!(f.child(&id).await.params("session/set_config_option").await["value"], "opencode/big-pickle");
+        assert_eq!(app.state().await["usage"]["today"]["opencode"]["jobs"], 1);
+    });
+}
+
+#[test]
 fn a_token_works_only_for_its_running_task() {
     run(|f| async move {
         let app = f.open();
@@ -104,7 +124,7 @@ fn a_token_works_only_for_its_running_task() {
         for (args, error) in [(json!([]), "Provide subagent arguments as an object."), (json!({ "agent": "codex", "title": "x", "task": "x", "role": "boss" }), "role must be manager or worker."),
             (json!({ "agent": "codex", "title": "x", "task": "x", "role": "manager" }), "Name the team this manager runs."),
             (json!({ "agent": "codex", "title": "x", "task": "x", "team": "x".repeat(41) }), "Provide a short team name (up to 40 characters)."),
-            (json!({ "agent": "perplexity" }), "Choose an agent: claude, codex, gemini, copilot, grok, kimi, free."),
+            (json!({ "agent": "perplexity" }), "Choose an agent: claude, codex, gemini, copilot, grok, kimi, opencode, free."),
             (json!({ "agent": "codex", "title": "x".repeat(201), "task": "x" }), "Provide a short subagent title (up to 200 characters)."),
             (json!({ "agent": "codex", "title": "x", "task": " " }), "Provide full subagent task instructions (up to 100 KB)."),
             (json!({ "agent": "codex", "title": "x", "task": "x", "readOnly": "no" }), "readOnly must be true or false."),
@@ -758,7 +778,7 @@ fn the_tool_speaks_mcp_over_the_real_pipe() {
         };
         let (bad, listed) = call("list_subagents", json!({})).await;
         assert!(!bad && serde_json::from_str::<Value>(&listed).unwrap()["agents"].as_array().unwrap().len() > 1);
-        assert_eq!(call("start_subagent", json!({ "agent": "other" })).await, (true, "Choose an agent: claude, codex, gemini, copilot, grok, kimi, free.".into()));
+        assert_eq!(call("start_subagent", json!({ "agent": "other" })).await, (true, "Choose an agent: claude, codex, gemini, copilot, grok, kimi, opencode, free.".into()));
         let (_, started) = call("start_subagent", json!({ "agent": "copilot", "title": "MCP child", "task": "Check UI" })).await;
         let id = serde_json::from_str::<Value>(&started).unwrap()["id"].clone();
         let child = f.child(id.as_str().unwrap()).await;

@@ -123,8 +123,8 @@ nav button[aria-pressed=true] .glyph {color:var(--text)}
   background:conic-gradient(var(--agent) var(--used),var(--edge) 0);
   mask:radial-gradient(closest-side,transparent 63%,black 68%);
 }
-#usage .free .usage-ring {display:none}
-#usage .free .percent {width:auto; margin-left:auto}
+#usage :is(.free,.opencode) .usage-ring {display:none}
+#usage :is(.free,.opencode) .percent {width:auto; margin-left:auto}
 .warning {--agent:var(--yellow)}
 .critical {--agent:var(--red)}
 [data-theme=light] :is(#usage button,.window) {
@@ -136,7 +136,7 @@ body.collapsed {--rail:68px}
 .collapsed nav:where(:not(#settings-nav)) :is(strong,span,h2,kbd),.collapsed .brand>svg,.collapsed #usage .mark {display:none}
 .collapsed nav:where(:not(#settings-nav)) button,.collapsed .brand {justify-content:center}
 .collapsed .usage-ring {margin:0}
-.collapsed #usage .free .mark {display:block}
+.collapsed #usage :is(.free,.opencode) .mark {display:block}
 .collapsed .project-actions {flex-direction:column; align-items:stretch}
 .collapsed .brand {padding:0}
 .collapsed #collapse {margin:0}
@@ -413,6 +413,7 @@ footer {border-top:1px solid var(--line); padding-block:14px}
   nav :is(strong,span,h2,kbd),.brand>svg,#usage .mark {display:none}
   nav button,.brand {justify-content:center}
   .usage-ring {margin:0}
+  #usage :is(.free,.opencode) .mark {display:block}
   .project-actions {flex-direction:column; align-items:stretch}
   .brand {padding:0}
   #collapse {margin:0}
