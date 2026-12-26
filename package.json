@@ -1,6 +1,6 @@
 {
   "name": "tesseract",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Run and watch Claude, Codex, Gemini, Copilot, Grok and more across your projects",
   "author": "Ethan",
   "homepage": "https://github.com/eps82-pitt/tesseract",
