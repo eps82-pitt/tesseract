@@ -273,7 +273,8 @@ fn a_lead_that_became_read_only_cannot_use_a_writing_subagent() {
         assert_eq!(l.call("send_message", json!({ "to": writer, "text": "Write it" })).await["error"], "This task is read-only, so it can only message read-only subagents.");
         let reader = l.sub("codex").await;
         f.child(&reader).await.params("turn/start").await;
-        assert_eq!(l.call("message_subagent", json!({ "id": reader, "text": "Look again" })).await["ok"], true);
+        // Refused until the app has read that the turn began.
+        until!(l.call("message_subagent", json!({ "id": reader, "text": "Look again" })).await["ok"] == true);
     });
 }
 
