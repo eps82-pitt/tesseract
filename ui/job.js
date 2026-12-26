@@ -172,28 +172,60 @@ async function loadOutput(items,done) {
   for (const item of items) item.detail = output.get(item.id) ?? '';
   done();
 }
-async function showDiff(el,project,path) {
-  const area = el.lastChild;
+async function showDiff(el) {
+  const area = el.lastChild, notable = el.closest('#files'), {project,file:{path,diff}} = el;
   if (!el.open || area.dataset.loaded) return;
+  // Only the newest reading may draw: the file or its folder can change meanwhile.
+  const read = el.read = {};
   area.dataset.loaded = 'yes';
   if (!area.firstChild) area.textContent = 'Loading…';
   try {
-    const {text,error} = await bridge.diff(project,path);
-    if (!el.isConnected) return;
+    const {text,error} = diff == null ? await bridge.diff(project,path) : {text:diff};
+    if (!el.isConnected || el.read !== read) return;
     if (error) throw new Error(error);
     if (area.source === text && area.querySelector('pre')) return;
     area.source = text;
-    if (!text) { area.textContent = 'No text changes to show.'; return; }
-    const pre = create('pre','diff');
-    for (const line of text.split(/\r?\n/)) {
-      const type = /^(@@|\+\+\+ |--- |diff )/.test(line) ? 'hint' : line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : '';
-      pre.append(create('span',type,line + '\n'));
-    }
-    area.replaceChildren(pre);
+    if (!text) area.textContent = 'No text changes to show.';
+    else if (notable) lineNotes.show(area,diffLines(text),path);
+    else area.replaceChildren(diffLines(text));
   } catch (error) {
+    if (el.read !== read) return;
     area.textContent = error.message || 'Couldn’t read this file. Reopen it to try again.';
     delete area.dataset.loaded;
   }
+  if (notable) lineNotes.place(area,path);
+}
+// Lines inside a hunk get .at: their number in the new file, or in the old one when they were removed.
+function diffLines(text) {
+  const pre = create('pre','diff');
+  let oldLine, newLine, oldLeft = 0, newLeft = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const inside = oldLeft > 0 || newLeft > 0, removed = line.startsWith('-');
+    const type = !inside && /^(@@|\+\+\+ |--- |diff )/.test(line) ? 'hint' : line.startsWith('+') ? 'plus' : removed ? 'minus' : '';
+    const row = create('span',type,line + '\n');
+    pre.append(row);
+    if (!inside) {
+      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (hunk) [oldLine,oldLeft,newLine,newLeft] = [+hunk[1],+(hunk[2] ?? 1),+hunk[3],+(hunk[4] ?? 1)];
+    } else if (!line.startsWith('\\')) {
+      row.at = {line:removed ? oldLine : newLine,removed,quote:line.slice(1)};
+      if (type !== 'plus') { oldLine++; oldLeft--; }
+      if (!removed) { newLine++; newLeft--; }
+    }
+  }
+  return pre;
+}
+const tellAbout = (id,text) => alertUser((jobs.get(id)?.title || 'Task') + ' · ' + text);
+// An error stays with its task: once another one is open, the notice names the task instead.
+async function attemptFor(id,box,action) {
+  const problem = create('p');
+  if (selected === id) write(box,'');
+  const result = await attempt(action,false,problem);
+  if (problem.textContent) {
+    if (selected === id) write(box,problem.textContent);
+    else tellAbout(id,problem.textContent);
+  }
+  return result;
 }
 let changesRequest = 0, jobRequest = 0, wtRequest = 0;
 const undoButton = create('button','','Undo changes'), undoResult = create('p','muted'), moreFiles = create('p','muted');
@@ -203,41 +235,76 @@ undoButton.hidden = true;
 undoResult.setAttribute('role','status');
 $('#scope').after(undoButton,undoResult);
 $('#files').after(moreFiles);
-function updateUndo(id) {
-  const j = jobs.get(id), active = ['running','queued'].includes(j?.status);
-  undoButton.hidden = !j?.undo || active;
-  if (undoResult.dataset.job !== id || active) write(undoResult,'');
-  undoResult.dataset.job = id;
-}
-undoButton.onclick = async () => {
-  const id = selected;
-  if (!await decide('Undo changes?','Every file that changed in this folder during the last turn goes back to how it was, your own edits in that time included. New files are deleted. Files that changed again since then stay as they are.','Undo changes')) return;
+const names = list => list.slice(0,20).join(', ') + (list.length > 20 ? ' and ' + (list.length - 20) + ' more' : '');
+async function undo(path) {
+  // What the user looks at now, not what the agent may have done by the time they confirm.
+  const id = selected, turn = shownTurn;
+  if (turn == null) return;
+  if (!await decide(path ? 'Undo changes to this file?' : 'Undo changes?',path ?
+    path + ' goes back to how it was before the last turn, your own edits in that time included. A new file is deleted. If it changed again since then, it stays as it is.' :
+    'Every file that changed in this folder during the last turn goes back to how it was, your own edits in that time included. New files are deleted. Files that changed again since then stay as they are.','Undo changes')) return;
   undoButton.disabled = true;
-  const done = await attempt(() => bridge.undoChanges(id),false,undoResult);
+  const done = await attemptFor(id,undoResult,() => bridge.undoChanges(id,path,turn));
   undoButton.disabled = false;
-  if (selected !== id || !done) return;
-  const names = list => list.slice(0,20).join(', ') + (list.length > 20 ? ' and ' + (list.length - 20) + ' more' : '');
-  write(undoResult,[done.restored + (done.restored === 1 ? ' file' : ' files') + ' put back.',
+  if (selected !== id) return;
+  if (done) write(undoResult,[done.restored + (done.restored === 1 ? ' file' : ' files') + ' put back.',
     done.kept.length && 'Left alone: ' + names(done.kept) + '.',
     done.failed.length && 'Could not be written, close them and try again: ' + names(done.failed) + '.'].filter(Boolean).join(' '));
-  showChanges(jobs.get(id));
+  turnRead = null;
+  await showChanges(jobs.get(id));
+  if (document.activeElement === document.body) $('#review').focus({preventScroll:true});
+}
+undoButton.onclick = () => undo();
+const [turnButton,allButton] = $('#change-scope').children;
+// The last turn is read once and kept until another one ends, not again on every refresh.
+let showAll = false, turnRead = null, shownTurn = null;
+turnButton.onclick = allButton.onclick = e => {
+  showAll = e.currentTarget === allButton;
+  if (!showAll) turnRead = null;
+  showChanges(jobs.get(selected));
 };
-async function showChanges({id,project,folder}) {
-  updateUndo(id);
-  const target = folder || project;
+// A combined or discarded copy is removed; its work is then in the folder it came from.
+function workFolder(j) {
+  let folder = j.folder || j.project, owner;
+  while ((owner = [...jobs.values()].find(o => o.copy?.path === folder)) && owner.copy.state !== 'open') folder = owner.copy.folder;
+  return folder;
+}
+// Without a last turn there is only the list of all changes.
+async function attemptTurn(id) {
+  try { return await bridge.turnChanges(id); }
+  catch { return null; }
+}
+async function showChanges(j) {
+  const {id,project} = j, target = workFolder(j), place = target !== project && (j.worktree ? 'branch copy' : 'its own copy');
   const request = ++changesRequest;
+  if (turnRead?.id !== id) turnRead = {id,answer:attemptTurn(id)};
   let result;
-  try { result = await bridge.changes(target); }
-  catch { /* Show the error inline only if this panel is still open. */ }
+  const turn = await turnRead.answer;
+  const byTurn = !!turn?.ok && !showAll;
+  if (byTurn) result = {isGit:true,more:turn.more,files:turn.files.map(f => ({...f,additions:f.added,deletions:f.removed}))};
+  else {
+    try { result = await bridge.changes(target); }
+    catch { /* Show the error inline only if this panel is still open. */ }
+  }
   if (request !== changesRequest || selected !== id) return;
-  const list = result?.files || [];
+  $('#change-scope').hidden = !turn?.ok;
+  turnButton.setAttribute('aria-pressed',byTurn);
+  allButton.setAttribute('aria-pressed',!byTurn);
+  shownTurn = byTurn ? turn.turn ?? null : null;
+  undoButton.hidden = shownTurn == null || !jobs.get(id)?.undo || isActive(jobs.get(id));
+  const list = result?.files || [], files = $('#files');
   write($('#total'),String(list.length + (result?.more || 0)));
   write(moreFiles,result?.more ? 'and ' + result.more + ' more' : '');
   moreFiles.hidden = !result?.more;
   write($('#scope'),!result ? 'Couldn’t load changes.' : !result.isGit ? 'This folder doesn’t track changes.' :
-    list.length ? 'Current changes across ' + (folder ? 'branch copy' : projectName(project)) :
-    folder ? 'No uncommitted changes in this branch copy.' : 'No changes in this project.');
-  renderDiffs($('#files'),target,list);
+    byTurn ? (list.length ? '' : 'No changes in the last turn.') :
+    list.length ? 'Current changes across ' + (place || projectName(project)) :
+    place ? 'No uncommitted changes in ' + (j.worktree ? 'this ' : '') + place + '.' : 'No changes in this project.');
+  // The same file has another diff and other buttons in the other list.
+  if (files.dataset.turn !== String(byTurn)) files.replaceChildren();
+  files.dataset.turn = byTurn;
+  renderDiffs(files,target,list,null,byTurn);
+  lineNotes.follow();
 }
 const resolveButton = create('button','primary','Ask the agent to resolve');
 resolveButton.type = 'button';
@@ -246,9 +313,9 @@ $('#wt-commit-merge').after(resolveButton);
 resolveButton.onclick = async () => {
   const j = jobs.get(selected), base = j.worktree.baseBranch;
   resolveButton.disabled = true;
-  const sent = await attempt(() => bridge.reply({id:j.id,files:[],text:'Merging this task into the branch "' + base + '" stopped on a conflict, and nothing was merged. ' +
+  const sent = await attemptFor(j.id,$('#wt-error'),() => bridge.reply({id:j.id,files:[],text:'Merging this task into the branch "' + base + '" stopped on a conflict, and nothing was merged. ' +
     'In this folder, merge "' + base + '" into the current branch, resolve the conflicts so that both sides keep working, run the tests and commit the merge. ' +
-    'Do not change the main project folder.'}),false,$('#wt-error'));
+    'Do not change the main project folder.'}));
   resolveButton.disabled = false;
   if (sent && selected === j.id) resolveButton.hidden = true;
 };
@@ -310,7 +377,10 @@ async function runWorktreeMerge(action) {
   let res;
   try { res = await bridge.worktree({id:j.id, action}); }
   catch (err) { res = {ok:false, error:err.message || 'Merge failed.'}; }
-  if (selected !== j.id) return;
+  if (selected !== j.id) {
+    if (!res?.ok) tellAbout(j.id,res?.error || 'Could not merge.');
+    return;
+  }
   $('#wt-merge').disabled = $('#wt-commit-merge').disabled = false;
   if (res?.needsCommit) {
     $('#wt-merge').hidden = true;
@@ -343,7 +413,10 @@ $('#wt-remove').onclick = async () => {
   let res;
   try { res = await bridge.worktree({id:j.id, action:'remove'}); }
   catch (err) { res = {ok:false, error:err.message || 'Could not remove copy.'}; }
-  if (selected !== j.id) return;
+  if (selected !== j.id) {
+    if (!res?.ok) tellAbout(j.id,res?.error || 'Could not remove branch copy.');
+    return;
+  }
   if (res?.needsConfirm) {
     const parts = [];
     if (res.uncommitted > 0) parts.push(res.uncommitted + (res.uncommitted === 1 ? ' uncommitted change' : ' uncommitted changes'));
@@ -351,40 +424,129 @@ $('#wt-remove').onclick = async () => {
     if (res.ignored > 0) parts.push('files that Git ignores');
     const detail = 'This branch copy holds ' + (parts.join(' and ') || 'unsaved work') + '. Removing it deletes only the copy folder; the Git branch will be kept.';
     if (!await decide('Remove branch copy?', detail, 'Remove copy')) return;
-    res = await attempt(() => bridge.worktree({id:j.id, action:'confirmRemove'}), false, $('#wt-error'));
+    res = await attemptFor(j.id, $('#wt-error'), () => bridge.worktree({id:j.id, action:'confirmRemove'}));
   } else if (!res?.ok) {
     write($('#wt-error'), res?.error || 'Could not remove branch copy.');
     return;
   }
   if (res?.ok) await refresh();
 };
-function renderDiffs(parent,project,list,checkbox) {
+function renderDiffs(parent,project,list,checkbox,canUndo) {
   sync(parent,list,f => f.path,f => {
     const el = detail();
     el.firstChild.prepend(icon('file'));
     el.firstChild.append(create('span','plus'),create('span','minus'));
-    el.ontoggle = () => showDiff(el,project,f.path);
-    if (!checkbox) return el;
-    const row = create('div','patch');
-    row.append(checkbox(f.path),el);
+    el.ontoggle = () => showDiff(el);
+    if (!checkbox && !canUndo) return el;
+    const row = create('div',canUndo ? 'patch undoable' : 'patch');
+    if (canUndo) {
+      const button = create('button','','Undo');
+      button.type = 'button';
+      button.setAttribute('aria-label','Undo ' + f.path);
+      button.onclick = () => undo(f.path);
+      row.append(el,button);
+    } else row.append(checkbox(f.path),el);
     return row;
   },(row,f) => {
-    const el = checkbox ? row.lastChild : row;
+    const el = checkbox ? row.lastChild : canUndo ? row.firstChild : row;
+    el.file = f;
+    el.project = project;
+    if (canUndo) row.lastChild.hidden = shownTurn == null || isActive(jobs.get(selected));
     const head = el.firstChild;
     head.title = f.path + ' · ' + f.status;
     write(head.querySelector('.label'),f.path);
     write(head.querySelector('.plus'),f.additions == null ? '' : '+' + f.additions);
     write(head.querySelector('.minus'),f.deletions == null ? '' : '−' + f.deletions);
-    const revision = [f.status,f.additions,f.deletions].join('/');
+    const revision = [project,f.status,f.additions,f.deletions].join('/');
     // The same counts can hide a different edit, so a diff is read again each time.
     if (el.revision !== revision || el.lastChild.dataset.loaded) {
       el.revision = revision;
       delete el.lastChild.dataset.loaded;
-      if (el.open) showDiff(el,project,f.path);
+      el.read = null;
+      showDiff(el);
     }
   });
 }
-const roleName = j => [j.role && (j.role === 'manager' ? 'Manager' : 'Worker'),j.team].filter(Boolean).join(' · ');
+const roleName = j => [j.role && ({manager:'Manager',reviewer:'Reviewer'}[j.role] || 'Worker'),j.team].filter(Boolean).join(' · ');
+const compact = new Intl.NumberFormat('en',{notation:'compact',maximumSignificantDigits:3});
+const tokenText = n => n ? compact.format(n).replace('K','k') + ' tokens' : '';
+const took = ms => ms < 60000 ? Math.max(1,Math.round(ms/1000)) + ' s' : Math.round(ms/60000) + ' min';
+const facts = j => [tokenText((j.usage?.input || 0) + (j.usage?.output || 0)),j.ended && took(date(j.ended) - date(j.started))].filter(Boolean).join(' · ');
+const costText = n => !(n > 0) ? '' : n < .01 ? '<$0.01' : '$' + n.toFixed(2);
+const contextUse = j => j.context?.size > 0 && j.context.used > 0 ? Math.min(100,Math.round(j.context.used/j.context.size*100)) : 0;
+function showFacts(j,loading) {
+  const [numbers,cost,context] = $('#facts').children, used = contextUse(j);
+  // A subagent also shows how long it worked, like its card.
+  write(numbers,j.role ? facts(j) : tokenText((j.usage?.input || 0) + (j.usage?.output || 0)));
+  write(cost,costText(j.usage?.costUsd));
+  write(context,used < 50 ? '' : 'Context ' + used + '%');
+  context.classList.toggle('high',used >= 85);
+  $('#facts').hidden = loading || !$('#facts').textContent;
+}
+const isActive = j => j.status === 'running' || j.status === 'queued';
+const copyLabel = j => j.copy?.state !== 'open' ? '' : isActive(j) ? 'Own copy' : 'Not combined';
+let copyDone = null;
+function showCopy(j) {
+  const label = copyLabel(j);
+  if (isActive(j)) copyDone = null;
+  const state = label || {combined:'Combined',discarded:'Discarded'}[j.copy?.state] || '';
+  $('#copy').hidden = !state;
+  write($('#copy-state'),state);
+  $('#copy .wt-actions').hidden = label !== 'Not combined';
+  if (copyDone !== j.id) write($('#copy-result'),'');
+}
+async function combine(discard) {
+  const id = selected, buttons = $('#copy .wt-actions').children;
+  if (discard && !await decide('Discard this copy?','The changes this agent made in its own copy are deleted.','Discard')) return;
+  for (const b of buttons) b.disabled = true;
+  const done = await attemptFor(id,$('#copy-error'),() => bridge.combine(discard ? {id,discard:true} : {id}));
+  for (const b of buttons) b.disabled = false;
+  if (selected !== id || !done) return;
+  copyDone = id;
+  write($('#copy-result'),discard ? '' : [amount(done.files.length,'file') + ' combined.',
+    done.conflicts.length && 'Resolve the conflicts in ' + names(done.conflicts) + '.',
+    done.ignored?.length && 'Not brought over: ' + names(done.ignored) + '.'].filter(Boolean).join(' '));
+  await loadTask(id,true);
+  if (selected === id && document.activeElement === document.body) $('#review').focus({preventScroll:true});
+}
+$('#copy-combine').onclick = () => combine(false);
+$('#copy-discard').onclick = () => combine(true);
+let shownCheck;
+function showCheck(j) {
+  const c = shownCheck = j.check, bad = c?.state === 'failed' || c?.state === 'timeout';
+  $('#check').hidden = !c;
+  if (!c) return;
+  const state = $('#check-state'), tone = {running:'running',passed:'done',stopped:'stopped'}[c.state] || 'failed';
+  if (state.dataset.state !== c.state) {
+    state.dataset.state = c.state;
+    state.className = 'state ' + tone;
+    state.replaceChildren(icon(tone === 'stopped' ? 'stop' : tone),{running:'Checking…',passed:'Checks passed',failed:'Checks failed',
+      timeout:'Checks took too long',stopped:'Checks stopped'}[c.state] || 'Checks failed');
+  }
+  state.title = c.command || '';
+  write($('#check-note'),c.state === 'running' ? '' : [c.ms && took(c.ms),c.flaky && 'after a retry'].filter(Boolean).join(' · '));
+  $('#check-stop').hidden = c.state !== 'running';
+  $('#check-send').hidden = !bad || isActive(j) || !canSend(j);
+  const tests = c.testsChanged || [];
+  write($('#check-tests'),tests.length ? 'Tests changed: ' + names(tests) : '');
+  $('#check-output').hidden = !c.output;
+  write($('#check-output pre'),c.output || '');
+}
+// The end of the output is what matters.
+$('#check-output').ontoggle = () => { const pre = $('#check-output pre'); pre.scrollTop = pre.scrollHeight; };
+$('#check-stop').onclick = async e => {
+  const button = e.currentTarget, id = selected;
+  button.disabled = true;
+  await attemptFor(id,$('#check-error'),() => bridge.stopCheck(id));
+  button.disabled = false;
+};
+$('#check-send').onclick = async e => {
+  const button = e.currentTarget, id = selected, {state,command,output = ''} = shownCheck;
+  button.disabled = true;
+  await attemptFor(id,$('#check-error'),() => bridge.reply({id,files:[],text:['The checks ' + (state === 'timeout' ? 'took too long' : 'failed') + ': ' + command,
+    output.trim(),'Fix the cause. Do not weaken the checks.'].filter(Boolean).join('\n\n')}));
+  button.disabled = false;
+};
 function updateFamilyLinks(j) {
   const parentSec = $('#parent-link');
   const parentJob = j.parentId && j.parentId !== j.id ? jobs.get(j.parentId) : null;
@@ -448,7 +610,9 @@ function review(j, loading = false) {
   updateHeading(j,loading);
   stateLabel($('#status'),j);
   write($('#elapsed'),idle(j) || age(j));
+  showFacts(j,loading);
   updateFamilyLinks(j);
+  if (loading) $('#check').hidden = $('#plan').hidden = $('#copy').hidden = true;
   $('#stall-warning').hidden = !j.stuck || !!j.need || loading;
   if (j.stuck) write($('#stall-warning span'),j.stuck.message);
   const need = needsYou(j) && j.need;
@@ -478,7 +642,7 @@ function review(j, loading = false) {
       waitBtn.type = 'button';
       waitBtn.disabled = !need.resetsAt;
       waitBtn.onclick = async () => {
-        const res = await attempt(() => bridge.limitChoice({id:j.id, choice:'wait'}), false, $('#limit-error'));
+        const res = await attemptFor(j.id, $('#limit-error'), () => bridge.limitChoice({id:j.id, choice:'wait'}));
         if (res?.ok) refresh();
       };
       const anotherBtn = create('button', '', 'Use another model');
@@ -487,7 +651,7 @@ function review(j, loading = false) {
         if (!data.projects.some(p => p.path === j.project)) return write($('#limit-error'),'Open this project folder again to use another model.');
         if ((promptBox.value || attachments.composer.active()) &&
             !await decide('Replace your draft?', 'This task’s prompt will replace the text in the composer.', 'Replace')) return;
-        const res = await attempt(() => bridge.limitChoice({id:j.id, choice:'another'}), false, $('#limit-error'));
+        const res = await attemptFor(j.id, $('#limit-error'), () => bridge.limitChoice({id:j.id, choice:'another'}));
         if (!res?.ok) return;
         if (await chooseProject(res.project || j.project, 'tasks')) {
           attachments.composer.sent(attachments.composer.ids());
@@ -500,7 +664,7 @@ function review(j, loading = false) {
       const stopBtn = create('button', '', 'Stop');
       stopBtn.type = 'button';
       stopBtn.onclick = async () => {
-        const res = await attempt(() => bridge.limitChoice({id:j.id, choice:'stop'}), false, $('#limit-error'));
+        const res = await attemptFor(j.id, $('#limit-error'), () => bridge.limitChoice({id:j.id, choice:'stop'}));
         if (res?.ok) refresh();
       };
       limitActions.append(waitBtn, anotherBtn, stopBtn);
@@ -512,10 +676,12 @@ function review(j, loading = false) {
   const reply = $('#reply');
   const wasHidden = reply.hidden;
   reply.hidden = !canSend(j);
+  lineNotes.allow(canSend(j));
   if (wasHidden && !reply.hidden && message.value) grow(message);
   $('#message').placeholder = need ? 'Write your reply' : j.status === 'running' ? 'Send a message while it works' : 'Send a message';
   $('#message').setAttribute('aria-label',$('#message').placeholder);
   const queued = j.status === 'queued';
+  $('#continue').hidden = !j.interrupted || isActive(j) || !canSend(j);
   $('#retry').hidden = !['failed','stopped'].includes(j.status);
   $('#task-menu').hidden = !['done','failed','stopped','needs-you'].includes(j.status);
   $('#stop').hidden = j.status !== 'running' && !queued;
@@ -531,6 +697,10 @@ function review(j, loading = false) {
   markdown($('#result'),queued ? preview(j) : j.result || preview(j));
   showConversation(j,jobSearch.value);
   showSteps(j.steps);
+  showCheck(j);
+  showCopy(j);
+  $('#plan').hidden = !j.plan?.text;
+  markdown($('#plan div'),j.plan?.text || '');
 }
 $('#stall-warning button').onclick = () => {
   allSteps = true;
@@ -567,14 +737,20 @@ async function loadTask(id,shown = false) {
   }
   review(full);
 }
+const progress = j => JSON.stringify([j.status,j.lastActivity,j.result,j.need?.text,j.check?.state,j.check?.at,j.plan?.at,j.copy?.state,
+  j.usage,j.context,j.interrupted]);
 function updateTask(previous) {
   const j = jobs.get(selected);
   if (!j || j === previous) return;
+  if (previous && (isActive(previous) && !isActive(j) || JSON.stringify(previous.undo) !== JSON.stringify(j.undo))) turnRead = null;
+  if (isActive(j)) {
+    undoButton.hidden = true;
+    if (previous && !isActive(previous)) write(undoResult,'');
+  }
   if (j.status === 'running') {
     ++jobRequest;
     review(j);
-  } else if (j.status !== previous?.status || j.lastActivity !== previous.lastActivity ||
-      j.result !== previous.result || j.need?.text !== previous.need?.text) {
+  } else if (!previous || progress(j) !== progress(previous)) {
     loadTask(selected,$('#loading').hidden);
   }
 }
@@ -589,6 +765,16 @@ function clearPanel() {
   $('#original-prompt').open = false;
   $('#original-prompt').hidden = true;
   write($('#original-prompt p'),'');
+  lineNotes.close();
+  $('#plan').open = $('#check-output').open = false;
+  $('#plan').hidden = $('#check').hidden = $('#copy').hidden = $('#change-scope').hidden = true;
+  copyDone = turnRead = shownTurn = null;
+  undoButton.hidden = true;
+  write(undoResult,'');
+  // A call for the task just left may still run; the next task's buttons don't wait for it.
+  for (const button of [undoButton,resolveButton,$('#check-stop'),$('#check-send'),$('#continue'),...$('#copy .wt-actions').children]) button.disabled = false;
+  write($('#check-error'),'');
+  write($('#copy-error'),'');
   $('#files').replaceChildren();
   $('#message').value = '';
   $('#worktree-bar').hidden = true;
@@ -603,6 +789,7 @@ function openTask(id) {
   const j = jobs.get(id);
   if (!j) return;
   welcomeView.hide();
+  settingsView.close();
   if (selected !== id) {
     rows.get(selected)?.setAttribute('aria-pressed',false);
     clearPanel();
@@ -613,6 +800,7 @@ function openTask(id) {
     $('#author').replaceChildren(mark(j.agent));
     $('#message').value = drafts.get(id) || '';
     attachments.reply.render();
+    lineNotes.render();
     $('#total').textContent = '';
     $('#scope').textContent = 'Loading…';
     const ed = editorInfo();
@@ -647,9 +835,16 @@ $('#open').onclick = () => {
   const j = jobs.get(selected);
   if (!j) return;
   const ed = editorInfo();
-  attempt(() => bridge.openIn(j.folder || j.project, ed.id));
+  attempt(() => bridge.openIn(workFolder(j), ed.id));
 };
 $('#stop').onclick = () => attempt(() => bridge.stop(selected));
+$('#continue').onclick = async e => {
+  const button = e.currentTarget, id = selected;
+  button.disabled = true;
+  const sent = await attemptFor(id,attachments.reply.error,() => bridge.reply({id,files:[],text:'Continue where you stopped. Check first what is already done.'}));
+  button.disabled = false;
+  if (sent && selected === id) ($('#reply').hidden ? $('#close') : message).focus();
+};
 $('#retry').onclick = async () => {
   const id = selected;
   const job = await attempt(() => bridge.job(id));
@@ -685,13 +880,20 @@ function canSend(j) {
 $('#reply').onsubmit = async event => {
   event.preventDefault();
   const id = selected, text = message.value.trim();
-  if (!text || sending.has(id) || attachments.reply.pending() || !canSend(jobs.get(id))) return;
+  if (sending.has(id) || attachments.reply.pending() || !canSend(jobs.get(id))) return;
+  // A note that is still being typed goes along.
+  lineNotes.close();
+  const notes = lineNotes.list(id);
+  if (!text && !notes.length) return;
   sending.add(id);
   const files = attachments.reply.ids();
-  const result = await attempt(() => bridge.reply({id,text,files}),false,attachments.reply.error);
+  const result = await attemptFor(id,attachments.reply.error,() => bridge.reply({id,text:[text,...notes.map(lineNotes.text)].filter(Boolean).join('\n\n'),files}));
   sending.delete(id);
-  if (result?.ok) attachments.reply.sent(files,id);
-  if (result?.ok && drafts.get(id)?.trim() === text) {
+  if (result?.ok) {
+    attachments.reply.sent(files,id);
+    lineNotes.sent(id,notes);
+  }
+  if (result?.ok && (drafts.get(id) || '').trim() === text) {
     drafts.delete(id);
     saveMap('replies',drafts);
     if (id === selected) {

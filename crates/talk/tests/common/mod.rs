@@ -27,6 +27,7 @@ pub fn rows(input: &mut UnboundedReceiver<Vec<u8>>) -> Vec<Value> {
 
 pub struct Setup {
     pub mode: &'static str,
+    pub cwd: Option<String>,
     pub read_only: bool,
     pub everything: bool,
     pub session: Option<String>,
@@ -41,7 +42,7 @@ pub struct Setup {
 }
 impl Default for Setup {
     fn default() -> Self {
-        Setup { mode: "", read_only: false, everything: false, session: None, server: false, settings: None, files: vec![], usage: None,
+        Setup { mode: "", cwd: None, read_only: false, everything: false, session: None, server: false, settings: None, files: vec![], usage: None,
             instruction: None, secret: None, rules: Some(Default::default()) }
     }
 }
@@ -77,7 +78,7 @@ pub fn start(agent: &str, setup: Setup) -> Agent {
             blocked: Rc::new(move |id| slot.get().and_then(Weak::upgrade).unwrap().blocked(id)) })
     } else {
         let (rules, saved, instruction) = (setup.rules.clone(), setup.rules, setup.instruction);
-        Talk::new(TalkOptions { agent: agent.into(), name: agents::name(agent).unwrap().into(), stdin: stdin.clone(), cwd: CWD.into(),
+        Talk::new(TalkOptions { agent: agent.into(), name: agents::name(agent).unwrap().into(), stdin: stdin.clone(), cwd: setup.cwd.unwrap_or_else(|| CWD.into()),
             session: setup.session, settings: setup.settings.unwrap_or_else(|| json!({ "sandbox": "workspace-write", "ask": true })),
             server: setup.server.then(|| json!({ "name": "tesseract" })), read_only: setup.read_only, everything: setup.everything,
             can_read_instruction: instruction.map(|known| Box::new(move |file: &str| file == known) as _),

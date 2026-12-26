@@ -58,9 +58,9 @@ fn restores_edits_deletions_renames_and_new_files_and_leaves_git_alone() {
         let index = root.git(&["ls-files", "-s"]);
         assert_eq!(undo.after("t1", root.text()).await, Some(11));
         let all = ["a", "a/b", "bin", "committed", "edited", "gone/deep", "neu ü 新.txt", "new name", "new/folder/file", "old name", "staged"];
-        assert_eq!(undo.restore("t1", root.text()).await, Ok(done(&all, &[])));
+        assert_eq!(undo.restore("t1", root.text(), None, None).await, Ok(done(&all, &[])));
         assert_eq!((root.git(&["rev-parse", "HEAD"]), root.git(&["ls-files", "-s"])), (head, index));
-        assert_eq!(undo.restore("t1", root.text()).await, Ok(done(&[], &[])), "a second time does nothing");
+        assert_eq!(undo.restore("t1", root.text(), None, None).await, Ok(done(&[], &[])), "a second time does nothing");
     });
     for (file, data) in [("edited", "the user's edit\n"), ("neu ü 新.txt", "untracked\n"), ("staged", "unstaged\n"), ("old name", "same content\n"),
         ("gone/deep", "gone\n"), ("a", "file\n"), ("committed", "a\n")] {
@@ -88,7 +88,7 @@ fn files_changed_since_the_turn_are_left_alone() {
         root.write("deleted", "user\n");
         root.write("own", "user\n");
         delete(&root, "removed");
-        assert_eq!(undo.restore("t", root.text()).await, Ok(done(&["agent", "new"], &["both", "deleted", "new edited", "removed"])));
+        assert_eq!(undo.restore("t", root.text(), None, None).await, Ok(done(&["agent", "new"], &["both", "deleted", "new edited", "removed"])));
     });
     for file in ["both", "new edited", "deleted", "own"] {
         assert_eq!(read(&root, file), b"user\n", "{file}");
@@ -108,7 +108,7 @@ fn files_that_were_ignored_before_are_never_deleted() {
         assert!(undo.before("t", root.text()).await);
         root.write(".gitignore", "log\n");
         assert_eq!(undo.after("t", root.text()).await, Some(4));
-        assert_eq!(undo.restore("t", root.text()).await, Ok(done(&[".gitignore"], &["a.env", "log", "private/notes"])));
+        assert_eq!(undo.restore("t", root.text(), None, None).await, Ok(done(&[".gitignore"], &["a.env", "log", "private/notes"])));
     });
     assert_eq!(read(&root, ".gitignore"), b"/private\n*.env\n");
     for file in ["private/notes", "a.env", "log"] {
@@ -132,7 +132,7 @@ fn line_endings_come_back_with_every_autocrlf_setting() {
             root.write("lf", "a\nc\n");
             root.write("crlf", "a\r\nc\r\n");
             assert_eq!(undo.after("t", root.text()).await, Some(2), "{setting}");
-            assert_eq!(undo.restore("t", root.text()).await, Ok(done(&["crlf", "lf"], &[])), "{setting}");
+            assert_eq!(undo.restore("t", root.text(), None, None).await, Ok(done(&["crlf", "lf"], &[])), "{setting}");
         });
         assert_eq!((read(&root, "lf"), read(&root, "crlf")), (b"a\nb\n".to_vec(), b"a\r\nb\r\n".to_vec()), "{setting}");
     }
@@ -157,12 +157,12 @@ fn nothing_is_written_through_a_junction_or_over_a_locked_file() {
         let mut rights = std::fs::metadata(&locked).unwrap().permissions();
         rights.set_readonly(true);
         std::fs::set_permissions(&locked, rights.clone()).unwrap();
-        let result = undo.restore("t", root.text()).await.unwrap();
+        let result = undo.restore("t", root.text(), None, None).await.unwrap();
         assert_eq!((result.restored, result.kept, result.failed), (vec!["free".to_string()], vec!["dir/file".to_string()], vec!["locked".to_string()]));
         #[allow(clippy::permissions_set_readonly_false)]
         rights.set_readonly(false);
         std::fs::set_permissions(&locked, rights).unwrap();
-        assert_eq!(undo.restore("t", root.text()).await, Ok(done(&["locked"], &["dir/file"])), "a second try finishes it");
+        assert_eq!(undo.restore("t", root.text(), None, None).await, Ok(done(&["locked"], &["dir/file"])), "a second try finishes it");
     });
     assert_eq!(std::fs::read(other.path().join("file")).unwrap(), b"agent\n");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count(), 0);
@@ -178,7 +178,7 @@ fn no_saved_state_for_other_folders_or_big_new_files_and_old_ones_are_swept() {
         assert!(!undo.before("t", plain.text()).await);
         assert!(!undo.before("../t", root.text()).await);
         assert_eq!(undo.after("t", root.text()).await, None);
-        assert!(undo.restore("t", root.text()).await.is_err());
+        assert!(undo.restore("t", root.text(), None, None).await.is_err());
         assert!(undo.before("one", root.text()).await && undo.before("two", root.text()).await);
         root.write("a", "b");
         assert_eq!(undo.after("one", root.text()).await, Some(1));

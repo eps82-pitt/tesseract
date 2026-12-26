@@ -161,7 +161,7 @@ impl Requests {
     fn next(&self) {
         let need = self.pending.borrow_mut().first_mut().map_or(Value::Null, |p| {
             let (me, id) = (self.me.clone(), p.need["id"].clone());
-            p.timer.get_or_insert_with(|| Timer::after(self.wait, move || {
+            p.timer.get_or_insert_with(|| Timer::awake(self.wait, move || {
                 if let Some(me) = me.upgrade() {
                     me.settle(&id, Some("timeout"));
                 }
@@ -227,7 +227,7 @@ pub struct ApprovalOptions {
     pub show: Rc<dyn Fn(Value)>,
     /// Gets the ID of a tool call that was refused.
     pub blocked: Rc<dyn Fn(&str)>,
-    /// How long a request waits for the user: 15 minutes unless a test says otherwise.
+    /// How long a request waits for the user while the computer is awake: 15 minutes unless a test says otherwise.
     pub wait: Option<Duration>,
     /// How long Claude may take to go on after its background work: 30 seconds.
     pub grace: Option<Duration>,

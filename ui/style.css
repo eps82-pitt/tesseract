@@ -343,15 +343,21 @@ header {border-bottom:1px solid var(--line); padding-top:18px; max-height:34%; o
 .meta>.glyph,.meta>i:not(#author) .glyph {width:14px; height:14px}
 #author .mark {width:21px; height:21px}
 #title {margin:12px 0 9px; white-space:pre-line; overflow-wrap:anywhere}
+body:has(#settings-view:not([hidden]))>aside {display:none}
 #title.long {font-size:1rem; font-weight:500; line-height:1.45}
-#elapsed {font-size:var(--sm); display:flex; align-items:center; gap:9px}
-#elapsed::before {content:""; width:3px; height:3px; border-radius:50%; background:var(--subtle)}
+:is(#elapsed,#facts) {font-size:var(--sm); display:flex; align-items:center; gap:9px}
+:is(#elapsed,#facts)::before {content:""; width:3px; height:3px; border-radius:50%; background:var(--subtle)}
+#facts>span:not(:empty)~span:not(:empty)::before {content:"·"; margin-right:9px}
+#facts>span:empty {display:none}
+#context.high {color:var(--attention)}
+header .meta:last-child {flex-wrap:wrap; row-gap:2px}
 #review {overflow:auto; flex:1; padding:0 var(--gutter) 26px; overflow-wrap:anywhere}
 #review section {margin-top:22px}
 #review h2,#approval h2 {margin-bottom:10px; font-size:1.12rem}
-#original-prompt {margin-top:10px}
-#original-prompt summary {padding:5px 0; gap:5px}
-#original-prompt[open] .glyph {transform:rotate(90deg)}
+:is(#original-prompt,#plan) {margin-top:10px}
+:is(#original-prompt,#plan,#check-output) summary {padding:5px 0; gap:5px}
+:is(#original-prompt,#plan,#check-output)[open]>summary>.glyph {transform:rotate(90deg)}
+#plan .markdown {margin-top:5px; font-size:var(--mid)}
 #original-prompt p {white-space:pre-wrap; margin-top:5px}
 #result,#question p,#approval p {line-height:1.57}
 :is(#result,.markdown)>*+* {margin-top:10px}
@@ -376,6 +382,20 @@ details[open]>summary>.glyph:nth-child(2),details[open]>summary>.glyph:nth-child
 .diff .hint {color:var(--muted)}
 .diff .plus {background:var(--add)}
 .diff .minus {background:var(--del)}
+.diff>[role=button] {cursor:pointer}
+.diff>[role=button]:hover {box-shadow:inset 3px 0 var(--muted)}
+/* Stays in view while the lines around it scroll sideways. */
+.note-form {
+  position:sticky; left:0; margin:4px 0; padding:8px 10px; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px;
+  background:var(--pane); border-block:1px solid var(--edge); white-space:normal; font:var(--mid)/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;
+}
+.note-form textarea {flex:1 0 100%; max-height:20vh; padding:7px 9px; background:var(--field); border:1px solid var(--edge); border-radius:7px}
+.note-form textarea:focus-visible {outline:none!important; border-color:var(--muted)}
+.note-form button {padding:5px 11px; font-size:var(--sm)}
+#change-scope {display:flex; gap:4px; margin-bottom:10px}
+#change-scope button {padding:5px 10px; font-size:var(--sm); color:var(--muted)}
+#change-scope button[aria-pressed=true] {background:var(--active); color:var(--text); font-weight:600}
+#scope:empty {display:none}
 #steps summary {gap:12px}
 #steps summary>.glyph {order:2; width:14px}
 #steps time {width:5.1em; flex:none; color:var(--subtle)}
@@ -557,6 +577,10 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 .patch+.patch {border-top:1px solid var(--line)}
 .patch input {width:16px; height:16px; margin:10px 0 0 3px; accent-color:var(--text); cursor:pointer}
 .patch .detail {margin-left:-24px}
+.undoable {display:block; position:relative}
+.undoable .detail {margin-left:0}
+.undoable summary {padding-right:62px}
+.undoable>button {position:absolute; top:4px; right:0; padding:4px 9px; font-size:var(--sm); color:var(--muted)}
 #publish {display:grid; gap:8px; flex:none}
 #commit-message {width:100%; background:var(--field); border:1px solid var(--edge); border-radius:10px; padding:9px 11px}
 #checked {margin-right:auto}
@@ -652,21 +676,24 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 #job-search-status:empty { display:none }
 
 /* Task branch / worktree bar in task panel */
-#worktree-bar {
+:is(#worktree-bar,#check,#copy) {
   padding:12px 14px; background:var(--hover); border:1px solid var(--line);
   border-radius:11px; display:grid; gap:8px; font-size:var(--sm);
 }
-#worktree-bar .wt-head { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
-#worktree-bar .wt-head .glyph { width:15px; height:15px; color:var(--muted) }
+:is(#worktree-bar,#check,#copy) .wt-head { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
+:is(#worktree-bar,#copy) .wt-head .glyph { width:15px; height:15px; color:var(--muted) }
 #wt-branch { font-family:"Cascadia Mono",Consolas,monospace; font-size:var(--sm); overflow-wrap:anywhere }
 #wt-status { margin-left:auto }
-#worktree-bar .wt-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
-#worktree-bar .wt-actions button { padding:5px 10px; font-size:var(--sm); background:var(--active); color:var(--text); border-radius:7px }
-#worktree-bar .wt-actions button.primary { background:var(--text); color:var(--ground) }
-#worktree-bar .wt-actions button:hover:not(:disabled) { background:var(--edge) }
-#worktree-bar .wt-actions button.primary:hover:not(:disabled) { background:color-mix(in srgb,var(--text) 86%,var(--ground)) }
-#worktree-bar .wt-actions button .glyph { width:14px; height:14px }
-#wt-error:empty { display:none }
+:is(#worktree-bar,#check,#copy) .wt-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
+:is(#worktree-bar,#check,#copy) .wt-actions button { padding:5px 10px; font-size:var(--sm); background:var(--active); color:var(--text); border-radius:7px }
+:is(#worktree-bar,#check,#copy) .wt-actions button.primary { background:var(--text); color:var(--ground) }
+:is(#worktree-bar,#check,#copy) .wt-actions button:hover:not(:disabled) { background:var(--edge) }
+:is(#worktree-bar,#check,#copy) .wt-actions button.primary:hover:not(:disabled) { background:color-mix(in srgb,var(--text) 86%,var(--ground)) }
+:is(#worktree-bar,#check,#copy) .wt-actions button .glyph { width:14px; height:14px }
+:is(#wt-error,#copy-result,#check-tests):empty { display:none }
+#check .wt-actions { margin-left:auto }
+#check-stop .glyph svg { fill:currentColor; stroke-width:0 }
+#check pre { margin-top:5px; max-height:36vh }
 
 /* Approval and limit controls */
 #approval { display:flex; flex-direction:column; max-height:42vh; overflow-wrap:anywhere }

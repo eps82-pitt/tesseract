@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
-const MAX_LISTED: usize = 1000;
-const MAX_DIFF: usize = 200 * 1024;
+pub(crate) const MAX_LISTED: usize = 1000;
+pub(crate) const MAX_DIFF: usize = 200 * 1024;
 /// Hooks may format or test the whole project.
 const COMMIT_SECONDS: u64 = 600;
 const NOT_INSTALLED: &str = "Git is not installed. Install it from git-scm.com, then restart Tesseract.";
@@ -127,7 +127,7 @@ struct Branch {
 pub struct Git {
     env: Env,
 }
-const DIFF: [&str; 6] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--relative"];
+pub(crate) const DIFF: [&str; 6] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--relative"];
 
 impl Git {
     pub fn new(env: Env) -> Rc<Self> {
@@ -158,6 +158,21 @@ impl Git {
             Err(e) => Err([e.stderr, e.stdout].into_iter().find(|t| !t.is_empty()).unwrap_or("Git could not complete the request.".into())),
         }
     }
+    /// Merges three commits without touching any folder: the merged tree and the files with conflicts.
+    pub(crate) async fn merge_tree(&self, root: &str, base: &str, ours: &str, theirs: &str, timeout: Duration) -> Result<(String, Vec<String>), String> {
+        let base = format!("--merge-base={base}");
+        let (file, args, env) = self.prepare(root, &["merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", &base, ours, theirs])?;
+        let options = ToolOptions { env, cwd: root.into(), timeout, max: 16 * 1024 * 1024, input: None };
+        let (out, conflict) = match run_bytes(&file, &args, options).await {
+            Ok(out) => (String::from_utf8_lossy(&out.stdout).into_owned(), false),
+            // 1 means that there are conflicts. Everything else is a real error.
+            Err(e) if e.code == "1" && !e.stdout.is_empty() => (e.stdout, true),
+            Err(e) => return Err(format!("Git could not merge the files. {}", limit_to(e.stderr.trim(), 300)).trim().into()),
+        };
+        let mut parts = out.split('\0').filter(|p| !p.is_empty()).map(String::from);
+        let (tree, files) = (parts.next().ok_or("Git could not merge the files.")?, parts.collect::<Vec<_>>());
+        if conflict && files.is_empty() { Err("Git found a conflict but not in which file.".into()) } else { Ok((tree, files)) }
+    }
     async fn run(&self, root: &str, args: &[&str]) -> Result<String, String> {
         self.run_with(root, args, None, 10).await
     }
@@ -166,13 +181,12 @@ impl Git {
         self.run(root, args).await.map(|t| t.trim().to_string()).unwrap_or_default()
     }
     /// The start of a diff. Git ends with 1 when there are differences, and is stopped once there is enough to show.
-    async fn patch(&self, root: &str, args: &[&str]) -> Result<String, String> {
+    pub(crate) async fn patch(&self, root: &str, args: &[&str], max: usize) -> Result<String, String> {
         let (file, args, env) = self.prepare(root, args)?;
         let mut git = launch(&file, &args, Path::new(root), &env)?;
         git.stdin.end();
         let mut stderr = git.stderr;
         tokio::task::spawn_local(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
-        let max = MAX_DIFF + 4;
         let work = async {
             let mut out = vec![];
             git.stdout.take(max as u64).read_to_end(&mut out).await.map_err(|e| e.to_string())?;
@@ -482,7 +496,7 @@ impl Git {
         } else {
             args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-index", "--", "/dev/null", &name];
         }
-        let text = self.patch(root, &args).await.ok()?;
+        let text = self.patch(root, &args, MAX_DIFF + 4).await.ok()?;
         Some(limit_to(&text, MAX_DIFF).into())
     }
 }

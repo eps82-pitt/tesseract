@@ -175,26 +175,41 @@ fn only_tesseracts_own_tools_run_without_asking() {
 fn automatic_edits_stay_below_the_project_folder() {
     local(async {
         let settings = json!({ "autoEdits": true });
-        let a = start("kimi", Setup { settings: Some(settings.clone()), ..Default::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let cwd = root.to_str().unwrap().to_string();
+        let a = start("kimi", Setup { settings: Some(settings.clone()), cwd: Some(cwd.clone()), ..Default::default() });
         let edit = |a: &Agent, paths: &[&str], more: Value| {
             let mut call = json!({ "toolCallId": "e", "kind": "edit", "title": "Edit",
                 "locations": paths.iter().map(|p| json!({ "path": p })).collect::<Vec<_>>() });
             base::js::assign(&mut call, more);
             a.answer(permission(a, call))
         };
-        for inside in [&["a.txt"][..], &["C:\\dev\\demo\\src\\a.txt", "/c:/DEV/demo/b"], &["src/../a", "..a/b"]] {
+        let at = |end: &str| format!("{cwd}{end}");
+        for inside in [&["a.txt"][..], &[&at("\\src\\a.txt"), &format!("/{}/b", cwd.replace('\\', "/").to_uppercase())], &["src/../a", "..a/b"]] {
             assert_eq!(edit(&a, inside, json!({})), "yes", "{inside:?}");
         }
-        for outside in [&[][..], &["."], &["", "a"], &["../a"], &["a", "C:\\dev\\demo2\\a"], &["D:\\dev\\demo\\a"], &["src/../../x"], &["\\\\host\\share\\a"]] {
+        for outside in [&[][..], &["."], &["", "a"], &["../a"], &["a", &at("2\\a")], &["D:\\dev\\demo\\a"], &["src/../../x"], &["\\\\host\\share\\a"]] {
             assert_eq!(edit(&a, outside, json!({})), "", "{outside:?}");
         }
-        for guarded in [&[".git/hooks/pre-commit"][..], &["a", "src/.CLAUDE/settings.json"], &["C:\\dev\\demo\\.Git\\config"], &[".claude./x"], &["a/.git /x"], &[".git"],
+        for guarded in [&[".git/hooks/pre-commit"][..], &["a", "src/.CLAUDE/settings.json"], &[&at("\\.Git\\config")], &[".claude./x"], &["a/.git /x"], &[".git"],
             &["src/../.claude/x"], &["CLAUDE~1/settings.json"], &[".git::$INDEX_ALLOCATION/x"]] {
             assert_eq!(edit(&a, guarded, json!({})), "", "{guarded:?}");
         }
         assert_eq!(edit(&a, &[".gitignore", ".github/a.yml"], json!({})), "yes");
         assert_eq!(edit(&a, &["a"], json!({ "kind": "delete" })), "");
         assert_eq!(edit(&a, &["a"], json!({ "rawInput": { "command": "x" } })), "");
+        // Links lead somewhere the path does not show.
+        std::fs::create_dir(root.join(".git")).unwrap();
+        for (link, to) in [("hooks", root.join(".git")), ("out", dir.path().into())] {
+            assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(root.join(link)).arg(to).output().unwrap().status.success());
+        }
+        std::fs::write(dir.path().join("x"), "").unwrap();
+        std::fs::hard_link(dir.path().join("x"), root.join("hard")).unwrap();
+        for linked in ["hooks/pre-commit", "out/new", "hard"] {
+            assert_eq!(edit(&a, &[linked], json!({})), "", "{linked}");
+        }
         let strict = start("kimi", Setup { settings: Some(settings), read_only: true, ..Default::default() });
         assert_eq!(edit(&strict, &["a"], json!({})), "no");
         let asks = start("kimi", Setup::default());
@@ -446,5 +461,48 @@ fn a_secret_that_arrives_in_pieces_is_removed() {
         a.complete(json!({}));
         assert_eq!(a.job()["result"], "my [redacted] key");
         assert_eq!(details(&a.job()), ["my [redacted] key"]);
+    })
+}
+
+/// The requests are the ones Copilot 1.0.129 really sends.
+#[test]
+fn copilot_edits_the_project_by_itself_but_not_its_hooks_and_moves() {
+    local(async {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let at = |root: &tempfile::TempDir, file: &str| root.path().join(file).to_str().unwrap().to_string();
+        let settings = |edits: bool| base::agents::talk_settings("copilot", &json!({ "copilotEdits": edits, "folders": [other.path()] }), "auto", "");
+        let with = |edits: bool| start("copilot", Setup { settings: Some(settings(edits)), read_only: !edits, cwd: Some(at(&dir, "")), ..Default::default() });
+        let ask = |a: &Agent, title: &str, file: String| a.answer(permission(a, json!({ "toolCallId": file, "title": title, "kind": "edit", "status": "pending",
+            "rawInput": { "fileName": file, "diff": "x" }, "locations": [{ "path": file }] })));
+        let a = with(true);
+        for title in ["Edit file", "Create file", "Update file", "Delete file"] {
+            assert_eq!(ask(&a, title, at(&dir, "src\\a.txt")), "yes", "{title}");
+        }
+        assert_eq!(ask(&a, "Create file", at(&other, "b.txt")), "yes");
+        for (title, file) in [("Create file", at(&dir, ".git\\hooks\\pre-commit")), ("Create file", at(&dir, ".claude\\x.json")), ("Create file", at(&other, ".git\\config")),
+            ("Move and update file", at(&dir, "src\\b.txt")), ("Edit file", at(&dir, "..\\out.txt"))] {
+            assert_eq!(ask(&a, title, file.clone()), "", "{title} {file}");
+        }
+        assert_eq!(ask(&with(false), "Edit file", at(&dir, "a.txt")), "no");
+        let args = |options: Value| base::agents::command("copilot", &options, None, "auto", "", None, &Default::default()).unwrap().join(" ");
+        assert!(!args(json!({ "copilotEdits": true })).contains("=write"));
+        assert!(args(json!({ "copilotEdits": false })).contains("--deny-tool=write"));
+        assert!(args(json!({ "copilotEdits": true, "everything": true })).contains("--allow-all"));
+    })
+}
+
+#[test]
+fn the_window_is_shown_once_both_numbers_are_known() {
+    local(async {
+        let a = start("codex", Setup::default());
+        let used = |size: Value| a.notify("thread/tokenUsage/updated", json!({ "turnId": "turn", "tokenUsage": {
+            "last": { "inputTokens": 900, "outputTokens": 100, "totalTokens": 1000 }, "total": { "totalTokens": 5000 }, "modelContextWindow": size } }));
+        used(Value::Null);
+        assert!(a.job().get("context").is_none());
+        used(json!(272000));
+        assert_eq!(a.job()["context"], json!({ "used": 1000, "size": 272000 }));
+        let b = start("copilot", Setup::default());
+        b.update(json!({ "sessionUpdate": "usage_update", "used": 12746, "size": 64000 }));
+        assert_eq!(b.job()["context"], json!({ "used": 12746, "size": 64000 }));
     })
 }

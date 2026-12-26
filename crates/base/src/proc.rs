@@ -46,6 +46,8 @@ impl Stdin {
 
 pub struct Running {
     pub pid: u32,
+    /// When Windows created it. Together with `pid` this names one program for ever.
+    pub started: Option<u64>,
     pub stdin: Stdin,
     pub stdout: tokio::process::ChildStdout,
     pub stderr: tokio::process::ChildStderr,
@@ -98,6 +100,7 @@ pub fn launch(file: &Path, args: &[String], cwd: &Path, env: &Env) -> Result<Run
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     Ok(Running {
         pid: child.id().unwrap_or(0),
+        started: started(&child),
         stdin: Stdin::new(child.stdin.take().unwrap()),
         stdout: child.stdout.take().unwrap(),
         stderr: child.stderr.take().unwrap(),
@@ -124,6 +127,94 @@ pub async fn kill_tree(pid: u32, env: &Env) -> bool {
         c
     };
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().await.is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+mod left {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    #[repr(C)]
+    struct Entry { size: u32, usage: u32, pid: u32, heap: usize, module: u32, threads: u32, parent: u32, priority: i32, flags: u32, file: [u16; 260] }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcessTimes(process: RawHandle, created: *mut [u32; 2], exited: *mut [u32; 2], kernel: *mut [u32; 2], user: *mut [u32; 2]) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> RawHandle;
+        fn WaitForSingleObject(handle: RawHandle, ms: u32) -> u32;
+        fn TerminateProcess(process: RawHandle, code: u32) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> RawHandle;
+        fn Process32FirstW(snapshot: RawHandle, entry: *mut Entry) -> i32;
+        fn Process32NextW(snapshot: RawHandle, entry: *mut Entry) -> i32;
+    }
+    pub fn created(process: RawHandle) -> Option<u64> {
+        let (mut at, mut other) = ([0; 2], [[0; 2]; 3]);
+        let [exited, kernel, user] = &mut other;
+        // SAFETY: the caller's handle is open, and all four times are ours to write to.
+        let ok = unsafe { GetProcessTimes(process, &mut at, exited, kernel, user) } != 0;
+        ok.then(|| u64::from(at[1]) << 32 | u64::from(at[0]))
+    }
+    /// While this handle is open, Windows gives the ID to no other program.
+    fn open(pid: u32) -> Option<(OwnedHandle, u64)> {
+        // SAFETY: a plain call; the new handle is owned from here on.
+        let process = unsafe {
+            // PROCESS_TERMINATE, PROCESS_QUERY_LIMITED_INFORMATION and SYNCHRONIZE.
+            let handle = OpenProcess(0x0010_1001, 0, pid);
+            if handle.is_null() { return None }
+            OwnedHandle::from_raw_handle(handle)
+        };
+        let at = created(process.as_raw_handle())?;
+        Some((process, at))
+    }
+    fn children(parent: u32) -> Vec<u32> {
+        let mut found = vec![];
+        // SAFETY: the snapshot is owned and `entry` has the documented layout and size.
+        unsafe {
+            let handle = CreateToolhelp32Snapshot(2, 0);
+            if handle as isize == -1 { return found }
+            let snapshot = OwnedHandle::from_raw_handle(handle);
+            let mut entry: Entry = std::mem::zeroed();
+            entry.size = size_of::<Entry>() as u32;
+            let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+            while more != 0 {
+                if entry.parent == parent && entry.pid != parent { found.push(entry.pid) }
+                more = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+            }
+        }
+        found
+    }
+    pub fn end(pid: u32, started: u64) -> bool {
+        let Some((root, at)) = open(pid).filter(|(_, at)| *at == started) else { return false };
+        // SAFETY: the handle is open. 258: it still runs.
+        if unsafe { WaitForSingleObject(root.as_raw_handle(), 0) } != 258 { return false }
+        let (mut tree, mut next) = (vec![(pid, at, root)], 0);
+        while next < tree.len() {
+            let (parent, since) = (tree[next].0, tree[next].1);
+            // Ended first, so that it starts nothing more while its children are looked up.
+            // SAFETY: the handle is open and was opened with the right to end it.
+            let ended = unsafe { TerminateProcess(tree[next].2.as_raw_handle(), 1) } != 0;
+            if next == 0 && !ended { return false }
+            let opened: Vec<_> = children(parent).into_iter().filter_map(|pid| open(pid).map(|(handle, at)| (pid, at, handle))).collect();
+            // Asked again now that their IDs cannot change hands. An older one belongs to an earlier program with the parent's ID.
+            let sure = children(parent);
+            for child in opened {
+                if child.1 >= since && sure.contains(&child.0) && !tree.iter().any(|t| t.0 == child.0) { tree.push(child) }
+            }
+            next += 1;
+        }
+        true
+    }
+}
+/// When this program was created, exactly as Windows counts it.
+pub fn started(child: &Child) -> Option<u64> {
+    #[cfg(windows)]
+    return left::created(child.raw_handle()?);
+    #[cfg(not(windows))]
+    { let _ = child; None }
+}
+/// Ends a program an earlier Tesseract left behind, and everything it started. Does nothing unless it certainly is that program.
+pub fn end_left(pid: u32, started: u64) -> bool {
+    #[cfg(windows)]
+    return left::end(pid, started);
+    #[cfg(not(windows))]
+    { let _ = (pid, started); false }
 }
 
 #[derive(Debug, Clone, Default)]

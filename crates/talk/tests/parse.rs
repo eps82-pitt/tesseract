@@ -239,3 +239,67 @@ fn commands_are_described_by_what_they_do() {
     assert_eq!(shown("dir"), "Ran a command");
     assert_eq!(describe("Edit", &json!({ "path": "a" })).detail, "{\"path\":\"a\"}");
 }
+
+#[test]
+fn claude_shows_how_full_its_window_is() {
+    let row = |model: &str, read: i64, parent: Value| json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "model": model, "content": [],
+        "usage": { "input_tokens": 5, "cache_read_input_tokens": read, "cache_creation_input_tokens": 95, "output_tokens": 7 } } });
+    let f = fixture("claude");
+    f.stream.record(&row("opus", 900, Value::Null));
+    f.stream.record(&row("haiku", 1, json!("call")));
+    assert!(f.job().get("context").is_none());
+    f.stream.record(&json!({ "type": "result", "result": "Done", "modelUsage": { "haiku": { "contextWindow": 200000 }, "opus[1m]": { "contextWindow": 1000000 } } }));
+    assert_eq!(f.job()["context"], json!({ "used": 1000, "size": 1000000 }));
+    f.stream.record(&row("opus", 1900, Value::Null));
+    assert_eq!(f.job()["context"]["used"], 2000);
+    // Another model has another window.
+    f.stream.record(&row("sonnet", 100, Value::Null));
+    assert!(f.job().get("context").is_none());
+}
+
+#[test]
+fn a_whole_answer_with_unchecked_actions_is_no_failure_but_real_errors_are() {
+    let report = "The report.\nIt mentions that a usage limit was reached.";
+    let result = |more: Value| {
+        let mut row = json!({ "type": "result", "subtype": "success", "is_error": true, "result": report,
+            "permission_denials": [{ "tool_name": "Bash", "auto_mode_unchecked": true }] });
+        base::js::assign(&mut row, more);
+        row
+    };
+    let end = |rows: &[Value], code: i32, stderr: &str| {
+        let f = fixture("claude");
+        rows.iter().for_each(|row| f.stream.record(row));
+        f.stream.end(code, stderr, false);
+        (f.job(), f.stream.usage_error())
+    };
+    let (job, usage) = end(&[says(report), result(json!({}))], 1, "");
+    assert_eq!((&job["status"], &job["result"], usage.as_str()), (&json!("done"), &json!(report), ""));
+    assert_eq!(job["steps"][1]["text"], "Some actions could not be checked, so they did not run.");
+
+    let known = "Error: auto mode could not check some actions Claude tried, so they did not run. To run them, use another permission mode. Exiting with code 1.";
+    assert_eq!(end(&[says(report), result(json!({ "errors": [known] }))], 1, &format!("{known}\r\n")).0["status"], "done");
+    let more = format!("{known}\nIt crashed");
+
+    let limit = "You've hit your usage limit";
+    let mut api = says(limit);
+    api["error"] = json!("rate_limit");
+    let later = json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["It broke"] });
+    for (rows, code, stderr) in [
+        (vec![says(report), result(json!({ "permission_denials": [] }))], 1, ""),
+        (vec![says("Something else"), result(json!({}))], 1, ""),
+        (vec![says(report), result(json!({ "api_error_status": 500 }))], 1, ""),
+        (vec![says(report), result(json!({})), later], 1, ""),
+        (vec![says(report), result(json!({})), says("More")], 1, ""),
+        (vec![says(report), result(json!({}))], 3, ""),
+        (vec![says(report), result(json!({}))], 1, more.as_str()),
+        (vec![says(report), result(json!({ "errors": [known, "It broke"] }))], 1, ""),
+        (vec![says(report), result(json!({}))], 1, "It crashed")] {
+        assert_eq!(end(&rows, code, stderr).0["status"], "failed", "{rows:?} {code} {stderr}");
+    }
+    for (row, stderr) in [(result(json!({})), limit), (result(json!({ "errors": [limit] })), limit)] {
+        let (job, usage) = end(&[says(report), row], 1, stderr);
+        assert_eq!((&job["status"], usage.as_str()), (&json!("failed"), "Claude reached its usage limit."));
+    }
+    let (job, usage) = end(&[api, result(json!({ "result": limit }))], 1, "");
+    assert_eq!((&job["status"], usage.as_str()), (&json!("failed"), "Claude reached its usage limit."));
+}

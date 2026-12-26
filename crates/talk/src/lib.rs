@@ -39,6 +39,38 @@ impl Timer {
             action()
         }).abort_handle())
     }
+    /// The same, but the time a computer sleeps does not count.
+    pub fn awake(wait: Duration, action: impl FnOnce() + 'static) -> Self {
+        Self::by(awake_time, wait, action)
+    }
+    fn by(clock: impl Fn() -> Duration + 'static, wait: Duration, action: impl FnOnce() + 'static) -> Self {
+        Timer(tokio::task::spawn_local(async move {
+            let end = clock() + wait;
+            // A sleep ends as soon as the computer wakes up, so the clock decides.
+            while let Some(left) = end.checked_sub(clock()).filter(|left| !left.is_zero()) {
+                tokio::time::sleep(left).await;
+            }
+            action()
+        }).abort_handle())
+    }
+}
+/// How long the computer has been awake since it started.
+#[cfg(windows)]
+fn awake_time() -> Duration {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryUnbiasedInterruptTime(time: *mut u64) -> i32;
+    }
+    let mut time = 0;
+    // SAFETY: `time` is ours to write to. In units of 100 ns.
+    unsafe { QueryUnbiasedInterruptTime(&mut time) };
+    Duration::from_micros(time / 10)
+}
+/// Its clock already stops while the computer sleeps.
+#[cfg(not(windows))]
+fn awake_time() -> Duration {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed()
 }
 impl Drop for Timer {
     fn drop(&mut self) {
@@ -58,4 +90,29 @@ pub(crate) fn words(text: &str) -> Vec<&str> {
     let parts: Vec<&str> = text.split(is_space).collect();
     let last = parts.len() - 1;
     parts.into_iter().enumerate().filter(|(i, p)| *i == 0 || *i == last || !p.is_empty()).map(|(_, p)| p).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn a_sleeping_computer_does_not_use_up_the_time_to_answer() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&rt, async {
+            let (awake, over) = (Rc::new(Cell::new(Duration::ZERO)), Rc::new(Cell::new(false)));
+            let (clock, done) = (awake.clone(), over.clone());
+            let _timer = Timer::by(move || clock.get(), Duration::from_millis(20), move || done.set(true));
+            // Time passes, but the computer was not awake.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!over.get());
+            awake.set(Duration::from_millis(20));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(over.get());
+            let start = awake_time();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!((50..5000).contains(&(awake_time() - start).as_millis()));
+        });
+    }
 }

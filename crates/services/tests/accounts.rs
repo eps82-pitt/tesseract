@@ -180,3 +180,22 @@ fn a_damaged_accounts_file_gives_only_valid_profiles() {
     assert_eq!(accounts.active("claude"), "default");
     assert!(accounts.profile_env("claude", None).unwrap().iter().eq(Env::default().iter()));
 }
+
+#[test]
+fn a_damaged_accounts_file_is_kept_before_it_is_replaced() {
+    for damaged in ["{\"claude\":{\"act", "[1,2]"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, aside) = (dir.path().join("accounts.json"), dir.path().join("accounts.json.damaged"));
+        std::fs::write(&file, damaged).unwrap();
+        let accounts = quiet(dir.path());
+        // Without a copy nothing is replaced.
+        std::fs::create_dir(&aside).unwrap();
+        assert!(accounts.add("codex", &json!("One")).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+        std::fs::remove_dir(&aside).unwrap();
+        accounts.add("codex", &json!("Two")).unwrap();
+        accounts.add("codex", &json!("Three")).unwrap();
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), damaged);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Three"));
+    }
+}

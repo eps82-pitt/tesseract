@@ -1,7 +1,7 @@
 //! Reads what an agent prints, one JSON row per line, and keeps its task up to date.
 use crate::{Host, gemini};
 use base::{Job, agents::valid_id, conversation::{append_message, keep_answer}, job::{add_step, finish, limit, says_limit_reached, short, usage_message},
-    js::{self, iso, map_text, now, number, parse_date, replace, string, test, text, truthy}, proc::Utf8, re,
+    js::{self, delete, iso, map_text, now, number, parse_date, replace, string, test, text, truthy}, proc::Utf8, re,
     titles::{answer_text, set_title}};
 use fancy_regex::Captures;
 use serde_json::{Value, json};
@@ -119,6 +119,8 @@ pub fn describe(name: &str, input: &Value) -> Described {
         "start_subagent" | "mcp__tesseract__start_subagent" =>
             shown("handoff", format!("Started subagent {}", or(text(input, "title"), text(input, "agent"))), input.to_string()),
         "message_subagent" | "mcp__tesseract__message_subagent" => shown("handoff", "Sent a message to a subagent".into(), input.to_string()),
+        "combine_subagent" | "mcp__tesseract__combine_subagent" => shown("handoff", "Handled a subagent copy".into(), input.to_string()),
+        "plan" | "mcp__tesseract__plan" => shown("handoff", "Shared plan".into(), input.to_string()),
         "wait_for_subagents" | "mcp__tesseract__wait_for_subagents" => shown("handoff", "Waited for subagents".into(), input.to_string()),
         "answer_subagent" | "mcp__tesseract__answer_subagent" =>
             shown("handoff", format!("{} a subagent's request", if input["choice"] == "allow" { "Allowed" } else { "Denied" }), input.to_string()),
@@ -173,6 +175,11 @@ fn id_of(value: &Value) -> String {
     value.as_str().map_or_else(|| if truthy(value) { value.to_string() } else { String::new() }, String::from)
 }
 
+/// Whether this is exactly what Claude Code says about actions auto mode could not check, and nothing more.
+fn is_unchecked(said: &str) -> bool {
+    test(re!(r"^(?:Error: )?(?i:auto) mode could not check some actions Claude tried, so they did not run\.(?: To run them, use (?:another permission mode|auto mode or add a specific allow rule)\.)?(?: Exiting with code 1\.)?\z"), crate::trim(said))
+}
+
 /// Whom the parser tells what it reads. All may use the task: the parser never holds it while calling.
 #[derive(Default)]
 pub struct Events {
@@ -198,6 +205,14 @@ pub struct Parser {
     previous: Cell<(f64, f64, f64)>,
     failed: Cell<bool>,
     usage_error: RefCell<String>,
+    /// Claude's latest model and how much it read, until its result names the size of the window.
+    read: RefCell<(String, f64)>,
+    /// The model whose window `job.context` tells about, when this run said so.
+    window: RefCell<String>,
+    /// Claude gave its whole answer, but called it an error because some actions did not run.
+    unchecked: Cell<bool>,
+    /// Its last message was written by Claude Code about an error, not by the model.
+    api_error: Cell<bool>,
     gemini: Option<RefCell<gemini::Stream>>,
 }
 
@@ -212,7 +227,7 @@ impl Parser {
                 (text(&job, "agent") == "gemini" && events.host.is_none()).then(Default::default))
         };
         Rc::new(Parser { job, events, lines: Default::default(), calls: Default::default(), refused: Default::default(),
-            previous: Cell::new(previous), failed: Cell::new(false), usage_error: RefCell::new(usage_error), gemini })
+            previous: Cell::new(previous), failed: Cell::new(false), usage_error: RefCell::new(usage_error), read: Default::default(), window: Default::default(), unchecked: Cell::new(false), api_error: Cell::new(false), gemini })
     }
 
     pub fn write(&self, data: &[u8]) {
@@ -239,7 +254,9 @@ impl Parser {
     pub fn end_at(&self, code: i32, stderr: &str, stopped: bool, at: Option<&str>) {
         let at = at.map_or_else(now, String::from);
         self.flush();
-        if !stopped && code != 0 && !self.failed.get() {
+        // Claude exits with 1 for that too, and says nothing else.
+        let unchecked = self.unchecked.get() && code == 1 && (crate::trim(stderr).is_empty() || is_unchecked(stderr));
+        if !stopped && code != 0 && !unchecked && !self.failed.get() {
             let reason = crate::trim(stderr);
             self.error(&if reason.is_empty() { format!("The agent exited with code {code}") } else { reason.into() });
         }
@@ -345,6 +362,47 @@ impl Parser {
         }
         self.previous.set((input, output, spent));
     }
+    /// How full the model's window is, once both numbers are known.
+    fn context(&self, used: &Value, size: &Value) {
+        if let (Some(used), Some(size)) = (used.as_f64().filter(|n| *n > 0.0), size.as_f64().filter(|n| *n > 0.0)) {
+            self.job.borrow_mut()["context"] = json!({ "used": number(used), "size": number(size) });
+        }
+    }
+    fn claude_context(&self, row: &Value) {
+        if row["type"] == "result" {
+            let (model, used) = self.read.borrow().clone();
+            // The name in the list can end in "[1m]".
+            let size = row["modelUsage"].as_object().and_then(|all| all.get(&model)
+                .or_else(|| all.iter().find(|(id, _)| id.split('[').next() == Some(&model)).map(|(_, m)| m)));
+            if let Some(size) = size {
+                self.context(&number(used), &size["contextWindow"]);
+                self.window.replace(model);
+            }
+        } else if row["type"] == "assistant" && !truthy(&row["parent_tool_use_id"]) {
+            let usage = &row["message"]["usage"];
+            let used: f64 = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|key| usage[*key].as_f64()).sum();
+            if used > 0.0 {
+                let model = text(&row["message"], "model");
+                self.read.replace((model.into(), used));
+                if *self.window.borrow() == model {
+                    let size = self.job.borrow()["context"]["size"].clone();
+                    self.context(&number(used), &size);
+                } else if !self.window.borrow().is_empty() {
+                    // Another model took over, whose window is not known yet.
+                    delete(&mut self.job.borrow_mut(), "context");
+                }
+            }
+        }
+    }
+    /// Claude also calls a result an error when auto mode could not check some actions, which then did not run.
+    /// It holds the final answer then, and otherwise what went wrong, so it must be exactly what Claude last said itself.
+    fn only_unchecked(&self, row: &Value) -> bool {
+        let answer = answer_text(&mut self.job.borrow_mut(), text(row, "result"), false);
+        row["subtype"] == "success" && !truthy(&row["api_error_status"]) && !truthy(&row["error"])
+            && row["errors"].as_array().into_iter().flatten().all(|e| e.as_str().is_some_and(is_unchecked))
+            && row["permission_denials"].as_array().is_some_and(|all| all.iter().any(|d| truthy(&d["auto_mode_unchecked"])))
+            && !self.api_error.get() && !answer.is_empty() && answer == text(&self.job.borrow(), "result")
+    }
 
     fn claude(&self, row: &Value) {
         if let Some(host) = &self.events.host {
@@ -372,9 +430,20 @@ impl Parser {
                 }
             }
         }
+        self.claude_context(row);
+        if kind == "assistant" || kind == "result" {
+            self.unchecked.set(false);
+        }
+        if kind == "assistant" {
+            self.api_error.set(truthy(&row["error"]) || row["message"]["model"] == "<synthetic>");
+        }
         if kind == "result" {
             self.usage(&row["usage"], &row["total_cost_usd"]);
-            if truthy(&row["is_error"]) || (truthy(&row["subtype"]) && row["subtype"] != "success") {
+            if truthy(&row["is_error"]) && self.only_unchecked(row) {
+                self.unchecked.set(true);
+                let message = "Some actions could not be checked, so they did not run.";
+                self.step("error", message, message, Some(false));
+            } else if truthy(&row["is_error"]) || (truthy(&row["subtype"]) && row["subtype"] != "success") {
                 self.error(string(if truthy(&row["result"]) { &row["result"] } else { &row["errors"][0] }));
             } else if !text(row, "result").is_empty() {
                 let mut job = self.job.borrow_mut();
@@ -426,6 +495,7 @@ impl Parser {
         match kind {
             "thread.started" => self.session(text(row, "thread_id")),
             "turn.completed" => self.usage(&row["usage"], &Value::Null),
+            "context" => self.context(&row["used"], &row["size"]),
             "turn.failed" | "error" => {
                 let message = &row["error"]["message"];
                 self.error(string(if truthy(message) { message } else { &row["message"] }));
@@ -545,6 +615,7 @@ impl Parser {
     fn talk(&self, row: &Value) {
         match text(row, "type") {
             "session" => self.session(text(row, "id")),
+            "context" => self.context(&row["used"], &row["size"]),
             "step" => self.live(row),
             "usage" => {
                 let mut job = self.job.borrow_mut();

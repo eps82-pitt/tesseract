@@ -139,3 +139,125 @@ fn a_withdrawn_reply_stays_only_when_the_user_wrote_it() {
         assert_eq!((job["status"].as_str(), job["messages"].as_array().unwrap().len()), (Some("done"), messages));
     }
 }
+
+fn shared(value: Value) -> Job {
+    std::rc::Rc::new(std::cell::RefCell::new(value))
+}
+#[test]
+fn a_task_that_could_not_be_saved_is_kept_whole_until_it_can() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        let saved = |id: &str| store::read_json(&dir.path().join(format!("jobs/{id}.json")));
+        // A folder where the temporary file goes makes saving fail.
+        let block = |id: &str| dir.path().join(format!("jobs/{id}.json.tmp"));
+        for id in ["a", "gone"] {
+            std::fs::create_dir(block(id)).unwrap();
+            let mut value = job::create_job(id, "app", "claude", "p", "hi", None);
+            js::assign(&mut value, json!({ "status": "done", "result": "x".repeat(1000), "messages": [{ "role": "assistant", "text": "Needle", "at": now() }] }));
+            assert!(store.persist(&shared(value)).is_err());
+        }
+        assert_eq!(text(&store.get("a").unwrap().borrow(), "result").len(), 300);
+        assert_eq!(text(&store.full("a").unwrap().borrow(), "result").len(), 1000);
+        assert_eq!(store.search_jobs(&json!("needle")).await["ids"], json!(["a", "gone"]));
+        store.save_again();
+        assert!(saved("a").is_none() && store.full("a").is_some());
+        store.remove("gone", false).unwrap();
+        for id in ["a", "gone"] {
+            std::fs::remove_dir(block(id)).unwrap();
+        }
+        store.save_again();
+        assert_eq!(text(&saved("a").unwrap(), "result").len(), 1000);
+        assert!(saved("gone").is_none() && !store.has("gone"));
+    })
+}
+#[test]
+fn one_task_that_cannot_be_saved_does_not_stop_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::new(dir.path()).unwrap();
+        for id in ["one", "two"] {
+            store.save(&job::create_job(id, "app", "claude", "p", "hello", None)).unwrap();
+        }
+    }
+    let block = dir.path().join("jobs/one.json.tmp");
+    std::fs::create_dir(&block).unwrap();
+    let store = Store::new(dir.path()).unwrap();
+    for id in ["one", "two"] {
+        let job = store.full(id).unwrap();
+        assert_eq!((&job.borrow()["status"], &job.borrow()["interrupted"]), (&json!("stopped"), &json!(true)), "{id}");
+    }
+    let saved = || store::read_json(&dir.path().join("jobs/one.json")).unwrap()["status"].clone();
+    assert_eq!(saved(), "running");
+    std::fs::remove_dir(&block).unwrap();
+    store.save_again();
+    assert_eq!(saved(), "stopped");
+}
+#[test]
+fn only_a_running_task_is_interrupted_by_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::new(dir.path()).unwrap();
+        for status in ["queued", "stopped", "done"] {
+            let mut job = job::create_job(status, "app", "claude", "p", "hello", None);
+            job["status"] = json!(status);
+            store.save(&job).unwrap();
+        }
+    }
+    let store = Store::new(dir.path()).unwrap();
+    assert!(store.all().iter().all(|j| j.borrow().get("interrupted").is_none()));
+}
+#[cfg(windows)]
+#[test]
+fn only_exactly_the_program_left_behind_is_ended() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        // Our own programs: cmd with ping under it, which holds the output open until it has ended too.
+        let start = || launch(&system32(&Env::current(), "cmd.exe"), &["/d", "/c", "ping -n 60 127.0.0.1"].map(String::from), dir.path(), &Env::current()).unwrap();
+        let (mut left, mut other) = (start(), start());
+        for running in [&mut left, &mut other] {
+            use tokio::io::AsyncReadExt;
+            assert!(running.stdout.read(&mut [0; 16]).await.unwrap() > 0);
+        }
+        {
+            let store = Store::new(dir.path()).unwrap();
+            store.set_process("left", left.started.map(|at| (left.pid, at)));
+            // The same ID, but another moment.
+            store.set_process("other", other.started.map(|at| (other.pid, at + 1)));
+            for id in ["left", "other"] {
+                let mut job = job::create_job(id, "app", "claude", "p", "hello", None);
+                job["need"] = json!({ "kind": if id == "left" { "permission" } else { "approval" }, "text": "Allow Command?" });
+                store.save(&job).unwrap();
+            }
+        }
+        let store = Store::new(dir.path()).unwrap();
+        let soon = std::time::Duration::from_secs(10);
+        tokio::time::timeout(soon, left.child.wait()).await.unwrap().unwrap();
+        tokio::time::timeout(soon, tokio::io::copy(&mut left.stdout, &mut tokio::io::sink())).await.expect("ping ended too").unwrap();
+        assert!(other.child.try_wait().unwrap().is_none());
+        for id in ["left", "other"] {
+            let job = store.get(id).unwrap().borrow().clone();
+            assert_eq!((&job["status"], &job["interrupted"], &job["need"]), (&json!("stopped"), &json!(true), &Value::Null));
+            assert!(store.full(id).unwrap().borrow().get("process").is_none() && store.get(id).unwrap().borrow().get("process").is_none());
+        }
+        assert!(!end_left(left.pid, left.started.unwrap()), "it already ended");
+        assert!(end_left(other.pid, other.started.unwrap()));
+        other.child.wait().await.unwrap();
+    })
+}
+#[test]
+fn a_new_search_ends_the_older_one() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path()).unwrap();
+        for id in ["a", "b"] {
+            let mut job = job::create_job(id, "app", "claude", "p", "Title\nneedle", None);
+            job["status"] = json!("done");
+            store.persist(&shared(job)).unwrap();
+        }
+        let (old, new) = (json!("title"), json!("needle"));
+        let (old, new) = tokio::join!(biased; store.search_jobs(&old), store.search_jobs(&new));
+        assert_eq!(old, json!({ "ok": true, "ids": [], "cancelled": true }));
+        assert_eq!(new, json!({ "ok": true, "ids": ["a", "b"] }));
+    })
+}

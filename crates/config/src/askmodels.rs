@@ -31,7 +31,7 @@ async fn ask(
     mut next: impl FnMut(Value, &Stdin) -> Option<Value>,
     closed: impl FnOnce() + 'static,
 ) -> Option<Value> {
-    let Running { pid, stdin, mut stdout, mut stderr, mut child } = launch(&options.file, args, &options.data, &options.env).ok()?;
+    let Running { pid, stdin, mut stdout, mut stderr, mut child, .. } = launch(&options.file, args, &options.data, &options.env).ok()?;
     tokio::task::spawn_local(async move {
         let _ = copy(&mut stderr, &mut sink()).await;
     });

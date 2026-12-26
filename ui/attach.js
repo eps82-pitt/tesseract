@@ -104,7 +104,7 @@ const attachments = (() => {
       if (key() === id) {
         write(error,target.textContent);
         render();
-      }
+      } else if (target.textContent) alertUser(target.textContent);
     }
     pick.onclick = () => { menu.hidePopover(); box.focus(); upload(); };
     form.addEventListener('paste',e => {
@@ -157,7 +157,11 @@ const attachments = (() => {
       const request = mention = {start:end-term.length-1,end};
       folder = project();
       if (!paths) {
-        fetching ||= attempt(() => bridge.files(folder),false,error);
+        const id = key(), problem = create('p');
+        fetching ||= attempt(() => bridge.files(folder),false,problem).then(found => {
+          if (key() === id) write(error,problem.textContent);
+          return found;
+        });
         const result = await fetching;
         if (mention !== request) return;
         if (!result) return dismiss();

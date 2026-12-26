@@ -105,7 +105,7 @@ fn toml_path(value: &str) -> Result<String, String> {
     Ok(format!("'''{normal}'''"))
 }
 
-const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__message_subagent,mcp__tesseract__wait_for_subagents,mcp__tesseract__answer_subagent,mcp__tesseract__send_message";
+const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__message_subagent,mcp__tesseract__wait_for_subagents,mcp__tesseract__answer_subagent,mcp__tesseract__send_message,mcp__tesseract__combine_subagent,mcp__tesseract__plan";
 /// Tests run often and only use the project's own code, so they do not ask each time.
 /// Some setups rewrite commands to start with rtk, which condenses their output.
 fn claude_test_tools() -> String {
@@ -198,13 +198,18 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
             }
         }
         "copilot" => {
-            add(&["--acp", "--stdio", "--no-ask-user", "--no-auto-update", "--disable-builtin-mcps",
-                if everything { "--allow-all" } else if options["copilotEdits"] == false { "--deny-tool=write" } else { "--allow-tool=write" },
-                "--excluded-tools=task", "--excluded-tools=search_code_subagent", "--excluded-tools=run_dynamic_workflow",
+            add(&["--acp", "--stdio", "--no-ask-user", "--no-auto-update", "--disable-builtin-mcps"]);
+            if everything {
+                add(&["--allow-all"]);
+            } else if options["copilotEdits"] == false {
+                add(&["--deny-tool=write"]);
+            }
+            // Otherwise it asks for each file, and talk.rs allows those in the project.
+            add(&["--excluded-tools=task", "--excluded-tools=search_code_subagent", "--excluded-tools=run_dynamic_workflow",
                 "--model", if model.is_empty() { "auto" } else { model }]);
             add(&directory);
             if subagent.enabled {
-                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(message_subagent)", "--allow-tool=tesseract(wait_for_subagents)", "--allow-tool=tesseract(answer_subagent)", "--allow-tool=tesseract(send_message)"]);
+                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(message_subagent)", "--allow-tool=tesseract(wait_for_subagents)", "--allow-tool=tesseract(answer_subagent)", "--allow-tool=tesseract(send_message)", "--allow-tool=tesseract(combine_subagent)", "--allow-tool=tesseract(plan)"]);
             }
         }
         "gemini" => {
@@ -224,7 +229,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
 pub fn talk_settings(agent: &str, options: &Value, model: &str, effort: &str) -> Value {
     match agent {
         "gemini" => json!({ "mode": options["geminiMode"], "model": model, "effort": effort }),
-        "copilot" => json!({}),
+        "copilot" => json!({ "autoEdits": options["copilotEdits"] != false, "folders": folders(options) }),
         _ if works_like_extra(agent) => extra::talk_options(agent, text(options, &mode_key(agent)), model, effort),
         _ => {
             let sandbox = sandbox(options);

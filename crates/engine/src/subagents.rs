@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-const CALLS: [&str; 6] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message"];
+const CALLS: [&str; 8] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan"];
 
 fn tools() -> Value {
     json!([
@@ -16,12 +16,14 @@ fn tools() -> Value {
         { "name": "start_subagent", "description": "Start a subagent task in the background and return its ID immediately.",
             "inputSchema": { "type": "object", "properties": {
                 "agent": { "type": "string", "description": "Agent ID from list_subagents, such as claude, codex, gemini, copilot, grok, kimi or free." },
-                "role": { "type": "string", "enum": ["manager", "worker"], "description": "manager: runs a team and starts its own workers. worker (default): does one task." },
+                "role": { "type": "string", "enum": ["manager", "worker", "reviewer"], "description": "manager: runs a team and starts its own workers. worker (default): does one task. reviewer: checks work read-only." },
                 "team": { "type": "string", "description": "Short team name, such as Design, Frontend, Backend or Quality assurance. Required for a manager; a worker gets yours." },
                 "model": { "type": "string", "description": "Optional model ID from list_subagents." },
-                "effort": { "type": "string", "description": "Optional reasoning effort supported by the chosen model. To save usage, workers may get at most medium and managers high." },
+                "effort": { "type": "string", "description": "Optional reasoning effort supported by the chosen model. To save usage, workers may get at most medium and managers and reviewers high." },
                 "title": { "type": "string", "description": "Short plain-English title for the subtask." },
                 "task": { "type": "string", "description": "Full self-contained instructions with all needed context." },
+                "reviews": { "type": "array", "items": { "type": "string" }, "description": "For a reviewer, IDs of your subagents whose changes to check." },
+                "ownCopy": { "type": "boolean", "description": "Start in a separate Git copy. Combine or discard after it finishes." },
                 "readOnly": { "type": "boolean", "description": "Run the subagent without write access." } },
                 "required": ["agent", "title", "task"], "additionalProperties": false } },
         { "name": "message_subagent", "description": "Send a follow-up to a subagent you started, running or finished. It keeps its conversation; wait for it again afterwards.",
@@ -31,6 +33,7 @@ fn tools() -> Value {
                 "required": ["id", "text"], "additionalProperties": false } },
         { "name": "wait_for_subagents", "description": "Wait, up to a few minutes, for a completion or a permission request (approval). Collect finished results, then wait only on unfinished IDs.",
             "inputSchema": { "type": "object", "properties": {
+                "all": { "type": "boolean", "description": "Wait for every result unless interrupted." },
                 "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 50, "description": "Subagent task IDs returned by start_subagent, up to 50 per call." } },
                 "required": ["ids"], "additionalProperties": false } },
         { "name": "answer_subagent", "description": "Allow or deny, once, the permission request a subagent is waiting on.",
@@ -44,7 +47,11 @@ fn tools() -> Value {
                 "to": { "type": "string", "description": "Its ID, from working in list_subagents or from its message." },
                 "text": { "type": "string", "description": "Short and specific, up to 4000 characters." },
                 "waitForReply": { "type": "boolean", "description": "Wait, up to a few minutes, for the next message to you. Only when you cannot go on without it." } },
-                "required": ["to", "text"], "additionalProperties": false } }
+                "required": ["to", "text"], "additionalProperties": false } },
+        { "name": "combine_subagent", "description": "Bring a finished subagent's copy into your folder. Resolve any conflicts. Files under ignored were not brought. Set discard to throw its work away instead.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "discard": { "type": "boolean" } }, "required": ["id"], "additionalProperties": false } },
+        { "name": "plan", "description": "Read the shared plan. Leads and managers may replace it by supplying text.",
+            "inputSchema": { "type": "object", "properties": { "text": { "type": "string", "maxLength": 20000 } }, "additionalProperties": false } }
     ])
 }
 
@@ -173,7 +180,7 @@ pub fn main(args: &[String]) -> i32 {
         1
     };
     if !CALLS.contains(&call.as_str()) {
-        return stop("Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message, or --mcp.");
+        return stop("Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message, combine_subagent, plan, or --mcp.");
     }
     let rest = &args[1..];
     let mut input = json!({});

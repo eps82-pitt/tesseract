@@ -1,5 +1,5 @@
 use crate::{Done, Host, Timer, approvals::{Details, Requests, TOO_LATE, denial, with_reason}, gemini::{describe_tool, only_looks}, parse::{describe, first}};
-use base::{extra::{is_guarded, works_like_extra}, fail, files::resolve, gemini::model_id, is_ok, js::{self, assign, has, number, replace, string, test, text, truthy}, proc::Stdin, re};
+use base::{extra::{is_guarded, works_like_extra}, fail, files::{resolve, safe_file}, gemini::model_id, is_ok, js::{self, assign, has, number, replace, string, test, text, truthy}, proc::Stdin, re};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -8,7 +8,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-const OWN_TOOLS: [&str; 6] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message"];
+const OWN_TOOLS: [&str; 8] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan"];
 const UNREADABLE: &str = "Could not read an attached image. Attach it again.";
 const NOT_READY: &str = "The agent is still starting. Send this again in a moment.";
 const BAD_KEY: &str = "Perplexity did not accept the API key. Check it under Settings > Accounts.";
@@ -302,6 +302,7 @@ impl Protocol for Codex {
                 let count = |key: &str| params["tokenUsage"]["last"][key].as_f64().unwrap_or(0.0);
                 let [input, cached, output] = self.used.get();
                 self.used.set([input + count("inputTokens"), cached + count("cachedInputTokens"), output + count("outputTokens")]);
+                self.line.emit(json!({ "type": "context", "used": params["tokenUsage"]["last"]["totalTokens"], "size": params["tokenUsage"]["modelContextWindow"] }));
             }
             "item/started" | "item/completed" => {
                 let Some(item) = Self::item(&params["item"]) else { return };
@@ -467,6 +468,9 @@ impl Acp {
         let kind = text(update, "sessionUpdate");
         if kind == "session_info_update" {
             return self.line.emit(json!({ "type": "title", "title": update["title"] }));
+        }
+        if kind == "usage_update" {
+            return self.line.emit(json!({ "type": "context", "used": update["used"], "size": update["size"] }));
         }
         if kind == "agent_message_chunk" {
             // Copilot's own notices, such as a cancelled turn, carry no message ID.
@@ -714,11 +718,19 @@ impl Protocol for Acp {
                 return answer(true, "");
             }
         }
-        // Every place has to be below the project folder, not the folder itself.
-        let inside = |path: &str| depth(path).is_some_and(|d| d > 0
-            && !resolve(cwd, path).components().rev().take(d).any(|part| is_guarded(&part.as_os_str().to_string_lossy())));
+        // Every place has to be below the project folder or one the user added, not the folder itself, and reached without links.
+        let inside = |path: &str| {
+            let full = resolve(cwd, path);
+            let folders = options.settings["folders"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            [options.cwd.as_str()].into_iter().chain(folders).any(|root| below(&resolve(cwd, root), &full).is_some_and(|d| {
+                let parts: Vec<String> = full.components().skip(full.components().count() - d).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                !parts.iter().any(|part| is_guarded(part)) && safe_file(root, &parts.join("/")).is_some()
+            }))
+        };
         let mut places = list(&tool["locations"]).map(|place| clean(text(place, "path"))).peekable();
-        if truthy(&options.settings["autoEdits"]) && !options.read_only && command.is_empty() && kind == "edit" && places.peek().is_some()
+        // For a moved file Copilot names only the new place, so that is still asked.
+        let named = !self.is("copilot") || ["Edit file", "Create file", "Update file", "Delete file"].contains(&title);
+        if truthy(&options.settings["autoEdits"]) && !options.read_only && command.is_empty() && kind == "edit" && named && places.peek().is_some()
             && places.all(inside) {
             return answer(true, "");
         }

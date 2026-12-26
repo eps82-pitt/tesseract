@@ -189,6 +189,11 @@
     job('scene',town,'codex','Smooth the opening camera move',235,202,'Set the opening pan to `4 seconds`.\n\n```lua\nlocal duration = 4\n```',{undo:{files:1,shared:false}}),
     job('remind',bot,'claude','Check reminder times',372,355,'All reminders use the restaurant’s local time.')
   ];
+  const turns = new Map();
+  const diffOf = (path,patch) => {
+    const count = sign => patch.split('\n').filter(line => line[0] !== sign).length;
+    return '--- a/' + path + '\n+++ b/' + path + '\n@@ -1,' + count('+') + ' +1,' + count('-') + ' @@\n' + patch;
+  };
   // The Team tab's demo. README pictures use #sample, which stays without it.
   const company = [];
   if (!variant || variant.startsWith('#sample-team')) {
@@ -214,7 +219,31 @@
     member('co-qa','co','manager','Quality assurance','claude','opus','Check the finished feature',6,null,18800,'Writing the test plan');
     member('co-tests','co-qa','worker','Quality assurance','codex','gpt-6-luna','Test alerts across time zones',5,null,12700,'Running the time zone tests');
     member('co-screen','co-qa','worker','Quality assurance','copilot','auto','Check the page with a screen reader',5,2,0,'The browser closed before the check finished.',{status:'failed'});
+    member('co-review','co','reviewer','Quality assurance','claude','opus','Review the alert settings',3,1,22400,'One problem: `saveAlerts` ignores a failed request.');
     jobs.push(...company);
+    jobs.push(job('cut',bot,'claude','Send booking reminders',64,51,'',{status:'stopped',interrupted:true,
+      usage:{input:31800,output:2400,costUsd:0.27},steps:[step(63,'read','Read client.py'),step(51,'edit','Added reminders.py')]}));
+    const using = (id,input,costUsd,context) => Object.assign(jobs.find(j => j.id === id),{usage:{input,output:Math.round(input/9),costUsd},context});
+    using('co',64200,1.86,{used:182000,size:200000});
+    using('forecast',48200,0.42,{used:124000,size:200000});
+    using('scene',20100,null,{used:9000,size:0});
+    // Checks, review and own copies, each state once.
+    const output = 'FAIL tests/forecast.test.js\n  shows the high before the low\n\n    Expected: "54° / 43°"\n    Received: "43° / 54°"\n\nTests: 1 failed, 13 passed';
+    const check = (id,state,ms,extra = {}) => {
+      jobs.find(j => j.id === id).check = {state,command:'npm test',at:ago(1),ms,round:0,output:'Tests: 14 passed',...extra};
+    };
+    check('forecast','failed',42000,{round:2,code:1,output,testsChanged:['tests/forecast.test.js','package.json']});
+    check('diner','timeout',600000,{output:'Loading the diner…'});
+    check('scene','passed',8000,{flaky:true});
+    check('remind','passed',95000);
+    check('wt-task','running',0,{output:''});
+    turns.set('forecast',{files:files.map(({path,additions:added,deletions:removed,status,patch}) => ({path,added,removed,status,diff:diffOf(path,patch)})),more:0,turn:'turn-1'});
+    turns.set('scene',{files:[{path:'src/camera.lua',status:'modified',added:1,removed:1,diff:diffOf('src/camera.lua','-local duration = 2\n+local duration = 4')}],more:3,turn:'turn-1'});
+    jobs.find(j => j.id === 'forecast').undo = {files:3,shared:false};
+    jobs.find(j => j.id === 'scene').undo.files = 4;
+    jobs.find(j => j.id === 'co').plan = {at:ago(20),by:'co',text:'## Weather alerts\n\n1. Design the alert card and its **four levels**\n2. Read alerts from the National Weather Service\n3. Build the page and its settings\n4. Review and test everything together'};
+    const copy = id => ({path:'C:\\Users\\Alex\\AppData\\Tesseract\\worktrees\\' + id,folder:well,state:'open'});
+    for (const id of ['co-list','co-form','co-cards']) { const j = jobs.find(j => j.id === id); j.copy = copy(id); j.folder = j.copy.path; }
   }
   const find = id => jobs.find(j => j.id === id);
   const queue = jobs.filter(j => j.status === 'queued');
@@ -258,6 +287,8 @@
     j.need = j.ended = null;
     j.canReply = false;
     j.now = 'Waiting for a free slot';
+    delete j.check;
+    delete j.interrupted;
     j.lastActivity = ago(0);
     queue.push(j);
     drain();
@@ -280,6 +311,7 @@
       if (j.status !== 'running') return;
       j.ended = ago(0);
       j.status = 'done';
+      if (turns.has(j.id)) turns.get(j.id).turn = String(++serial);
       j.canReply = j.agent !== 'copilot';
       j.result = 'Sample task complete. No project files were changed.';
       advance(j, step(0,'say',j.result));
@@ -317,6 +349,7 @@
     ['wt-task',{branch:'claude/add-keyboard-shortcuts',uncommitted:2,ignored:1,unmerged:1,merged:false,removed:false}]
   ]);
   function repo(project) {
+    project = jobs.find(j => j.copy?.path === project)?.project || project;
     if (repositories.has(project)) return repositories.get(project);
     const content = project === well ? {
       'src/explore.js':[
@@ -514,8 +547,39 @@
     async setIdentity({name,email}) {
       return name.trim() && email.includes('@') ? success : fail('Enter your name and a valid email address.');
     },
-    async undoChanges(id) {
-      const j = find(id), {files} = j.undo;
+    async checkHint(project) { return {ok:true,command:project === bot ? 'pytest' : project === well ? 'npm test' : ''}; },
+    async stopCheck(id) {
+      const {check} = find(id);
+      if (check?.state !== 'running') return fail('No check is running.');
+      check.state = 'stopped';
+      emit(find(id));
+      return success;
+    },
+    async turnChanges(id) {
+      const turn = turns.get(id);
+      return turn ? {ok:true,...structuredClone(turn)} : fail('There is no last turn to show.');
+    },
+    async combine({id,discard}) {
+      const j = find(id);
+      if (j?.copy?.state !== 'open') return fail('This agent has no open copy.');
+      if (j.status === 'running') return fail('This agent is still working.');
+      j.copy.state = discard ? 'discarded' : 'combined';
+      emit(j);
+      return {ok:true,files:discard ? [] : ['src/settings.js','src/alerts.js','src/alerts.css'],conflicts:discard ? [] : ['src/alerts.js'],ignored:discard ? [] : ['.env','node_modules']};
+    },
+    async undoChanges(id,path,seen) {
+      const j = find(id), turn = turns.get(id);
+      if (turn && turn.turn !== seen) return fail('The agent changed files again since then. Look at the new changes first.');
+      if (path && turn) {
+        turn.files = turn.files.filter(f => f.path !== path);
+        const r = repo(j.project);
+        r.changes = r.changes.filter(f => f.path !== path);
+        if (--j.undo.files < 1) { delete j.undo; turns.delete(id); }
+        emit(j);
+        return {ok:true,restored:1,kept:[],failed:[]};
+      }
+      turns.delete(id);
+      const {files} = j.undo;
       delete j.undo;
       emit(j);
       return {ok:true,restored:files,kept:[],failed:[]};
@@ -530,7 +594,7 @@
     },
     async diff(path,file) {
       const f = repo(path).changes.find(f => f.path === file);
-      return {text:f ? '--- a/' + file + '\n+++ b/' + file + '\n@@ -1,1 +1,2 @@\n' + f.patch : ''};
+      return {text:f ? diffOf(file,f.patch) : ''};
     },
     async terminals() { return structuredClone([...shellsMap.values()]); },
     async termOpen({project,cols,rows,shell:shellId,run:runSaved}) {

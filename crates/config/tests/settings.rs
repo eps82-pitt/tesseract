@@ -36,9 +36,13 @@ fn validated_defaults_shortcuts_and_filtered_round_trip() {
     assert_eq!(config.save(&json!({ "shortcuts": { "file": null } })).unwrap()["shortcuts"]["file"], "Ctrl+P");
     assert_eq!(settings(home).values(), config.values());
 
-    config.save(&json!({ "projects": { &project: { "runCommand": "npm test", "instructions": "project", "secret": "bad" } } })).unwrap();
+    config.save(&json!({ "projects": { &project: { "runCommand": "npm test", "checkCommand": "cargo test", "instructions": "project", "secret": "bad" } } })).unwrap();
     assert!(!config.export(false).to_string().contains("project"));
-    assert_eq!(config.export(true)["projects"][&project], json!({ "instructions": "project", "runCommand": "npm test" }));
+    assert_eq!(config.export(true)["projects"][&project], json!({ "instructions": "project", "runCommand": "npm test", "checkCommand": "cargo test" }));
+    let exported = config.export(true);
+    config.save(&json!({ "projects": { &project: { "checkCommand": "bad\ncommand" } } })).unwrap();
+    assert_ne!(config.export(true)["projects"][&project]["checkCommand"], "bad\ncommand");
+    assert_eq!(config.save(&exported).unwrap()["projects"][&project]["checkCommand"], "cargo test");
     let other = text(home);
     let result = config.save(&json!({ "theme": "light", "apiKey": "bad", "accounts": ["bad"], "shortcuts": { "arbitrary": "bad" },
         "projects": { &other: { "instructions": "bad" }, &project: { "key": "bad", "branchPerTask": true } },

@@ -3,8 +3,7 @@
 const teamView = (() => {
   const panel = $('#company'), chart = $('#company-chart'), tree = $('#company-tree');
   const picker = $('#company-picker'), select = picker.querySelector('select'), stopAll = $('#company-stop');
-  const compact = new Intl.NumberFormat('en',{notation:'compact',maximumSignificantDigits:3});
-  const live = j => j.status === 'running' || j.status === 'queued';
+  const live = isActive;
   let current = '', shown = '', marked = null, tabStop = '', frame = 0, cols = 1;
   let nodes = new Map();
 
@@ -39,6 +38,7 @@ const teamView = (() => {
   function placeName(node) {
     const {role,team} = node.job;
     if (role === 'manager') return team || 'Manager';
+    if (role === 'reviewer') return 'Reviewer';
     if (!node.parent && !role) return 'Lead';
     return team && team !== node.parent?.job.team ? team : 'Worker';
   }
@@ -62,7 +62,7 @@ const teamView = (() => {
     card.onfocus = () => { tabStop = job.id; tabStops(); };
     const foot = create('span','company-foot');
     foot.append(create('span','state'),create('span','company-model'));
-    card.append(mark(job.agent),create('span','company-place'),create('time'),create('span','company-title'),create('span','company-step'),foot);
+    card.append(mark(job.agent),create('span','company-place'),create('time'),create('span','company-title'),create('span','company-step'),create('span','company-step'),foot);
     end.classList.add('company-end');
     end.onclick = () => stop(job.id);
     cell.append(card,end);
@@ -71,7 +71,7 @@ const teamView = (() => {
   }
   function update(item,node) {
     const j = node.job, [card,end] = item.firstElementChild.children;
-    const [,where,time,title,step,foot] = card.children, [state,model] = foot.children;
+    const [,where,time,title,step,numbers,foot] = card.children, [state,model] = foot.children;
     const status = needsYou(j) ? 'waiting' : j.status;
     if (card.dataset.status !== status) card.dataset.status = status;
     if (card.dataset.role !== (j.role || '')) card.dataset.role = j.role || '';
@@ -80,6 +80,8 @@ const teamView = (() => {
     write(title,j.title);
     step.hidden = j.status === 'done' || j.status === 'stopped';
     write(step,step.hidden ? '' : preview(j));
+    write(numbers,[copyLabel(j),facts(j)].filter(Boolean).join(' · '));
+    numbers.hidden = !numbers.textContent;
     stateLabel(state,j);
     write(model,modelName(j));
     const tip = [j.title,step.textContent,model.textContent].filter(Boolean).join('\n');
@@ -143,7 +145,7 @@ const teamView = (() => {
     const tokens = all.reduce((sum,{job:{usage}}) => sum + (usage?.input || 0) + (usage?.output || 0),0);
     write($('#company-summary'),[amount(all.length,'agent'),working && working + ' working',
       waiting && waiting + (waiting === 1 ? ' needs you' : ' need you'),
-      tokens && compact.format(tokens).replace('K','k') + ' tokens'].filter(Boolean).join(' · '));
+      tokenText(tokens)].filter(Boolean).join(' · '));
     stopAll.hidden = !stoppable(root).length;
     sync(tree,[root],n => n.job.id,build,update);
     fit(root);
@@ -217,7 +219,7 @@ const teamView = (() => {
       refresh();
     },
     focus(id) {
-      const card = view === 'team' && find(id);
+      const card = view === 'team' ? find(id) : null;
       card?.focus({preventScroll:true});
       return !!card;
     }

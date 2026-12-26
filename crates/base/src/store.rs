@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
 /// Windows refuses to read or replace a file for a moment while antivirus or indexing uses it.
 fn retry<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
@@ -56,7 +57,14 @@ pub struct Store {
     dir: PathBuf,
     ignored_file: PathBuf,
     jobs: RefCell<IndexMap<String, Job>>,
+    pub checking: RefCell<HashSet<String>>,
     sessions: RefCell<IndexMap<String, String>>,
+    /// The program of each running task: its ID and creation time. Only on disk, never part of a task here.
+    processes: RefCell<HashMap<String, (u32, u64)>>,
+    /// Whole records the disk did not take yet.
+    unsaved: RefCell<IndexMap<String, Value>>,
+    /// The number of the latest search; older ones give up.
+    searches: Arc<AtomicU64>,
     ignored: RefCell<IndexSet<String>>,
     /// Counts what was saved or removed, so that a slower save never replaces something newer.
     saves: Cell<u64>,
@@ -66,6 +74,15 @@ const ENDED: [&str; 3] = ["done", "failed", "stopped"];
 /// Whether the task's branch copy is still there. Without the task nobody could merge or remove it.
 pub fn has_copy(job: &Value) -> bool {
     job["worktree"].is_object() && !text(job, "folder").is_empty() && Path::new(text(job, "folder")).exists()
+}
+pub fn pending_copy(job: &Value) -> bool {
+    let copy = &job["copy"];
+    copy.is_object() && (copy["state"] == "open" || Path::new(text(copy, "path")).try_exists().unwrap_or(true))
+}
+/// Whether the conversation of a task contains `query`, which is in lower case.
+fn mentions(record: &Value, query: &str) -> bool {
+    let found = |s: &str| s.to_lowercase().contains(query);
+    found(text(record, "prompt")) || found(text(record, "result")) || messages_of(record).iter().any(|m| found(text(m, "text")))
 }
 /// Takes back a follow-up that still waited for a slot: the task is again as it was before, and the text stays in the conversation.
 pub fn withdraw(job: &mut Value) -> bool {
@@ -94,7 +111,8 @@ impl Store {
         let ignored_file = data.join("ignored.json");
         let ignored = read_json(&ignored_file).and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
             .filter_map(Value::as_str).filter(|id| valid_id(id)).map(String::from).collect();
-        let store = Store { dir, ignored_file, jobs: Default::default(), sessions: Default::default(), ignored: RefCell::new(ignored), saves: Cell::new(0) };
+        let store = Store { dir, ignored_file, checking: Default::default(), jobs: Default::default(), sessions: Default::default(), processes: Default::default(),
+            unsaved: Default::default(), searches: Default::default(), ignored: RefCell::new(ignored), saves: Cell::new(0) };
         for entry in std::fs::read_dir(&store.dir)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else { continue };
@@ -103,16 +121,34 @@ impl Store {
                 store.sessions.borrow_mut().insert(id.into(), text(&job, "sessionId").into());
             }
             delete(&mut job, "sessionId");
+            let process = job["process"].clone();
+            delete(&mut job, "process");
+            let mut changed = false;
             let status = text(&job, "status").to_string();
+            if job["check"]["state"] == "running" {
+                job["check"]["state"] = json!("stopped");
+                changed = true;
+            }
             let waiting = status == "queued" && parse_date(text(&job, "notBefore")).is_some();
             if text(&job, "source") == "app" && !waiting && ["running", "queued"].contains(&status.as_str()) {
+                if status == "running" && let (Some(pid), Some(started)) = (process["pid"].as_u64().and_then(|p| u32::try_from(p).ok()), process["started"].as_u64()) {
+                    crate::proc::end_left(pid, started);
+                }
                 if !withdraw(&mut job) {
                     finish(&mut job, "stopped", &now(), "");
+                    if status == "running" {
+                        job["interrupted"] = json!(true);
+                    }
                 }
                 job["canReply"] = json!(store.session(id).is_some());
-                store.save(&job)?;
+                changed = true;
             }
-            store.remember(&Rc::new(RefCell::new(job)));
+            let job = Rc::new(RefCell::new(job));
+            if !changed {
+                store.remember(&job);
+            } else if let Err(err) = store.persist(&job) {
+                eprintln!("Could not save job: {:?}", err.kind());
+            }
         }
         Ok(Rc::new(store))
     }
@@ -128,6 +164,13 @@ impl Store {
     }
     pub fn set_session(&self, id: &str, session: &str) {
         self.sessions.borrow_mut().insert(id.into(), session.into());
+    }
+    /// The program that works on a task, or None once it has ended.
+    pub fn set_process(&self, id: &str, process: Option<(u32, u64)>) {
+        match process {
+            Some(process) => self.processes.borrow_mut().insert(id.into(), process),
+            None => self.processes.borrow_mut().remove(id),
+        };
     }
     /// Whether a task of the app already uses this session.
     pub fn has_session(&self, session: &str) -> bool {
@@ -153,6 +196,7 @@ impl Store {
         let kept = if text(&job.borrow(), "status") == "running" { job.clone() } else {
             let mut copy = job.borrow().clone();
             delete(&mut copy, "messages");
+            delete(&mut copy, "plan");
             delete(&mut copy, "followUp");
             copy["steps"] = json!([]);
             for key in ["prompt", "result"] {
@@ -164,6 +208,23 @@ impl Store {
             Rc::new(RefCell::new(copy))
         };
         self.jobs.borrow_mut().insert(id, kept);
+    }
+    /// Remembers a task and saves it. When the disk refuses, the whole record stays here until `save_again` succeeds.
+    pub fn persist(&self, job: &Job) -> io::Result<()> {
+        self.remember(job);
+        let job = job.borrow();
+        self.save(&job).inspect_err(|_| { self.unsaved.borrow_mut().insert(text(&job, "id").into(), job.clone()); })
+    }
+    pub fn save_again(&self) {
+        let ids: Vec<String> = self.unsaved.borrow().keys().cloned().collect();
+        for id in ids {
+            // A removed task must not come back.
+            let Some(job) = self.full(&id) else {
+                self.unsaved.borrow_mut().shift_remove(&id);
+                continue;
+            };
+            let _ = self.save(&job.borrow());
+        }
     }
     fn read(&self, id: &str) -> Option<Value> {
         let file = self.filename(id).ok()?;
@@ -189,21 +250,26 @@ impl Store {
             }
         }
         // Up to 0.1.1 a refused command marked the finished task as needing permission, and up to 0.3 a subagent could ask the user.
-        if text(&job["need"], "kind") == "permission" || truthy(&job["subagent"]) && text(&job["need"], "kind") == "question" {
+        // One that still ran is stopped at the start instead.
+        if text(&job, "status") != "running" && (text(&job["need"], "kind") == "permission" || truthy(&job["subagent"]) && text(&job["need"], "kind") == "question") {
             job["need"] = Value::Null;
             job["status"] = json!("done");
             job["now"] = json!("Finished");
         }
         Some(job)
     }
-    /// The whole record: the live one while it runs, otherwise a fresh copy from disk.
+    /// The whole record: the live one while it runs, otherwise a fresh copy, from disk unless it could not be saved.
     pub fn full(&self, id: &str) -> Option<Job> {
         let job = self.get(id)?;
         if text(&job.borrow(), "status") == "running" {
             return Some(job);
         }
+        if let Some(record) = self.unsaved.borrow().get(id) {
+            return Some(Rc::new(RefCell::new(record.clone())));
+        }
         let mut record = self.read(id)?;
         delete(&mut record, "sessionId");
+        delete(&mut record, "process");
         Some(Rc::new(RefCell::new(record)))
     }
     fn record(&self, job: &Value) -> Value {
@@ -211,11 +277,16 @@ impl Store {
         if let Some(session) = self.session(text(job, "id")) {
             copy["sessionId"] = json!(session);
         }
+        if let Some((pid, started)) = self.processes.borrow().get(text(job, "id")) {
+            copy["process"] = json!({ "pid": pid, "started": started });
+        }
         copy
     }
     pub fn save(&self, job: &Value) -> io::Result<()> {
         self.saves.set(self.saves.get() + 1);
-        write_json(&self.filename(text(job, "id"))?, &self.record(job))
+        write_json(&self.filename(text(job, "id"))?, &self.record(job))?;
+        self.unsaved.borrow_mut().shift_remove(text(job, "id"));
+        Ok(())
     }
     /// Saves a running task while the engine goes on: only the rename happens on its thread.
     /// False when something newer was saved in the meantime.
@@ -229,6 +300,7 @@ impl Store {
             return Ok(false);
         }
         replace_file(&tmp, &file)?;
+        self.unsaved.borrow_mut().shift_remove(text(&job.borrow(), "id"));
         Ok(true)
     }
     fn save_ignored(&self) -> io::Result<()> {
@@ -257,6 +329,8 @@ impl Store {
         }
         self.jobs.borrow_mut().shift_remove(id);
         self.sessions.borrow_mut().shift_remove(id);
+        self.processes.borrow_mut().remove(id);
+        self.unsaved.borrow_mut().shift_remove(id);
         Ok(())
     }
     /// Finished tasks that may go. Not those of a team that is still at work, whose other members need them, and none with a branch copy.
@@ -270,7 +344,7 @@ impl Store {
             }
             id.to_string()
         };
-        let busy: HashSet<String> = all.iter().map(|j| j.borrow()).filter(|j| !ENDED.contains(&text(j, "status")))
+        let busy: HashSet<String> = all.iter().map(|j| j.borrow()).filter(|j| !ENDED.contains(&text(j, "status")) || pending_copy(j) || self.checking.borrow().contains(text(j, "id")))
             .map(|j| top(text(&j, "id"))).collect();
         all.iter().map(|j| j.borrow()).filter(|j| ENDED.contains(&text(j, "status")) && !busy.contains(&top(text(j, "id"))) && !has_copy(j))
             .map(|j| (text(&j, "lastActivity").to_string(), text(&j, "id").to_string())).collect()
@@ -287,25 +361,36 @@ impl Store {
     pub async fn search_jobs(&self, query: &Value) -> Value {
         let Some(query) = query.as_str().filter(|q| q.len() <= 16000 && crate::js::len(q) <= 4000) else { return fail("Enter a search term.") };
         let query = query.trim().to_lowercase();
-        let found = |s: &str| s.to_lowercase().contains(&query);
-        let mut ids = vec![];
+        let (searches, own) = (self.searches.clone(), self.searches.fetch_add(1, Ordering::Relaxed) + 1);
+        // What already matched, and the files that still have to be read.
+        let mut rows: Vec<(String, Option<PathBuf>)> = vec![];
         for job in self.all() {
-            let (id, title, running) = {
-                let job = job.borrow();
-                (text(&job, "id").to_string(), found(text(&job, "title")), text(&job, "status") == "running")
-            };
-            let matches = |record: &Value| found(text(record, "prompt")) || found(text(record, "result"))
-                || messages_of(record).iter().any(|m| found(text(m, "text")));
-            let hit = title || if running { matches(&job.borrow()) } else {
-                // Read one record at a time, yielding to agent output between files. History may be cleared meanwhile.
-                match self.filename(&id) {
-                    Ok(file) => tokio::fs::read(file).await.ok().and_then(|d| serde_json::from_slice(&d).ok()).is_some_and(|r| matches(&r)),
-                    Err(_) => false,
-                }
-            };
-            if hit {
-                ids.push(id);
+            let job = job.borrow();
+            let id = text(&job, "id").to_string();
+            let unsaved = self.unsaved.borrow();
+            let here = if text(&job, "status") == "running" { Some(&*job) } else { unsaved.get(&id) };
+            if text(&job, "title").to_lowercase().contains(&query) || here.is_some_and(|record| mentions(record, &query)) {
+                rows.push((id, None));
+            } else if let (None, Ok(file)) = (here, self.filename(&id)) {
+                rows.push((id, Some(file)));
             }
+        }
+        // Long histories take a while to read. The engine goes on meanwhile, and history may be cleared.
+        let latest = searches.clone();
+        let ids = tokio::task::spawn_blocking(move || {
+            let mut ids = vec![];
+            for (id, file) in rows {
+                if latest.load(Ordering::Relaxed) != own {
+                    break;
+                }
+                if file.is_none_or(|f| std::fs::read(f).ok().and_then(|d| serde_json::from_slice(&d).ok()).is_some_and(|r| mentions(&r, &query))) {
+                    ids.push(id);
+                }
+            }
+            ids
+        }).await.unwrap_or_default();
+        if searches.load(Ordering::Relaxed) != own {
+            return json!({ "ok": true, "ids": [], "cancelled": true });
         }
         json!({ "ok": true, "ids": ids })
     }

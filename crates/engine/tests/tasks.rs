@@ -553,7 +553,9 @@ fn quitting_stops_everything_and_starts_nothing() {
         for id in &all[..3] {
             f.child(id).await;
         }
-        assert!(app.engine.stop_all().await);
+        // Nothing new starts while the rest ends.
+        let (stopped, late) = tokio::join!(biased; app.engine.stop_all(), app.try_start(json!({ "agent": "claude", "model": "sonnet" })));
+        assert_eq!((stopped, &late["error"]), (true, &json!("Tesseract is closing.")));
         // The app exits right after this, so everything is saved by now.
         assert_eq!(app.engine.running(), 0);
         for id in &all {
@@ -651,7 +653,12 @@ fn claude_asks_through_its_own_channel() {
         request("2", "rm -rf dist");
         until!(app.job(&id).await["steps"].as_array().unwrap().len() == 2 && truthy(&app.job(&id).await["need"]));
         assert_eq!((app.job(&id).await["need"]["id"].clone(), app.status(&id).await), (json!("1"), "running".into()));
-        assert_eq!(f.open().job(&id).await["need"], Value::Null);
+        // After a crash nobody can answer any more. A copy, because a restart would end the agent too.
+        let mut saved = app.job(&id).await;
+        js::assign(&mut saved, json!({ "status": "running" }));
+        f.write(&format!("restarted/jobs/{id}.json"), saved.to_string());
+        let restarted = base::store::Store::new(&f.home.join("restarted")).unwrap();
+        assert_eq!(restarted.get(&id).unwrap().borrow()["need"], Value::Null);
         for (task, request, choice) in [(id.as_str(), "1", "yes"), ("x", "1", "once"), (&id, "9", "once")] {
             assert_eq!(app.answer(task, &json!(request), choice).await["ok"], false);
         }
@@ -1098,5 +1105,103 @@ fn the_last_turn_can_be_undone_but_not_while_or_after_others_worked_there() {
         assert_eq!(app.one("remove", json!(id)).await["ok"], true);
         until!(!refs().contains(&id));
         assert!(refs().contains(&next));
+    });
+}
+
+#[test]
+fn undo_one_file_keeps_the_rest_of_the_turn() {
+    run(|f| async move {
+        let root = Path::new(&f.project);
+        std::fs::remove_dir(root.join(".git")).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(root).output().unwrap().status.success());
+        let app = f.open();
+        let id = app.start(claude()).await;
+        let child = f.child(&id).await;
+        child.prompt().await;
+        for file in ["one", "two"] { std::fs::write(root.join(file), "new").unwrap() }
+        child.send(json!({ "type": "result", "result": "Done", "session_id": "abc" }));
+        child.exit(0);
+        until!(app.job(&id).await["undo"]["files"] == 2);
+        let changes = app.one("turnChanges", json!(id)).await;
+        assert_eq!(changes["files"].as_array().unwrap().len(), 2);
+        assert_eq!(app.call("undoChanges", &[json!(id), json!("one"), json!("old")]).await,
+            json!({ "ok": false, "error": "These changes are no longer the latest. Look again before undoing." }));
+        assert_eq!(app.call("undoChanges", &[json!(id), json!("one"), changes["turn"].clone()]).await["restored"], 1);
+        let rest = app.one("turnChanges", json!(id)).await;
+        assert_eq!((&rest["files"][0]["path"], &rest["files"][1], &rest["turn"]), (&json!("two"), &Value::Null, &changes["turn"]));
+        assert!(!root.join("one").exists() && root.join("two").exists());
+        assert_eq!(app.job(&id).await["undo"]["files"], 1);
+        assert_eq!(app.call("undoChanges", &[json!(id), Value::Null, changes["turn"].clone()]).await["restored"], 1);
+        assert!(!root.join("two").exists());
+        let stale = async || app.call("undoChanges", &[json!(id), Value::Null, changes["turn"].clone()]).await["error"].clone();
+        const STALE: &str = "These changes are no longer the latest. Look again before undoing.";
+        assert_eq!(stale().await, STALE, "all of it was undone");
+        assert_eq!(app.one("undoChanges", json!(id)).await["error"], "There is nothing to undo.");
+        assert_eq!(app.reply(&id, "Go on").await["ok"], true);
+        let child = f.turn(&id, 1).await;
+        child.prompt().await;
+        assert_eq!(stale().await, STALE, "a new turn began");
+        child.send(json!({ "type": "result", "result": "Nothing to change." }));
+        child.exit(0);
+        until!(app.status(&id).await == "done");
+        assert_eq!(stale().await, STALE, "the new turn changed nothing");
+    });
+}
+
+#[test]
+fn the_program_of_a_task_is_saved_but_never_shown() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.params("turn/start").await;
+        let saved = || read_json(&f.data.join("jobs").join(format!("{id}.json"))).unwrap();
+        assert!(saved()["process"]["pid"].is_u64() && saved()["process"]["started"].is_u64());
+        child.say("Half way");
+        until!(f.updates.borrow().iter().any(|u| u["type"] == "job"));
+        let hidden = |job: Value| job["id"] == id.as_str() && job.get("process").is_none();
+        assert!(hidden(app.job(&id).await) && hidden(app.listed(&id).await));
+        child.finish("Done");
+        until!(app.status(&id).await == "done");
+        assert!(hidden(app.job(&id).await) && saved().get("process").is_none());
+        assert!(f.updates.borrow().iter().all(|u| u["job"].get("process").is_none()));
+    });
+}
+
+#[test]
+fn quitting_interrupts_a_task_but_the_user_stops_it() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        f.child(&id).await.params("turn/start").await;
+        until!(app.job(&id).await["canReply"] == true || !app.job(&id).await["steps"].is_null());
+        assert!(app.engine.stop_all().await);
+        assert_eq!((app.status(&id).await.as_str(), &app.job(&id).await["interrupted"]), ("stopped", &json!(true)));
+        assert_eq!(app.listed(&id).await["interrupted"], true);
+        assert_eq!(app.reply(&id, "Go on").await["ok"], true);
+        assert!(app.job(&id).await.get("interrupted").is_none());
+        f.turn(&id, 1).await.params("turn/start").await;
+        assert_eq!(app.one("stop", json!(id)).await["ok"], true);
+        until!(app.status(&id).await == "stopped");
+        assert!(app.job(&id).await.get("interrupted").is_none());
+    });
+}
+
+#[test]
+fn a_result_the_disk_refused_is_saved_later() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.params("turn/start").await;
+        let block = f.data.join("jobs").join(format!("{id}.json.tmp"));
+        std::fs::create_dir(&block).unwrap();
+        let answer = "word ".repeat(200) + "end";
+        child.finish(&answer);
+        until!(app.status(&id).await == "done");
+        assert_eq!(app.job(&id).await["result"], answer);
+        std::fs::remove_dir(&block).unwrap();
+        app.engine.tick(js::now_ms()).await;
+        assert_eq!(read_json(&f.data.join("jobs").join(format!("{id}.json"))).unwrap()["result"], answer);
     });
 }

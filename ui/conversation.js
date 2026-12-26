@@ -25,7 +25,7 @@ function conversationMessages(j) {
   return messages;
 }
 
-function highlight(root,pattern) {
+function markMatches(root,pattern) {
   const found = [], nodes = [], walk = document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
   while (walk.nextNode()) nodes.push(walk.currentNode);
   for (const node of nodes) {
@@ -122,7 +122,7 @@ function buildConversation(root,id) {
           body.className = 'markdown';
           markdown(body,text);
         }
-        item.matchesFound = pattern ? highlight(body,pattern) : [];
+        item.matchesFound = pattern ? markMatches(body,pattern) : [];
       }
       for (const mark of item.matchesFound) hits.push(mark);
     });
@@ -132,6 +132,12 @@ function buildConversation(root,id) {
     const reveal = hits.length && globalQuery && term === globalQuery && (searchChanged || firstMatch);
     if (reveal) panel.open = true;
     select(changed || searchChanged ? 0 : Math.min(current,hits.length-1),changed || reveal || firstMatch);
+    if (reveal) {
+      const found = hits[0].closest('li');
+      hits[0].scrollIntoView({block:'center'});
+      found.classList.add('found');
+      found.onanimationend = () => found.classList.remove('found');
+    }
   }
   input.oninput = () => render(messages,false);
   prev.onclick = () => select(current-1,true);

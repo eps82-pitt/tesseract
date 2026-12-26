@@ -286,8 +286,10 @@ impl Settings {
         if let Some(instructions) = text(&input["instructions"], 4000) {
             entry["instructions"] = json!(instructions);
         }
-        if let Some(command) = text(&input["runCommand"], 4000).filter(|c| !c.contains(['\r', '\n'])) {
-            entry["runCommand"] = json!(command);
+        for name in ["runCommand", "checkCommand"] {
+            if let Some(command) = text(&input[name], 4000).filter(|c| !c.contains(['\r', '\n'])) {
+                entry[name] = json!(command);
+            }
         }
         if let Some(folders) = input["folders"].as_array() {
             let folders: IndexSet<String> = folders.iter().filter_map(local_folder).map(resolved).collect();

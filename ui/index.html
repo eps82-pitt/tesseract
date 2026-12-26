@@ -14,6 +14,7 @@
   <script defer src="composer.js"></script>
   <script defer src="conversation.js"></script>
   <script defer src="job.js"></script>
+  <script defer src="notes.js"></script>
   <script defer src="company.js"></script>
   <script defer src="controls.js"></script>
   <script defer src="files.js"></script>
@@ -220,7 +221,7 @@
         <button id="close" class="icon" data-icon="close" aria-label="Close task" title="Close task (Esc)"></button>
       </div>
       <h1 id="title"></h1>
-      <div class="meta"><span id="status"></span><span id="elapsed"></span></div>
+      <div class="meta"><span id="status"></span><span id="elapsed"></span><span id="facts" hidden><span></span><span title="Estimated API price; your plan may cover it"></span><span id="context"></span></span></div>
     </header>
     <div id="stall-warning" role="status" hidden>
       <span></span><button type="button">See step</button>
@@ -232,6 +233,19 @@
         <p></p>
       </details>
       <section id="parent-link" aria-label="Parent task" hidden></section>
+      <details id="plan" hidden>
+        <summary class="muted" data-icon="right">Plan</summary>
+        <div class="markdown"></div>
+      </details>
+      <section id="copy" aria-label="Own copy" hidden>
+        <div class="wt-head"><i data-icon="branch"></i><strong id="copy-state"></strong></div>
+        <div class="wt-actions">
+          <button type="button" id="copy-combine" class="primary">Combine</button>
+          <button type="button" id="copy-discard" data-icon="trash">Discard</button>
+        </div>
+        <p id="copy-result" role="status"></p>
+        <p id="copy-error" class="error" role="alert"></p>
+      </section>
       <section id="worktree-bar" aria-label="Task branch" hidden>
         <div class="wt-head">
           <i data-icon="branch"></i>
@@ -254,8 +268,20 @@
       </section>
       <section id="conversation" hidden></section>
       <section id="outcome"><h2>Result</h2><div id="result"></div></section>
+      <section id="check" aria-label="Checks" hidden>
+        <div class="wt-head">
+          <span id="check-state" role="status"></span><span id="check-note" class="muted"></span>
+          <div class="wt-actions">
+            <button type="button" id="check-stop" data-icon="stop">Stop</button>
+            <button type="button" id="check-send">Send to agent</button>
+          </div>
+        </div>
+        <p id="check-tests" class="muted"></p>
+        <p id="check-error" class="error" role="alert"></p>
+        <details id="check-output"><summary class="muted" data-icon="right">Output</summary><pre tabindex="0" aria-label="Check output"></pre></details>
+      </section>
       <section id="subagents-section" hidden><h2>Subagents <span id="subagent-total"></span><button type="button" id="open-team">Open team</button></h2></section>
-      <section id="changes"><h2>Files changed <span id="total"></span></h2><p id="scope" class="muted"></p><div id="files"></div></section>
+      <section id="changes"><h2>Files changed <span id="total"></span></h2><div id="change-scope" role="group" aria-label="Changes to show" hidden><button type="button">Last turn</button><button type="button">All changes</button></div><p id="scope" class="muted"></p><div id="files"></div></section>
       <section id="activity"><h2>Steps <span id="step-count"></span></h2><button type="button" id="earlier-steps" hidden></button><div id="steps"></div></section>
     </div>
     <footer>
@@ -277,6 +303,7 @@
       </div>
       <div class="actions">
         <button id="stop" data-icon="stop"><span>Stop</span></button>
+        <button id="continue" data-icon="play" hidden>Continue</button>
         <button id="retry" data-icon="refresh" hidden>Try again</button>
         <button id="open" data-icon="external">Open in VS Code</button>
       </div>

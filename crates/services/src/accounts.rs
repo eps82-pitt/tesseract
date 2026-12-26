@@ -2,7 +2,7 @@
 use crate::{Files, Output, Run, TOOL_TIMEOUT, strings};
 use base::{Env, Value, agents::{self, cli_name, valid_id}, extra::extra, fail, files::is_link as meta_is_link,
     js::{self, has, matches, replace_all, test, text}, json, proc::ToolError, re, store::{read_json, write_json}};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -79,12 +79,16 @@ pub struct Accounts {
     root: PathBuf,
     /// `{claude: {active, profiles: [{id, name}]}, codex, copilot}`, as on disk.
     store: RefCell<Value>,
+    /// The file on disk could not be read, and is not kept aside yet.
+    damaged: Cell<bool>,
 }
 
 impl Accounts {
     pub fn new(options: Options) -> Accounts {
         let file = options.data.join("accounts.json");
-        let saved = read_json(&file).unwrap_or(Value::Null);
+        let saved = read_json(&file).filter(Value::is_object);
+        let damaged = Cell::new(saved.is_none() && file.exists());
+        let saved = saved.unwrap_or(Value::Null);
         let mut store = json!({});
         for (agent, _) in PROFILE_ENV {
             let raw = &saved[agent];
@@ -98,10 +102,16 @@ impl Accounts {
             let active = profiles.iter().find(|p| p["id"] == raw["active"]).map_or(json!("default"), |p| p["id"].clone());
             store[agent] = json!({ "active": active, "profiles": profiles });
         }
-        Accounts { root: options.data.join("accounts"), file, store: RefCell::new(store), o: options }
+        Accounts { root: options.data.join("accounts"), file, store: RefCell::new(store), damaged, o: options }
     }
 
     fn persist(&self) -> io::Result<()> {
+        if self.damaged.get() {
+            let mut aside = self.file.clone().into_os_string();
+            aside.push(".damaged");
+            std::fs::copy(&self.file, aside)?;
+            self.damaged.set(false);
+        }
         write_json(&self.file, &self.store.borrow())
     }
     fn binary(&self, agent: &str) -> PathBuf {

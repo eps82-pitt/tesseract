@@ -60,8 +60,8 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
         let config = std::fs::read_to_string(f.data.join("subagents-claude.json")).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&config).unwrap(), json!({ "mcpServers": { "tesseract": { "command": "tesseract.exe", "args": ["--subagent-tool"] } } }));
         let said = l.child.prompt().await;
-        assert!(said.starts_with("Subagents are enabled: ") && said.contains("whichever that is, your own agent and model included") && said.contains("Work as a company by default"));
-        assert!(said.replace(SAVE_CONTEXT, "").replace(ASK_FOR_TITLE, "").split_whitespace().count() < 360);
+        assert!(said.starts_with("Subagents are enabled: ") && said.contains("Work alone by default") && said.contains("combine_subagent"));
+        assert!(said.replace(SAVE_CONTEXT, "").replace(ASK_FOR_TITLE, "").split_whitespace().count() < 480);
         assert!(!l.child.line().contains(&l.token) && !said.contains(&l.token) && !config.contains(&l.token));
         assert!(l.child.line().contains("--mcp-config ") && l.child.line().contains("--allowedTools mcp__tesseract__list_subagents,"));
         l.child.send(json!({ "type": "system", "session_id": "abc" }));
@@ -69,7 +69,7 @@ fn only_a_lead_gets_the_tool_and_its_token_is_never_shown() {
         until!(app.status(&l.id).await != "running");
         app.reply(&l.id, "and more").await;
         let next = f.turn(&l.id, 1).await;
-        assert_eq!(next.prompt().await, "Subagents are still on: keep working as a company, and work alone only for a plain question or a quick change of a few lines. Use message_subagent for more work on what a subagent already did, and start a manager for each new area. Check limits first.\n\nand more");
+        assert_eq!(next.prompt().await, "Subagents are still on: work alone unless a part is independent, needs wide reading or a review. Use message_subagent for more work on what a subagent already did, and list_subagents for current limits before starting others.\n\nand more");
         assert_ne!(next.env("MC_SUBAGENT_TOKEN"), l.token);
 
         let l = lead(&f, &app, codex()).await;
@@ -121,7 +121,7 @@ fn a_token_works_only_for_its_running_task() {
         assert_eq!(call_pipe(r"\\.\pipe\tesseract-nothing", &l.token, "list_subagents", &json!({})).await["error"], "Could not reach Tesseract for subagent control.");
         assert_eq!(l.call("other", json!({})).await["error"], "Unknown subagent call.");
         assert_eq!(l.begin("codex", json!({ "task": "x".repeat(1024 * 1024) })).await["error"], "Subagent request is too large.");
-        for (args, error) in [(json!([]), "Provide subagent arguments as an object."), (json!({ "agent": "codex", "title": "x", "task": "x", "role": "boss" }), "role must be manager or worker."),
+        for (args, error) in [(json!([]), "Provide subagent arguments as an object."), (json!({ "agent": "codex", "title": "x", "task": "x", "role": "boss" }), "role must be manager, worker or reviewer."),
             (json!({ "agent": "codex", "title": "x", "task": "x", "role": "manager" }), "Name the team this manager runs."),
             (json!({ "agent": "codex", "title": "x", "task": "x", "team": "x".repeat(41) }), "Provide a short team name (up to 40 characters)."),
             (json!({ "agent": "perplexity" }), "Choose an agent: claude, codex, gemini, copilot, grok, kimi, free."),
@@ -379,6 +379,7 @@ fn subagents_go_on_while_their_lead_waits_at_a_limit() {
         let app = f.open();
         let at_limit = async |status: &str| {
             let l = lead(&f, &app, claude()).await;
+            assert_eq!(l.call("plan", json!({ "text": "Keep the public API" })).await["result"]["by"], l.id);
             let sub = l.sub("codex").await;
             let child = f.child(&sub).await;
             child.params("turn/start").await;
@@ -414,7 +415,9 @@ fn subagents_go_on_while_their_lead_waits_at_a_limit() {
         write_json(&file, &job).unwrap();
         let next = f.open();
         next.engine.start().await;
-        assert!(f.turn(&id, 1).await.prompt().await.ends_with("Continue the previous task from where you stopped. Collect the results of your subagents with wait_for_subagents."));
+        let prompt = f.turn(&id, 1).await.prompt().await;
+        assert!(prompt.contains("Keep the public API"));
+        assert!(prompt.ends_with("Continue the previous task from where you stopped. Collect the results of your subagents with wait_for_subagents."));
     });
 }
 
@@ -768,7 +771,7 @@ fn the_tool_speaks_mcp_over_the_real_pipe() {
         assert_eq!(ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await, None);
         assert_eq!(ask(request("ping", json!({}))).await.unwrap()["result"], json!({}));
         let tools = ask(request("tools/list", json!({}))).await.unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message"]);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan"]);
         for (message, code) in [(json!([]), -32600), (request("other", json!({})), -32601), (request("tools/call", json!({ "name": "rm" })), -32602)] {
             assert_eq!(ask(message).await.unwrap()["error"]["code"], code);
         }
@@ -787,5 +790,227 @@ fn the_tool_speaks_mcp_over_the_real_pipe() {
         let (_, waited) = call("wait_for_subagents", json!({ "ids": [id] })).await;
         let waited: Value = serde_json::from_str(&waited).unwrap();
         assert_eq!((&waited["allDone"], &waited["results"][0]["result"]), (&json!(true), &json!("MCP done")));
+    });
+}
+
+#[test]
+fn reviewers_get_the_request_files_and_plan_and_wait_all_returns_facts() {
+    run(|f| async move {
+        let app = f.open();
+        let mut choice = codex();
+        choice["prompt"] = json!("Fix the counter");
+        let l = lead(&f, &app, choice).await;
+        l.child.prompt().await;
+        assert_eq!(l.call("plan", json!({ "text": "Check overflow" })).await["ok"], true);
+        assert!(app.listed(&l.id).await.get("plan").is_none());
+        let author = l.sub("claude").await;
+        let writer = f.child(&author).await;
+        writer.prompt().await;
+        for (id, name, input, failed) in [("1", "Edit", json!({ "file_path": "counter.rs" }), false), ("2", "Bash", json!({ "command": "cargo test" }), true)] {
+            writer.send(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] } }));
+            writer.send(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "is_error": failed, "content": "output" }] } }));
+        }
+        writer.send(json!({ "type": "result", "result": "Built", "usage": { "input_tokens": 9, "output_tokens": 5 } }));
+        writer.exit(0);
+        until!(app.status(&author).await == "done");
+        assert_eq!(l.begin("claude", json!({ "role": "reviewer", "reviews": [l.id] })).await["ok"], false);
+        let started = l.begin("claude", json!({ "role": "reviewer", "reviews": [author], "readOnly": false })).await;
+        assert_eq!(started["result"]["readOnly"], true);
+        let reviewer = connected(&f, text(&started["result"], "id")).await;
+        assert!(reviewer.child.line().contains("--permission-mode plan"));
+        let prompt = reviewer.child.prompt().await;
+        for word in ["Fix the counter", "counter.rs", "Write no plan file", "last message"] { assert!(prompt.contains(word), "{prompt}") }
+        assert_eq!(reviewer.call("plan", json!({})).await["result"]["text"], "Check overflow");
+        assert_eq!(reviewer.call("plan", json!({ "text": "replace" })).await["ok"], false);
+        let third = l.sub("claude").await;
+        let helper = f.child(&third).await;
+        helper.prompt().await;
+        let (wait, _) = tokio::join!(l.call("wait_for_subagents", json!({ "ids": [author, reviewer.id, third], "all": true })), async {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            for child in [&helper, &reviewer.child] {
+                child.send(json!({ "type": "result", "result": "Checked" }));
+                child.exit(0);
+            }
+        });
+        assert_eq!(wait["result"]["allDone"], true);
+        let results = &wait["result"]["results"];
+        assert!(results[0]["minutes"].is_number());
+        assert_eq!(results[0]["tokens"], 14);
+        assert_eq!(results[0]["failedCommands"], 1);
+        assert!(text(&results[1], "next").contains(&author));
+        let list = l.list().await;
+        let claude = list["agents"].as_array().unwrap().iter().find(|a| a["id"] == "claude").unwrap();
+        assert!(claude["models"].as_array().unwrap().iter().any(|m| m["record"] == json!({ "done": 3, "failed": 0 })));
+    });
+}
+
+#[test]
+fn a_message_to_a_finished_subagent_restarts_the_check_once() {
+    run(|f| async move {
+        let project = std::path::Path::new(&f.project);
+        std::fs::remove_dir(project.join(".git")).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(project).output().unwrap().status.success());
+        std::fs::write(project.join("hold"), "").unwrap();
+        let app = f.open();
+        app.project(json!({ "checkCommand": "Add-Content runs x; while (Test-Path hold) { Start-Sleep -Milliseconds 50 }" })).await;
+        let l = lead(&f, &app, codex()).await;
+        l.child.prompt().await;
+        let worker = l.sub("codex").await;
+        let helper = f.child(&worker).await;
+        helper.prompt().await;
+        std::fs::write(project.join("one.test.js"), "first").unwrap();
+        helper.finish("Built");
+        until!(app.status(&worker).await == "done");
+        l.child.finish("All done");
+        let runs = || std::fs::read_to_string(project.join("runs")).unwrap_or_default().lines().count();
+        until!(runs() == 1);
+        assert_eq!(app.reply(&worker, "One more").await["ok"], true);
+        assert!(app.job(&l.id).await["check"].is_null());
+        let again = f.turn(&worker, 1).await;
+        again.prompt().await;
+        std::fs::write(project.join("two.test.js"), "second").unwrap();
+        std::fs::remove_file(project.join("hold")).unwrap();
+        again.finish("Built more");
+        until!(app.job(&l.id).await["check"]["state"] == "passed");
+        assert_eq!(app.job(&l.id).await["check"]["testsChanged"], json!(["one.test.js", "two.test.js"]));
+        assert_eq!((runs(), app.engine.working()), (2, 0));
+    });
+}
+
+#[test]
+fn a_copy_in_use_stays_combined_and_other_tasks_keep_what_was_combined() {
+    run(|f| async move {
+        use std::{fs, path::Path};
+        let root = Path::new(&f.project);
+        fs::remove_dir(root.join(".git")).unwrap();
+        fs::write(root.join(".gitignore"), ".env\nnode_modules\n").unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(root).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "Fixture"]);
+        let app = f.open();
+        let l = lead(&f, &app, codex()).await;
+        l.child.prompt().await;
+        let started = l.begin("codex", json!({ "ownCopy": true })).await;
+        let id = text(&started["result"], "id");
+        let worker = f.child(id).await;
+        assert!(worker.prompt().await.contains("go away with the copy"));
+        let path = Path::new(&worker.cwd);
+        for file in ["file", ".env"] { fs::write(path.join(file), "agent").unwrap() }
+        fs::create_dir(path.join("node_modules")).unwrap();
+        fs::write(path.join("node_modules/x"), "agent").unwrap();
+
+        // A helper without its own copy works in the one of its caller.
+        let owner = connected(&f, id).await;
+        let inherited = owner.sub("codex").await;
+        let helper = f.child(&inherited).await;
+        helper.prompt().await;
+        helper.finish("Helped");
+        until!(app.status(&inherited).await == "done");
+        let review = async |by: &Lead, id: &str| {
+            let started = by.begin("codex", json!({ "role": "reviewer", "reviews": [id] })).await;
+            let child = f.child(text(&started["result"], "id")).await;
+            let said = child.prompt().await;
+            child.finish("Fine");
+            until!(app.status(text(&started["result"], "id")).await == "done");
+            said.contains(&format!("read them in {}", path.display()))
+        };
+        assert!(review(&owner, &inherited).await);
+        worker.finish("Ready");
+        until!(app.status(id).await == "done");
+        assert!(review(&l, id).await);
+
+        let merged = l.call("combine_subagent", json!({ "id": id })).await;
+        assert_eq!((&merged["result"]["files"], &merged["result"]["ignored"]), (&json!(["file"]), &json!([".env", "node_modules"])), "{merged}");
+        assert!(!review(&l, id).await);
+        // A program that still uses the folder keeps it from being removed.
+        let busy = fs::File::open(path.join("file")).unwrap();
+        l.child.finish("All done");
+        until!(app.status(&l.id).await == "done");
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert!(path.exists());
+        assert_eq!(app.job(id).await["copy"]["state"], "combined");
+        assert_eq!(app.reply(id, "More").await["ok"], true);
+        let again = f.turn(id, 1).await;
+        again.prompt().await;
+        assert_eq!(again.cwd, worker.cwd);
+        drop(busy);
+        fs::write(path.join("later"), "agent").unwrap();
+        again.finish("Ready");
+        let reminder = f.turn(&l.id, 1).await;
+        reminder.prompt().await;
+        reminder.finish("Left open");
+        until!(app.status(&l.id).await == "done");
+
+        let other = app.start(claude()).await;
+        let child = f.child(&other).await;
+        child.prompt().await;
+        let result = app.one("combine", json!({ "id": id })).await;
+        assert_eq!(result["files"], json!(["later"]), "{result}");
+        child.send(json!({ "type": "result", "result": "Done", "session_id": "abc" }));
+        child.exit(0);
+        until!(app.status(&other).await == "done");
+        until!(app.job(&other).await["undo"]["shared"] == true);
+        assert_eq!(app.one("undoChanges", json!(other)).await["ok"], false);
+        assert!(root.join("later").exists());
+    });
+}
+
+#[test]
+fn own_copy_combines_reopens_and_keeps_uncombined_work_for_the_user() {
+    run(|f| async move {
+        use std::{fs, path::Path};
+        let root = Path::new(&f.project);
+        fs::remove_dir(root.join(".git")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(root).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "Fixture"]);
+        fs::write(root.join("file"), "start").unwrap();
+        fs::write(root.join("inherited"), "unchanged").unwrap();
+        let app = f.open();
+        let l = lead(&f, &app, codex()).await;
+        l.child.prompt().await;
+        assert_eq!(l.begin("claude", json!({ "role": "reviewer", "ownCopy": true })).await["ok"], false);
+        let started = l.begin("codex", json!({ "ownCopy": true })).await;
+        assert_eq!(started["ok"], true, "{started}");
+        let id = text(&started["result"], "id");
+        let worker = f.child(id).await;
+        let path = Path::new(&worker.cwd);
+        assert!(path.starts_with(f.data.join("worktrees")));
+        assert!(worker.prompt().await.contains("node_modules"));
+        assert_eq!(fs::read_to_string(path.join("file")).unwrap(), "start");
+        assert_eq!(l.call("combine_subagent", json!({ "id": id })).await["ok"], false);
+        fs::write(path.join("file"), "first").unwrap();
+        worker.finish("Ready");
+        until!(app.status(id).await == "done");
+        let merged = l.call("combine_subagent", json!({ "id": id })).await;
+        assert_eq!(merged["result"]["files"], json!(["file"]), "{merged}");
+        assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "first");
+        assert_eq!(l.call("message_subagent", json!({ "id": id, "text": "Another fix" })).await["ok"], true);
+        let again = f.turn(id, 1).await;
+        again.prompt().await;
+        fs::write(path.join("file"), "second").unwrap();
+        again.finish("Ready");
+        until!(app.status(id).await == "done");
+        l.child.finish("All done");
+        let reminder = f.turn(&l.id, 1).await;
+        assert!(reminder.prompt().await.contains("combine_subagent"));
+        reminder.finish("Left open");
+        until!(app.status(&l.id).await == "done");
+        assert_eq!(app.one("remove", json!(l.id)).await["ok"], false);
+        app.call("clearHistory", &[]).await;
+        assert_eq!(app.job(id).await["copy"]["state"], "open");
+        let changes = app.one("changes", json!(path)).await;
+        assert_eq!(changes["files"][0]["path"], "file", "{changes}");
+        let state = app.one("gitState", json!(path)).await;
+        assert_eq!(state["ok"], true, "{state}");
+        assert_eq!(state["files"], changes["files"]);
+        assert_eq!(state["files"].as_array().unwrap().len(), 1);
+        assert_eq!(app.one("push", json!(path)).await["ok"], false);
+        let diff = app.call("diff", &[json!(path), json!("file")]).await;
+        assert!(text(&diff, "text").contains("-first") && text(&diff, "text").contains("+second"), "{diff}");
+        let result = app.one("combine", json!({ "id": id })).await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "second");
+        until!(!path.exists());
     });
 }

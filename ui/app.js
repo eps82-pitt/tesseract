@@ -125,7 +125,7 @@ function idle(j) {
   return j.status === 'running' && !j.need && ms >= 300000 ? 'No activity for ' + duration(ms) : '';
 }
 // One line without Markdown. A shortened line can end inside a link.
-const plain = text => text.replace(/\[([^\]]+)\]\([^)]*\)?/g,'$1').replace(/\*\*|\x60/g,'');
+const plain = text => text.replace(/^#{1,6}\s+/gm,'').replace(/\[([^\]]+)\]\([^)]*\)?/g,'$1').replace(/\*\*|\x60/g,'');
 function preview(j) {
   if (j.status === 'queued') return j.now || 'Waiting for a free slot';
   if (j.need) return j.need.text;
@@ -134,13 +134,17 @@ function preview(j) {
   return plain((j.result || j.now || j.steps.at(-1)?.text || 'No result').trim().split('\n')[0]);
 }
 function stateLabel(el, j) {
-  const name = j.need?.kind || (j.stuck && j.status === 'running' ? 'stuck' : j.status);
+  const check = j.status === 'done' && {running:'checking',failed:'check-failed',timeout:'check-timeout'}[j.check?.state];
+  const name = check || j.need?.kind || (j.stuck && j.status === 'running' ? 'stuck' :
+    j.interrupted && j.status === 'stopped' ? 'interrupted' : j.status);
   const label = {done:'Done',running:'Running',queued:'Queued',question:'Needs a choice',approval:'Needs approval',
-    limit:'Limit reached',stuck:'May be stuck','needs-you':'Needs you',failed:'Failed',stopped:'Stopped'}[name];
+    limit:'Limit reached',stuck:'May be stuck','needs-you':'Needs you',failed:'Failed',stopped:'Stopped',interrupted:'Interrupted',
+    checking:'Checking…','check-failed':'Checks failed','check-timeout':'Checks took too long'}[name];
   if (el.dataset.state === name) return;
   el.dataset.state = name;
-  el.className = 'state ' + (needsYou(j) ? 'waiting' : j.status);
-  el.replaceChildren(icon(name === 'stuck' ? 'bell' : name === 'stopped' ? 'stop' : name), label || 'Needs you');
+  const tone = check && (check === 'checking' ? 'running' : 'failed');
+  el.className = 'state ' + (tone || (needsYou(j) ? 'waiting' : j.status));
+  el.replaceChildren(icon(tone || (name === 'stuck' ? 'bell' : ['stopped','interrupted'].includes(name) ? 'stop' : name)), label || 'Needs you');
 }
 
 let data, selected, filter = '', left = date(bridge.left || storage('left') || Date.now());
@@ -336,7 +340,9 @@ removalMenu($('#task-menu'));
 $('#all').onclick = () => chooseProject('');
 $('#needs').onclick = () => {
   const row = Array.from($('#attention').querySelectorAll('button')).find(b => b.querySelector('.waiting'));
-  if (row) openTask(row.key);
+  // A search can hide them from the list.
+  const id = row?.key || [...jobs.values()].find(needsYou)?.id;
+  if (id) openTask(id);
 };
 function sidebar() {
   const tasks = [...jobs.values()];
@@ -417,6 +423,7 @@ function usage() {
     button.classList.toggle('critical',used >= 95);
     button.style.setProperty('--used',shown ? used + '%' : '0%');
     button.setAttribute('aria-label',a.name + ' usage · ' + (shown ? shown.name + ' ' + percent(used) + ' used' : a.note || unknown));
+    button.children[2].title = !shown ? '' : shown.name + ' ' + percent(used) + ' used · Resets ' + localTime(shown.resetsAt);
     write(button.lastChild,shown ? percent(used) : '—');
   });
   clearTimeout(resetTimer);
@@ -737,7 +744,7 @@ function feed() {
     const latest = Math.max(...members.map(j => date(timestamp(j))));
     // A search lists every finished match in one place, next to the search box.
     const index = waits ? 0 : (has('running') || has('queued')) ? 1 : latest >= left && !searchMatches ? 2 : 3;
-    if (!waits && searchMatches && !members.some(j => searchMatches.has(j.id))) continue;
+    if (searchMatches && !members.some(j => searchMatches.has(j.id))) continue;
     buckets[index].push({family:order, latest});
   }
   const shown = new Set();
@@ -837,6 +844,7 @@ async function refresh() {
   for (const id of drafts.keys()) if (!jobs.has(id)) drafts.delete(id);
   saveMap('replies',drafts);
   attachments.reply.prune();
+  lineNotes.prune();
   pickers();
   render();
   if (first && promptBox.value) grow(promptBox);

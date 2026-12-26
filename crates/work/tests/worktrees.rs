@@ -217,3 +217,21 @@ fn ignored_files_need_confirmation_and_another_branch_blocks_merge() {
         assert_eq!(git(&s.repo, &["branch", "--show-current"]), "main");
     });
 }
+
+#[test]
+fn a_copy_git_cannot_open_is_kept_and_not_called_missing() {
+    let s = setup();
+    commit(&s.repo, "a.txt", "one\n", "commit");
+    local(async {
+        let made = s.create(&s.repo, "u1", "codex", "Work").await;
+        let folder = Path::new(text(&made, "path"));
+        let copy = s.copy(folder);
+        std::fs::write(folder.join(".git"), "gitdir: C:/nowhere/at/all").unwrap();
+        for result in [s.manager.status(&copy).await.unwrap(), s.manager.remove(&copy, true).await.unwrap()] {
+            assert_eq!(result, json!({ "ok": false, "error": "Git could not open the copy. It was kept." }));
+        }
+        assert!(folder.join("a.txt").exists());
+        std::fs::remove_file(folder.join(".git")).unwrap();
+        assert_eq!(s.manager.status(&copy).await.unwrap()["missing"], true);
+    });
+}

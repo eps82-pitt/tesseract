@@ -11,7 +11,7 @@ const settingsView = (() => {
   const SECTIONS = [
     { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot grok perplexity kimi opencode github oauth key setup guide free models openrouter google ai studio nvidia z.ai kilo sambanova cohere cerebras' },
     { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions read only plan automatic file edits allow everything claude codex copilot gemini grok perplexity kimi opencode subagents instructions usage limit warn warning threshold percent on limit wait ask stop reset save tokens' },
-    { id: 'projects', label: 'Projects', icon: 'branch', keywords: 'folder project git branch worktree pattern run command default instructions permissions other folders always allowed commands' },
+    { id: 'projects', label: 'Projects', icon: 'branch', keywords: 'folder project git branch worktree pattern run command check checks tests default instructions permissions other folders always allowed commands' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', keywords: 'notify alert finished failed needs you limit warning sound quiet hours' },
     { id: 'appearance', label: 'Appearance', icon: 'palette', keywords: 'theme dark light system windows accent color colour density compact comfortable text size terminal shell powershell cmd bash font editor vscode cursor visual studio explorer open files in' },
     { id: 'general', label: 'General', icon: 'settings', keywords: 'startup start tray login close keyboard shortcuts hotkey binding keybind reset new task go to file search history tasks retention clear export import backup json about version updates reset all start hidden in tray open with windows save open file toggle terminal' }
@@ -531,6 +531,31 @@ const settingsView = (() => {
     runInput.onblur = commitRun;
     runInput.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitRun(); } };
     target.append(runRow);
+
+    const checkInput = create('input');
+    checkInput.type = 'text';
+    checkInput.id = nextId('checkcmd');
+    checkInput.value = entry.checkCommand || '';
+    checkInput.placeholder = 'e.g. npm test';
+    const checkRow = makeRow('Check command', 'Runs after a task changes files. Failures go back to the agent, up to twice.', checkInput, { forId: checkInput.id });
+    const commitCheck = () => {
+      const checkCommand = checkInput.value.replace(/[\r\n]/g, '').trim();
+      if (checkCommand !== (saved().checkCommand || '')) saveProject(project, { checkCommand }, checkRow.errorBox);
+    };
+    checkInput.onblur = commitCheck;
+    checkInput.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitCheck(); } };
+    target.append(checkRow);
+    if (!checkInput.value) bridge.checkHint(project).then(hint => {
+      if (!hint?.ok || !hint.command || !checkRow.isConnected || checkInput.value) return;
+      const use = makeButton('Use ' + hint.command, '', () => {
+        checkInput.value = hint.command;
+        use.hidden = true;
+        checkInput.focus();
+        commitCheck();
+      });
+      checkInput.oninput = () => { use.hidden = !!checkInput.value; };
+      checkRow.ctrlWrap.append(use);
+    }, () => {});
 
     const bptSel = makeSelect([
       { value: 'inherit', label: 'Use global setting' },
@@ -1054,6 +1079,7 @@ const settingsView = (() => {
       const b = create('button');
       b.type = 'button';
       b.append(icon(sec.icon), create('span', '', sec.label));
+      b.dataset.section = sec.id;
       b.setAttribute('aria-pressed', sec.id === activeSection);
       b.onclick = () => {
         activeSection = sec.id;
@@ -1077,15 +1103,16 @@ const settingsView = (() => {
       general: renderGeneral
     };
     (renderers[activeSection] || accountsSection.render)(panelEl);
-    filterPanel();
+    return filterPanel();
   }
 
+  // Tells whether a row matches. Without a search every section does.
   function filterPanel() {
     const q = searchEl.value.trim().toLowerCase();
-    if (!q) return;
+    if (!q) return true;
     const hit = el => el.dataset.search.includes(q);
     const items = [...panelEl.querySelectorAll('[data-search]')];
-    if (!items.some(hit)) return; // the section matched by keyword only
+    if (!items.some(hit)) return false; // the section matched by keyword only
     for (const item of items) item.hidden = !hit(item);
     for (const box of panelEl.querySelectorAll('details')) {
       const inside = [...box.querySelectorAll('[data-search]')];
@@ -1098,6 +1125,7 @@ const settingsView = (() => {
       const inside = [...group.querySelectorAll('[data-search]')];
       if (inside.length) group.hidden = inside.every(el => el.hidden);
     }
+    return true;
   }
 
   function setMainVisibility(settingsOpen) {
@@ -1105,13 +1133,14 @@ const settingsView = (() => {
       el.hidden = settingsOpen ? true : el.id === 'feed' ? view !== 'tasks' :
         el.id === 'browser' ? view !== 'files' : el.id === 'history' ? view !== 'changes' : false;
     }
+    // The style sheet hides the task panel meanwhile, so what is typed there stays.
     viewEl.hidden = !settingsOpen;
+    layout();
   }
 
   function open(section, projectPath) {
     if (!data) return;
     welcomeView.hide();
-    if (narrow.matches && selected != null) closeTask(false);
     if (!isOpen) previousFocus = document.activeElement;
     isOpen = true;
     const target = ALIASES[section] || section;
@@ -1132,6 +1161,7 @@ const settingsView = (() => {
     isOpen = false;
     recordingKey = null;
     setMainVisibility(false);
+    if (selected != null && message.value) grow(message);
     $('#settings').setAttribute('aria-pressed', 'false');
     (previousFocus?.isConnected && previousFocus.offsetWidth ? previousFocus : $('#settings')).focus({ preventScroll: true });
     previousFocus = null;
@@ -1140,7 +1170,12 @@ const settingsView = (() => {
   closeBtn.onclick = close;
   searchEl.oninput = () => {
     renderNav(searchEl.value);
-    renderSection();
+    if (renderSection()) return;
+    // Matched by keyword only: go to the first section with a row to show, if there is one.
+    const keyword = activeSection;
+    const others = [...navEl.children].map(b => b.dataset.section).filter(id => id !== keyword);
+    for (activeSection of [...others, keyword]) if (renderSection()) break;
+    renderNav(searchEl.value);
   };
 
   return {

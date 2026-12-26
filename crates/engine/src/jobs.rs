@@ -1,5 +1,5 @@
 //! The engine: starts tasks, follows them, and answers the interface.
-use crate::broker::{Broker, Lead, PROMPT, children_of, role_prompt};
+use crate::broker::{Broker, Lead, PROMPT, REMINDER, children_of, role_prompt};
 use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, is_agent}, conversation::append_message,
     extra::{self, EXTRA, is_extra, mode_key}, fail, is_ok, job::{add_step, create_job, finish, limit},
     js::{self, date_value, delete, matches, now, now_ms, text, truthy}, json,
@@ -25,6 +25,8 @@ use tokio::task::{JoinHandle, spawn_local};
 use work::{Later, attachments::{Attached, Attachments}, copies::{Copies, CopiesOptions}, desktop::{Desktop, DesktopOptions, detect}, files::Files, git::Git, undo::Undo};
 
 mod undo;
+mod checks;
+mod teams;
 
 /// What the window offers the engine.
 pub struct Hooks {
@@ -57,13 +59,13 @@ pub struct Options {
 }
 
 /// Every bridge method with its number of arguments. `attach` travels apart, because it carries a file.
-const ARGUMENTS: [(&str, usize); 48] = [("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
+const ARGUMENTS: [(&str, usize); 52] = [("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
     ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
     ("termInput", 1), ("termResize", 1), ("termClose", 1), ("terminals", 0), ("files", 1), ("readFile", 2), ("writeFile", 1),
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
     ("accountAction", 1), ("freeModels", 1), ("projectSettings", 1), ("limitChoice", 1), ("worktree", 1), ("clearHistory", 0),
     ("searchJobs", 1), ("exportSettings", 1), ("importSettings", 0), ("versions", 0), ("restartToUpdate", 0), ("answerPermission", 1),
-    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1), ("undoChanges", 1), ("pull", 1), ("setIdentity", 1)];
+    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1), ("turnChanges", 1), ("undoChanges", 1), ("combine", 1), ("pull", 1), ("setIdentity", 1)];
 pub const METHODS: &[&str] = &{
     let mut names = [""; ARGUMENTS.len()];
     let mut i = 0;
@@ -81,6 +83,8 @@ struct Proc {
     /// Settings may change while a task runs, but its own rights don't.
     read_only: Cell<Option<bool>>,
     stopping: Cell<bool>,
+    /// Tesseract is quitting and ends it. The user did not ask for that.
+    interrupted: Cell<bool>,
     /// The program is gone; the last of its output may still come.
     exited: Cell<bool>,
     /// Changed since its progress was last saved.
@@ -118,6 +122,8 @@ pub struct Engine {
     git: Rc<Git>,
     copies: Rc<Copies>,
     undo: Rc<Undo>,
+    copy_lock: tokio::sync::Mutex<()>,
+    checks: RefCell<HashMap<String, Rc<checks::Check>>>,
     turns: RefCell<std::collections::HashMap<String, undo::Turn>>,
     workspace: Rc<Files>,
     attachments: Rc<Attachments>,
@@ -126,6 +132,8 @@ pub struct Engine {
     active: RefCell<IndexMap<String, Rc<Proc>>>,
     queued: RefCell<IndexMap<String, Waiting>>,
     /// Tasks that ended before their subagents did. True: they are resumed once all of those have ended. False: that was done already.
+    // Invalidate delayed copy work when the user stops or continues a task.
+    generations: RefCell<HashMap<String, u64>>,
     early: RefCell<HashMap<String, bool>>,
     /// When the running tasks were last looked after, and since when without a break.
     ticked: Cell<i64>,
@@ -141,6 +149,7 @@ pub struct Engine {
 }
 
 const CONTINUATION: &str = "Continue the previous task from where you stopped.";
+const COPY_ENDED: &str = "Your team has finished. Check the remaining copies and use combine_subagent or explicitly discard unwanted work. For nested copies, ask the owner's parent with message_subagent. Open copy IDs: ";
 const TEAM_ENDED: &str = "Your subagents have finished. Collect their results with wait_for_subagents and finish the task.";
 /// How often running tasks are looked after. A longer break means that the computer slept.
 const TICK: Duration = Duration::from_secs(15);
@@ -169,7 +178,7 @@ fn continuation(store: &Store, id: &str) -> String {
 }
 /// Whether the app wrote this reply, not the user.
 fn is_own(reply: &str) -> bool {
-    reply.starts_with(CONTINUATION) || reply == TEAM_ENDED
+    reply.starts_with(CONTINUATION) || reply.starts_with(TEAM_ENDED) || reply.starts_with(COPY_ENDED) || reply.starts_with(checks::FIX)
 }
 fn id_of(job: &Job) -> String {
     text(&job.borrow(), "id").to_string()
@@ -262,8 +271,8 @@ impl Engine {
         let attachments = Attachments::new(&data, hooks.pick_files.clone());
         let engine = Rc::new_cyclic(|me| Engine {
             me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
-            config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
-            active: Default::default(), queued: Default::default(), early: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
+            config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), copy_lock: Default::default(), checks: Default::default(), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
+            active: Default::default(), queued: Default::default(), early: Default::default(), generations: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
         });
         let _ = link.set(engine.me.clone());
@@ -458,7 +467,7 @@ impl Engine {
     /// Why this task may not run now.
     fn denied(&self, job: &Value) -> Option<Value> {
         let (agent, project) = (text(job, "agent"), text(job, "project"));
-        let reason = if self.closed.get() { "Tesseract is closing." }
+        let reason = if self.closed.get() || self.stopping.get() { "Tesseract is closing." }
             else if !self.is_enabled(agent) { "That agent is disabled." }
             else if !self.config.has_project(project) || !self.is_available(project) { CHOOSE_PROJECT }
             else if job["worktree"].is_object() && (!self.copies.valid(job) || !Path::new(text(job, "folder")).exists()) { "The branch copy is unavailable." }
@@ -480,6 +489,12 @@ impl Engine {
         let open = *self.open.borrow() == id;
         for (key, value) in job.as_object().into_iter().flatten() {
             match key.as_str() {
+                "checkRound" | "checkFrom" | "checkTree" => {}
+                "check" if !open => {
+                    out[key] = value.clone();
+                    delete(&mut out[key], "output");
+                }
+                "plan" if !open => {}
                 "messages" if running && !open => {}
                 "steps" if running => {
                     let steps: Vec<Value> = value.as_array().into_iter().flatten().filter(|_| open).map(|step| {
@@ -518,8 +533,7 @@ impl Engine {
         }
     }
     fn persist(&self, job: &Job) {
-        self.store.remember(job);
-        if let Err(err) = self.store.save(&job.borrow()) {
+        if let Err(err) = self.store.persist(job) {
             eprintln!("Could not save job: {:?}", err.kind());
         }
     }
@@ -566,6 +580,7 @@ impl Engine {
                 proc.dirty.set(true);
             }
         }
+        self.store.save_again();
     }
     /// Only tells the user; the agent may be busy with something long.
     fn check_silence(self: &Rc<Self>, proc: &Rc<Proc>, now: i64) {
@@ -627,16 +642,22 @@ impl Engine {
         self.early.borrow().get(id) == Some(&true)
     }
     async fn resume(self: &Rc<Self>, id: &str) {
+        let generation = self.generation(id);
         let project = self.store.get(id).map(|j| text(&j.borrow(), "project").to_string()).unwrap_or_default();
         while self.copies.is_busy(&project) {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         // The user may have continued or stopped it meanwhile.
-        if self.stopping.get() || self.closed.get() || !self.is_early(id) {
+        if self.stopping.get() || self.closed.get() || !self.is_early(id) || generation != self.generation(id) {
             return;
         }
-        self.reply(&json!({ "id": id, "text": TEAM_ENDED, "files": [] })).await;
         self.early.borrow_mut().insert(id.into(), false);
+        let mut message = TEAM_ENDED.to_string();
+        if self.broker().main_of(id) == id {
+            let copies = self.open_ids(id);
+            if !copies.is_empty() { message += &format!(" {COPY_ENDED}{}", copies.join(", ")); }
+        }
+        self.reply(&json!({ "id": id, "text": message, "files": [] })).await;
     }
 
     // Waiting for a slot or a limit
@@ -650,10 +671,14 @@ impl Engine {
             let mut job = job.borrow_mut();
             let at = date_value(&job["notBefore"]).map(|ms| js::local(ms).format("%-I:%M %p").to_string());
             if let Some(reply) = reply.as_ref().filter(|_| at.is_none() && !job["followUp"].is_object()) {
-                let before = json!({ "status": job["status"], "now": job["now"], "lastActivity": job["lastActivity"], "ended": job["ended"],
+                let mut before = json!({ "status": job["status"], "now": job["now"], "lastActivity": job["lastActivity"], "ended": job["ended"],
                     "need": job["need"], "canReply": job["canReply"] });
+                if truthy(&job["interrupted"]) {
+                    before["interrupted"] = json!(true);
+                }
                 job["followUp"] = json!({ "text": reply, "files": files, "before": before, "own": is_own(reply) });
             }
+            delete(&mut job, "interrupted");
             js::assign(&mut job, json!({ "status": "queued", "now": at.as_ref().map_or("Waiting for a free slot".into(), |at| format!("Continues at {at}")),
                 "lastActivity": now(), "ended": null, "need": null, "canReply": false }));
             at.is_some()
@@ -783,6 +808,7 @@ impl Engine {
                     fresh["worktree"]["owner"] = json!(id);
                 }
             }
+            fresh["plan"] = old["plan"].clone();
             target = Rc::new(RefCell::new(fresh));
         }
         let retry = {
@@ -857,8 +883,15 @@ impl Engine {
             return Ok(fail("Invalid model or effort"));
         }
         let files = self.attachments.resolve(&ids)?;
+        if self.cancel_check(id) {
+            self.advance(id);
+            delete(&mut job.borrow_mut(), "check");
+        }
         if !subagent && self.slots() >= self.max_running() {
             return Ok(self.enqueue(job, reply, json!(files.iter().map(|f| f.id.clone()).collect::<Vec<_>>())));
+        }
+        if row["copyOwner"].is_string() {
+            return Ok(Box::pin(self.run_in_copy(job, reply, files, legacy)).await);
         }
         self.start_child(job, reply, files, legacy)
     }
@@ -872,13 +905,30 @@ impl Engine {
         let (agent, own) = (text(row, "agent"), text(row, "prompt"));
         let first = reply.is_none();
         let mut prompt = reply.unwrap_or(own).to_string();
+        if first && let Some(command) = self.check_command(row) {
+            prompt = format!("The app will run this check after your changes: {command}\nNever weaken the check or tests.\n\n{prompt}");
+        }
+        if row["role"] == "reviewer" {
+            prompt = self.review_prompt(row, &prompt);
+        }
         if subagents {
             prompt = match (first, truthy(&row["subagent"])) {
                 (true, false) => format!("{PROMPT}\n\n{prompt}"),
                 (true, true) => format!("{}\n\n{prompt}", role_prompt(text(row, "role"), text(row, "team"))),
-                (false, false) => format!("Subagents are still on: keep working as a company, and work alone only for a plain question or a quick change of a few lines. Use message_subagent for more work on what a subagent already did, and start a manager for each new area. Check limits first.\n\n{prompt}"),
+                (false, false) => format!("{REMINDER}\n\n{prompt}"),
                 (false, true) => prompt,
             };
+        }
+        if agent == "claude" && self.read_only(row) {
+            prompt = format!("Read only. Write no plan file. Answer in your last message.\n\n{prompt}");
+        }
+        if row["copyOwner"].is_string() {
+            prompt = format!("Work in this separate Git copy. Ignored files such as node_modules were left out. Files you make that Git ignores are not combined and go away with the copy.\n\n{prompt}");
+        }
+        let resume = reply.is_some_and(|r| r.starts_with(CONTINUATION) || self.generation(text(row, "id")) == 0)
+            || first && truthy(&row["retry"]) || matches!(text(row, "status"), "failed" | "stopped");
+        if resume && !text(&row["plan"], "text").is_empty() {
+            prompt = format!("Current plan:\n{}\n\n{prompt}", text(&row["plan"], "text"));
         }
         // Gemini has no setting for one run that turns its own subagents off.
         if first && agent == "gemini" {
@@ -926,7 +976,7 @@ impl Engine {
         }
         let row = job.borrow().clone();
         let (id, agent, project) = (text(&row, "id").to_string(), text(&row, "agent").to_string(), text(&row, "project").to_string());
-        let (subagent, in_copy) = (truthy(&row["subagent"]), row["worktree"].is_object());
+        let (subagent, in_copy) = (truthy(&row["subagent"]), row["worktree"].is_object() || row["copyOwner"].is_string());
         let file = self.agent_file(&agent).ok_or("This agent is not installed")?;
         let mut options = self.effective_options(&row);
         let subagents = truthy(&row["subagents"]);
@@ -972,18 +1022,34 @@ impl Engine {
         let cwd = text(&row, if in_copy { "folder" } else { "project" }).to_string();
         let child = launch(&file, &args, Path::new(&cwd), &env).map_err(|e| if e == "Invalid command argument" { e } else { FAILED.into() })?;
         self.attachments.sent(&files);
+        self.store.set_process(&id, child.started.map(|at| (child.pid, at)));
 
         let read_only = self.read_only(&row);
-        let proc = Rc::new(Proc { job: job.clone(), pid: Cell::new(child.pid), read_only: Cell::new(Some(read_only)), stopping: Cell::new(false),
+        let proc = Rc::new(Proc { job: job.clone(), pid: Cell::new(child.pid), read_only: Cell::new(Some(read_only)), stopping: Cell::new(false), interrupted: Cell::new(false),
             starting: Cell::new(false), exited: Cell::new(false), dirty: Cell::new(false),
             subagent, host: OnceCell::new(), killing: Default::default() });
+        self.advance(&id);
         self.active.borrow_mut().insert(id.clone(), proc.clone());
+        if subagent { self.postpone_check(&self.broker().main_of(&id)); }
         if let Some(reply) = &reply {
             self.you_replied(job, reply);
         }
+        let fix = reply.as_deref().is_some_and(|r| r.starts_with(checks::FIX));
         {
             let mut job = job.borrow_mut();
-            for key in ["notBefore", "stuck", "followUp", "undo"] {
+            if fix || !reply.as_deref().is_some_and(is_own) {
+                // filesChanged covers the entire conversation, even without an Undo snapshot.
+                let from = job["filesChanged"].as_array().map_or(0, Vec::len);
+                if from > 0 { job["checkFrom"] = json!(from); }
+                delete(&mut job, "checkTree");
+                if fix {
+                    job["checkRound"] = json!((job["checkRound"].as_u64().unwrap_or(0) + 1).min(2));
+                } else {
+                    delete(&mut job, "checkRound");
+                    delete(&mut job, "check");
+                }
+            }
+            for key in ["notBefore", "stuck", "followUp", "undo", "interrupted"] {
                 delete(&mut job, key);
             }
             js::assign(&mut job, json!({ "status": "running", "lastActivity": now(), "now": "Starting", "need": null, "result": "", "ended": null, "canReply": false }));
@@ -1029,8 +1095,8 @@ impl Engine {
         let _ = parser.set(Rc::downgrade(&stream));
         self.follow(child, proc.clone(), stream, sanitize, token);
         // Going on by itself is still the turn the user asked for.
-        let same_turn = reply.as_ref().is_some_and(|r| is_own(r));
-        self.begin_turn(&proc, same_turn, move || host.start(&prompt, &file_values(&files)));
+        let same_turn = reply.as_deref().is_some_and(is_own);
+        self.begin_turn(&proc, same_turn, fix, move || host.start(&prompt, &file_values(&files)));
         Ok(json!({ "ok": true, "id": id }))
     }
 
@@ -1162,13 +1228,14 @@ impl Engine {
             return;
         }
         self.active.borrow_mut().shift_remove(&id);
+        self.store.set_process(&id, None);
         let over = proc.host.get().is_some_and(|host| {
             let over = host.over();
             host.close();
             over
         });
         self.broker().revoke(&id);
-        self.end_turn(&id);
+        let snapshot = self.end_turn(&id);
         let errors = sanitize.map_or_else(|| errors.to_string(), |clean| clean(errors));
         let code = if agent == "claude" { code } else if over { 0 } else if code == 0 { 1 } else { code };
         stream.end(code, &errors, proc.stopping.get());
@@ -1180,6 +1247,9 @@ impl Engine {
                 *job = clean;
             }
             job["canReply"] = json!(self.store.session(&id).is_some());
+            if proc.interrupted.get() && text(&job, "status") == "stopped" {
+                job["interrupted"] = json!(true);
+            }
             text(&job, "status").to_string()
         };
         let on_limit = self.config.get("onLimit");
@@ -1209,8 +1279,14 @@ impl Engine {
         self.persist(job);
         self.task_changed(job);
         self.broker().notify();
-        self.completed(job);
+        if !proc.subagent && status == "done" && proc.read_only.get() == Some(false)
+            && let Some(command) = self.check_command(&job.borrow()) {
+            self.expect_check(&id, command);
+        }
+        if !self.checks.borrow().contains_key(&id) { self.completed(job); }
         self.resume_early(&id);
+        let copies = self.finish_copies(&id, true);
+        self.check_family(&id, snapshot, copies);
         self.drain();
     }
 
@@ -1229,14 +1305,19 @@ impl Engine {
             Err(error) => return fail(error),
         };
         let (send, receive) = tokio::sync::oneshot::channel();
-        host.say(&(message.to_string() + &attached_files(&files)), &file_values(&files), Box::new(move |result| { let _ = send.send(result); }));
+        let remind = from.is_none() && !proc.subagent && proc.job.borrow()["subagents"] == true;
+        let body = if remind { format!("{REMINDER}\n\n{message}") } else { message.to_string() };
+        host.say(&(body + &attached_files(&files)), &file_values(&files), Box::new(move |result| { let _ = send.send(result); }));
         self.broker().end_waits(&id_of(&proc.job));
         let result = receive.await.unwrap_or_else(|_| fail("The task ended before this message arrived."));
         if is_ok(&result) {
             self.attachments.sent(&files);
             match from {
                 Some(from) => { add_step(&mut proc.job.borrow_mut(), json!({ "at": now(), "kind": "handoff", "text": format!("Message from {from}"), "detail": limit(message), "ok": true })); }
-                None => self.you_replied(&proc.job, message),
+                None => {
+                    delete(&mut proc.job.borrow_mut(), "checkRound");
+                    self.you_replied(&proc.job, message);
+                }
             }
             self.changed(&id_of(&proc.job));
         }
@@ -1284,7 +1365,9 @@ impl Engine {
         if !seen.borrow_mut().insert(id.into()) {
             return true;
         }
-        self.early.borrow_mut().remove(id);
+        let checked = self.cancel_check(id);
+        self.advance(id);
+        self.early.borrow_mut().insert(id.into(), false);
         self.broker().revoke(id);
         // Without its token it cannot start others while everything is being stopped at the same time.
         let own = async {
@@ -1296,7 +1379,7 @@ impl Engine {
             let proc = self.active.borrow().get(id).cloned();
             match proc {
                 Some(proc) => self.kill(&proc).await,
-                None => false,
+                None => checked,
             }
         };
         tokio::join!(biased; self.stop_children(id, seen), own).1
@@ -1520,7 +1603,7 @@ impl Engine {
         if !is_message(&input["text"]) {
             return fail("Enter a reply");
         }
-        self.early.borrow_mut().remove(id);
+        if !is_own(text(input, "text")) { self.early.borrow_mut().remove(id); }
         match self.store.full(id) {
             Some(job) => self.run(job, Some(text(input, "text").into()), input["files"].clone()).await,
             None => fail("Could not load job"),
@@ -1579,9 +1662,14 @@ impl Engine {
                 return fail("The task that started it still needs it.");
             }
         }
+        if self.family_copies(&self.broker().main_of(id)).iter().any(|j| base::store::pending_copy(&j.borrow())) {
+            return fail("Combine or discard the family's copies first.");
+        }
         if !ended || self.store.remove(id, true).is_err() {
             return json!({ "ok": false });
         }
+        self.cancel_check(id);
+        self.advance(id);
         self.sweep_undo();
         self.refresh();
         json!({ "ok": true })
@@ -1613,6 +1701,9 @@ impl Engine {
         Ok(json!({ "ok": true, "path": project }))
     }
     fn remove_project(&self, project: &str) -> Result<Value, String> {
+        if self.store.all().iter().map(|j| j.borrow()).any(|j| j["project"] == project && base::store::pending_copy(&j)) {
+            return Ok(fail("Combine or discard the subagent copies first."));
+        }
         if !self.config.remove_project(project) {
             return Ok(json!({ "ok": false }));
         }
@@ -1645,17 +1736,36 @@ impl Engine {
 
     /// Answers one bridge method. An error is a request the page should never make, or a file that could not be saved.
     pub async fn call(self: &Rc<Self>, method: &str, args: &[Value]) -> Result<Value, String> {
+        // Keep the largest bridge operation off the Windows main thread's small stack.
+        Box::pin(self.dispatch(method, args)).await
+    }
+    async fn dispatch(self: &Rc<Self>, method: &str, args: &[Value]) -> Result<Value, String> {
         let known = ARGUMENTS.iter().find(|(name, _)| *name == method);
-        if known.is_none_or(|(_, count)| *count != args.len()) {
+        if known.is_none_or(|(_, count)| *count != args.len()) && !(method == "undoChanges" && matches!(args.len(), 2 | 3) && args[0].is_string()) {
             return Err("Invalid request".into());
         }
         let null = Value::Null;
         let input = args.first().unwrap_or(&null);
         let (id, second) = (js::string(input), args.get(1).map_or("", js::string));
         let project = text(input, "project");
+        if matches!(method, "changes" | "diff" | "gitState" | "openIn") && let Some(owner) = self.open_copy(id) {
+            return Ok(match method {
+                "changes" | "gitState" => {
+                    let mut changes = Box::pin(self.undo.copy_changes(&owner, &self.data)).await;
+                    if method == "gitState" {
+                        if changes["isGit"] != true { return Ok(fail("Could not read the copy.")) }
+                        js::assign(&mut changes, json!({ "ok": true, "detached": true, "inProgress": false,
+                            "ahead": 0, "behind": 0, "upstream": "", "remote": "", "pullRequestUrl": "" }));
+                    }
+                    changes
+                }
+                "diff" => Box::pin(self.undo.copy_diff(&owner, &self.data, second)).await,
+                _ => Box::pin(self.desktop.open_in(id, second)).await,
+            });
+        }
         // Methods that work in a project folder need one that is known and still there.
         let folder = match method {
-            "files" | "readFile" | "gitState" | "push" | "pull" | "openIn" => Some(id),
+            "checkHint" | "files" | "readFile" | "gitState" | "push" | "pull" | "openIn" => Some(id),
             "writeFile" | "search" | "commit" | "newBranch" | "setIdentity" | "termOpen" => Some(project),
             _ => None,
         };
@@ -1666,7 +1776,9 @@ impl Engine {
             "state" => self.state(),
             "job" => self.open_job(id),
             "start" => self.start_task(input).await,
-            "reply" => self.reply(input).await,
+            "reply" => Box::pin(self.user_reply(input)).await,
+            "checkHint" => Box::pin(checks::hint(id)).await,
+            "stopCheck" => json!({ "ok": self.cancel_check(id) }),
             "stop" => json!({ "ok": self.stop(id).await }),
             "remove" => self.remove(id),
             "changes" if self.is_known(id) => self.git.changes(id).await,
@@ -1693,7 +1805,10 @@ impl Engine {
             "push" => self.git.push(id).await,
             "pull" => Box::pin(self.git.pull(id)).await,
             "setIdentity" => self.git.set_identity(input).await,
-            "undoChanges" => Box::pin(self.undo_changes(id)).await,
+            "turnChanges" => Box::pin(self.turn_changes(id)).await,
+            "undoChanges" => Box::pin(self.undo_changes(id, args.get(1), args.get(2))).await,
+            "combine" if input.get("discard").is_some_and(|v| !v.is_boolean()) => fail("discard must be true or false."),
+            "combine" => Box::pin(self.combine_copy(text(input, "id"), input["discard"] == true, false)).await,
             "newBranch" => self.git.new_branch(input).await,
             "closeNow" => (self.hooks.close_now)(),
             "accounts" => json!(self.services.accounts().await),
@@ -1703,7 +1818,12 @@ impl Engine {
             "projectSettings" if !input["values"].is_object() => fail("Choose project settings."),
             "projectSettings" => json!({ "ok": true, "settings": self.save_settings(&json!({ "projects": { project: input["values"] } }))? }),
             "limitChoice" => self.limit_choice(input),
+            "worktree" if input["action"] != "status" && self.store.get(text(input, "id")).is_some_and(|j| self.has_inner_copy(&j.borrow())) =>
+                fail("Combine or discard the subagent copies first."),
             "worktree" => {
+                if input["action"] != "status" && self.store.get(text(input, "id")).is_some_and(|j| self.copies.valid(&j.borrow())) {
+                    self.cancel_check(&self.broker().main_of(text(input, "id")));
+                }
                 let result = Box::pin(self.copies.worktree(input)).await;
                 self.drain();
                 result
@@ -1777,16 +1897,25 @@ impl Engine {
     }
     /// Tasks and updates that would be cut off by quitting.
     pub fn running(&self) -> usize {
-        self.active.borrow().len() + self.desktop.working()
+        self.working() + self.desktop.working()
+    }
+    /// The same without installs in a terminal, which only the user can stop.
+    pub fn working(&self) -> usize {
+        self.active.borrow().len() + self.checks.borrow().len()
     }
     pub async fn stop_all(self: &Rc<Self>) -> bool {
         // A freed slot must not start the next task.
         self.stopping.set(true);
+        self.cancel_checks();
         let queued: Vec<String> = self.queued.borrow().keys().cloned().collect();
         for id in queued {
             if !truthy(&self.not_before(&id)) {
                 self.end_waiting(&id, None);
             }
+        }
+        // One the user is already stopping stays theirs.
+        for proc in self.active.borrow().values() {
+            if !proc.stopping.get() { proc.interrupted.set(true) }
         }
         let ids: Vec<String> = self.active.borrow().keys().cloned().collect();
         let stops: Vec<_> = ids.into_iter().map(|id| {
@@ -1803,8 +1932,12 @@ impl Engine {
         while ok && !self.active.borrow().is_empty() && now_ms() < end {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        ok &= self.working() == 0;
         self.stopping.set(false);
         if !ok {
+            for proc in self.active.borrow().values() {
+                proc.interrupted.set(false);
+            }
             self.drain();
         }
         ok
@@ -1815,6 +1948,8 @@ impl Engine {
     }
     pub fn close(&self) {
         self.closed.set(true);
+        self.store.save_again();
+        self.cancel_checks();
         if let Some(updater) = &self.updater {
             updater.close();
         }
@@ -1874,6 +2009,19 @@ impl Lead for Engine {
     fn answer(&self, id: &str, request: &Value, choice: &str) -> Value {
         let host = self.active.borrow().get(id).and_then(|p| p.host.get().cloned());
         host.map_or_else(|| fail("This request was already answered."), |h| h.answer(request, choice))
+    }
+    fn save_plan(&self, job: &Job) {
+        self.persist(job);
+        if let Some(this) = self.me.upgrade() { this.changed(&id_of(job)); }
+    }
+    fn combine(&self, id: &str, discard: bool) -> Later<Value> {
+        let (me, id) = (self.me.upgrade(), id.to_owned());
+        Box::pin(async move {
+            match me {
+                Some(this) => this.combine_copy(&id, discard, true).await,
+                None => fail("Tesseract is closing."),
+            }
+        })
     }
     fn run(&self, job: Job) -> Later<Value> {
         let me = self.me.upgrade();

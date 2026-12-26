@@ -219,10 +219,10 @@ impl Worktrees {
             Err(e) => return Ok(fail(e)),
         };
         let folder = target.to_string_lossy();
-        let info = if target.exists() { self.repo_info(&folder).await } else { None };
-        let Some(info) = info else {
+        if [&target, &target.join(".git")].iter().any(|p| matches!(p.try_exists(), Ok(false))) {
             return Ok(json!({ "ok": true, "missing": true, "uncommitted": 0, "ignored": 0, "unmerged": 0, "branch": some(&copy.branch) }));
-        };
+        }
+        let Some(info) = self.repo_info(&folder).await else { return Ok(fail("Git could not open the copy. It was kept.")) };
         if !copy.branch.is_empty() && info.branch.as_deref() != Some(&copy.branch) {
             return Ok(fail("The task branch changed. Switch the copy back to its original branch before removal."));
         }

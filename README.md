@@ -9,12 +9,13 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 ## What it does
 
 - **All your agents in one window.** Tesseract runs each company's own command-line tool, so it uses the plans you already have.
-- **A team for bigger tasks.** With **Subagents** on, the main agent leads: it starts managers for areas such as design, frontend, backend and quality assurance, and they start their own workers. They text each other when their parts must fit together. The **Team** tab shows who works for whom and what each one is doing.
+- **Help when it pays off.** With **Subagents** on, the main agent works alone on connected work and starts others for independent parts, wide searches or a review. Agents that write at the same time can each get their own copy of the project. The **Team** tab shows what each one is doing and how many tokens it used.
+- **Checks before "done".** Set a check command for a project, such as `npm test`. Tesseract runs it after a task changes files and sends failures back to the agent, up to twice.
 - **Voice typing.** Click the microphone and speak. It uses the voice typing built into Windows.
 - **You stay in charge.** An agent that needs permission asks you: allow once, always allow, or deny. You can also send it a message while it works.
 - **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how many free OpenRouter requests are left today.
-- **Review and commit.** Read the changes, choose files, commit, pull and push.
-- **Undo.** In a Git project, one click takes back what a task did in its last turn. Files you changed afterwards stay as they are.
+- **Review and commit.** Read the changes of the last turn or all of them, click a line to leave a note for the agent, then choose files, commit, pull and push.
+- **Undo.** In a Git project, one click takes back what a task did in its last turn, or just one file. Files you changed afterwards stay as they are.
 - **Editor basics.** File tree, search, quick edits and a terminal.
 - **Light on memory.** Around 120 MB when idle.
 - **Updates itself.** It asks when a new version is ready, then updates and reopens, or waits until you quit.

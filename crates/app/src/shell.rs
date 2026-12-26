@@ -46,6 +46,16 @@ fn is_settings_file(file: &Path) -> bool {
     test(re!(r"(?i)\.json$"), &name) && !test(re!(r"(?i)^(?:\.env|\.?credentials|auth\.|accounts\.|tokens?\.)"), &name)
 }
 
+/// Ends all tasks before the app goes. Looks again afterwards, because one can start while the rest ends.
+async fn ended_all(working: impl Fn() -> usize, stop: impl AsyncFn() -> bool) -> bool {
+    for _ in 0..3 {
+        if working() == 0 || !stop().await {
+            break;
+        }
+    }
+    working() == 0
+}
+
 pub fn start(app: AppHandle, to: Sender, mut receive: mpsc::UnboundedReceiver<Msg>) {
     std::thread::Builder::new().name("engine".into()).stack_size(8 * 1024 * 1024).spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
@@ -368,8 +378,8 @@ impl Shell {
         if choice == Action::Tray {
             return;
         }
-        // Only stop tasks after the page allowed closing, including any unsaved edits.
-        if choice == Action::Stop && !self.engine().stop_all().await && self.engine().running() > 0 {
+        // Only stop tasks after the page allowed closing, including any unsaved edits. One can also have started since the user chose.
+        if !ended_all(|| self.engine().working(), async || self.engine().stop_all().await).await {
             rfd::AsyncMessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Tasks still running")
                 .set_description("Could not stop all tasks. Try again before quitting.").show().await;
             return self.show().await;
@@ -414,5 +424,22 @@ impl Shell {
             }
         }
         self.app.exit(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_ends_before_the_app_does() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        // How many run at first and after each stop, whether stopping works, whether the app may go, and how often it stopped.
+        for (left, works, may_go, stops) in [(vec![0], true, true, 0), (vec![2, 0], true, true, 1), (vec![1, 1, 0], true, true, 2),
+            (vec![1, 1], false, false, 1), (vec![1, 0], false, true, 1), (vec![1, 1, 1, 1], true, false, 3)] {
+            let count = Cell::new(0);
+            let result = rt.block_on(ended_all(|| left[count.get()], async || { count.set(count.get() + 1); works }));
+            assert_eq!((result, count.get()), (may_go, stops), "{left:?}");
+        }
     }
 }

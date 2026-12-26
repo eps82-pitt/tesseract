@@ -13,7 +13,7 @@ function layout() {
   $('#collapse').title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
   $('#collapse').setAttribute('aria-label',$('#collapse').title);
   $('#collapse').setAttribute('aria-expanded',!collapsed);
-  $('main').inert = narrow.matches && selected != null;
+  $('main').inert = narrow.matches && selected != null && !settingsView.isOpen();
   const max = Math.max(370, innerWidth - $('nav').offsetWidth - 396);
   const size = Math.max(370,Math.min(max,width || Math.round(innerWidth*.44)));
   document.body.style.setProperty('--panel',size + 'px');
@@ -93,7 +93,6 @@ addEventListener('keydown',async e => {
   if (e.target.closest('#terminal')) return;
   if (matchesShortcut(e, sc.settings)) {
     e.preventDefault();
-    if ($('main').inert) closeTask(false);
     if (settingsView.isOpen()) settingsView.close();
     else settingsView.open();
     return;
