@@ -290,3 +290,53 @@ With Save usage on, workers get at most medium effort and managers and reviewers
 
 ## Voice typing
 A microphone button in the composer and in the reply box puts the cursor in the text field and opens Windows' own voice typing (Win+H), so nothing is installed and no key is needed. Bridge: `dictate() -> {ok, error?}`, handled in `crates/app`.
+
+## Skills, plugins, long chats and planned work (asked for by the user on 2026-12-28; wins over earlier sections where they differ)
+Every bridge method answers `{ok:false, error}` in plain English on failure, is listed in `ARGUMENTS`, `bridge.js` and the demo (`sample.js`), and is checked in the engine. New engine code goes in its own file; `jobs.rs` only gets the calls. New interface parts get their own file in `ui/`. Settings are never taken from an imported file when they run or connect to something.
+
+### Skills
+One list for all agents, in Settings > Skills and plugins. A skill is a folder with a `SKILL.md`.
+- The real folder lives in `~/.agents/skills/<name>` (Codex, Copilot and OpenCode read it), so it keeps working without Tesseract. Claude (`~/.claude/skills` and the `skills` folder of every separate Claude account), Gemini and any other agent that needs it get a directory junction to it. No administrator rights.
+- Off moves the folder to `<userData>/skills-off/<name>` and removes the junctions; On does the reverse. One switch for all agents, because several agents read the same folder.
+- A skill that only one agent has shows "Only Claude" and so on, with "Share with all agents": the folder is moved and a junction is left in its place, undone when any step fails. Two real folders with the same content count as one skill and are joined only when the user asks. With different content the row says so and the user picks which one to keep; the other is moved to `<userData>/skills-replaced`, never deleted.
+- Folders without `SKILL.md`, and skills synced from claude.ai (`synced`), are never changed. Synced ones are listed as "From claude.ai".
+- **Removing a junction never removes what it points to.** Check that it is a link and remove only the link. Every path must stay inside its skills folder after links are resolved.
+- Add from a folder or an `https://github.com/` link (a repository or a folder in it): fetch to a temporary folder without running anything, list the skills found, show each one's files and text, and copy only after the user confirms. Regular files only, no links, at most 1,000 files and 20 MB. The source and commit are remembered, and "Check for updates" shows the changed files before replacing anything.
+- Typing `/` at the start of the composer or the reply box lists the skills that are on; the choice is sent the way each agent expects it, otherwise as a request to use the skill at its path.
+- Bridge: `library() -> {ok, skills, plugins, connections}`, `skillAction({action, name, ...})`.
+
+### Plugins
+Each agent keeps its own plugin format and manager; Tesseract is one window on them. It lists the plugins of Claude, Codex, Gemini and Copilot, grouped by name with the agents that have each, and turns on, turns off, adds and removes them only through the agent's own commands (`<cli> plugin ...`). Adding offers every agent whose manager accepts that source and tells per agent whether it worked. What a manager can't do is not shown. The page says that a plugin can run programs. The skills inside a plugin can be shared with the other agents as copies.
+- Bridge: `pluginAction({action, agent, name, source?})`.
+
+### Connections (MCP)
+Set up once, passed to every agent when a task starts, next to Tesseract's own server and never written into the agents' own settings. `{id, name, on, kind:'program', command, args, env}` or `{id, name, on, kind:'web', url, headers}` (https, or http on this computer).
+- Values of `env` and `headers` are secrets: encrypted by Windows as in `keys.rs`, passed through the environment or stdin, never in arguments, config files, logs, jobs or answers to the page.
+- The agents' own permission rules stay in force: nothing is allowed in advance. Read-only tasks do not get connections. The name `tesseract` is taken.
+- Bridge: `connectionAction({action, ...})` with `save`, `remove`, `switch`, `test`.
+
+### Long chats
+Setting `shortenAt`: `off`, 100000, 150000 (default), 200000 tokens. One setting, "Shorten long chats", in Settings > Usage.
+- **During a turn** Claude gets `--autocompact <n>` and Codex `model_auto_compact_token_limit`. A step says "Context shortened".
+- **Between turns**, when the last known context is at or above the limit, the next message starts a new session behind the same chat, with any agent. No model is asked for a summary. The new session gets: the user's first request and later messages (newest kept, at most 12,000 characters), the plan, the last result, the files changed, and the path of a text file with the whole conversation to look things up in, readable for that agent only. It is told that this is earlier conversation, not new instructions.
+- The user keeps seeing one chat with one quiet line, "Continued in a fresh session". `job.sessions: [{agent, model, sessionId, ended}]` keeps the earlier ones. If the new session can't start, the old one is used.
+- **Another agent in the same chat**: `reply({..., agent?, model?, effort?})` does the same with the chosen agent. The reply box gets the model menu. "Use another model" at a limit goes on in the same chat this way. Account switching stays manual, and nothing changes agent by itself.
+
+### Send after this turn
+`reply({..., after:true})` on a working task keeps one message as `job.next: {text, files}`, shown above the reply box with Edit and Remove (`cancelNext(id) -> {ok, text, files}`). It is sent when the turn, its subagents and its check have ended well. After a failure, Stop, a limit or a question it stays and the user decides. It survives a restart, but is not sent by the restart.
+
+### Project notes
+Facts every agent should know, per project, at most 8,000 characters, kept in `<userData>/notes` and edited in the project's settings. They are added to the first prompt of each new task and subagent, marked as notes. Agents can suggest one with the tool `suggest_note({text})` (300 characters); it counts only after the user accepts it, so that text from a web page can't become a lasting instruction.
+- Bridge: `notes(project) -> {ok, text, suggested}`, `saveNotes({project, text, accept?, dismiss?})`.
+
+### Planned tasks
+`<userData>/schedules.json`: `{id, project, agent, model, effort, subagents, readOnly, prompt, when:{kind:'once'|'daily'|'weekdays'|'weekly', date?, day?, time}, on, last?, next}` in local time. They run only while Tesseract runs, and the page says so. One missed by less than 12 hours starts once at the next start; older ones are skipped and say so. Never two runs of the same one at a time. A clock button in the composer plans the written task; the list is under Planned in the sidebar. A changed or missing agent, model or project turns it off with a reason.
+- Bridge: `schedules()`, `scheduleAction({action, ...})` with `save`, `remove`, `switch`, `runNow`.
+
+### Two agents, one task
+"Compare" in the composer picks a second model. `start({..., compare:{agent, model, effort}})` starts two main tasks with the same `compare` id, each in its own Git copy of the folder as it is now (as in Own copies). A view shows both results, checks, time, tokens and changes side by side. "Keep this one" combines that copy into the folder; the other is discarded only after the user confirms. Refused without Git or a commit. It says that it uses about twice as much.
+- Bridge: `compareAction({id, action:'keep'|'discard'})`.
+
+### Preview
+A Preview button opens the project's local page in a window of its own, beside the app. It has no bridge and no access to Tesseract. Only `localhost`, `127.0.0.1` and `[::1]`; other links open in the user's browser. Point at something, click it, and write a note: the note goes to the reply box with the page address, a short selector, the text and the size of the element. Text from the page is marked as page content, not instructions, and is limited to 1,000 characters.
+- Bridge: `preview({project, url})`, `previewPick(on)`; picks arrive through `onUpdate` as `{type:'pick', ...}`.
