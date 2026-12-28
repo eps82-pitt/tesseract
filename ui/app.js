@@ -854,9 +854,9 @@ async function refresh() {
   pickers();
   render();
   if (first && promptBox.value) grow(promptBox);
-  if (first && bridge.preview === 'usage') showUsage($('#usage .codex'));
-  else if (first && bridge.preview === 'models') openModels();
-  else if (first && bridge.preview) bridge.showPreview();
+  if (first && bridge.sampleView === 'usage') showUsage($('#usage .codex'));
+  else if (first && bridge.sampleView === 'models') openModels();
+  else if (first && bridge.sampleView) bridge.showPreview();
   else if (first && data.settings.welcomed === false) welcomeView.open();
   else if (first && bridge.selected) openTask(bridge.selected);
   else if (selected != null) {

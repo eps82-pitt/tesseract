@@ -63,7 +63,7 @@ pub struct Options {
 }
 
 /// Every bridge method with its number of arguments. `attach` travels apart, because it carries a file.
-const ARGUMENTS: [(&str, usize); 59] = [
+const ARGUMENTS: [(&str, usize); 61] = [
     ("library", 0), ("skillAction", 1), ("pluginAction", 1), ("connectionAction", 1), ("notes", 1), ("saveNotes", 1), ("cancelNext", 1),
     ("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
     ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
@@ -71,7 +71,7 @@ const ARGUMENTS: [(&str, usize); 59] = [
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
     ("accountAction", 1), ("freeModels", 1), ("projectSettings", 1), ("limitChoice", 1), ("worktree", 1), ("clearHistory", 0),
     ("searchJobs", 1), ("exportSettings", 1), ("importSettings", 0), ("versions", 0), ("restartToUpdate", 0), ("answerPermission", 1),
-    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1), ("turnChanges", 1), ("undoChanges", 1), ("combine", 1), ("pull", 1), ("setIdentity", 1)];
+    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1), ("turnChanges", 1), ("undoChanges", 1), ("combine", 1), ("pull", 1), ("setIdentity", 1), ("preview", 1), ("previewPick", 1)];
 pub const METHODS: &[&str] = &{
     let mut names = [""; ARGUMENTS.len()];
     let mut i = 0;
@@ -1809,7 +1809,7 @@ impl Engine {
         // Methods that work in a project folder need one that is known and still there.
         let folder = match method {
             "checkHint" | "files" | "readFile" | "gitState" | "push" | "pull" | "openIn" => Some(id),
-            "writeFile" | "search" | "commit" | "newBranch" | "setIdentity" | "termOpen" => Some(project),
+            "writeFile" | "search" | "commit" | "newBranch" | "setIdentity" | "termOpen" | "preview" => Some(project),
             _ => None,
         };
         if folder.is_some_and(|f| !self.is_available(f)) {
@@ -1841,6 +1841,12 @@ impl Engine {
             "termResize" => self.desktop.terminals.term_resize(input),
             "termClose" => self.desktop.terminals.term_close(id),
             "terminals" => self.desktop.terminals.terminals(),
+            "preview" => match input["url"].as_str() {
+                Some("") => json!({ "ok": true, "terminals": self.desktop.terminals.terminals() }),
+                Some(url) if url.len() <= 2048 => json!({ "ok": true }),
+                _ => fail("Enter a preview address."),
+            },
+            "previewPick" => if input.is_boolean() { json!({ "ok": true }) } else { fail("Choose whether to pick an element.") },
             "files" => self.workspace.files(id).await,
             "readFile" => self.workspace.read_file(id, second),
             "writeFile" => self.workspace.write_file(input),
