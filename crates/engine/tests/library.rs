@@ -48,15 +48,17 @@ fn connections_reach_agents_that_can_write_and_their_keys_go_nowhere_else() {
                         let at = child.args.iter().position(|a| a == "--mcp-config").unwrap();
                         let servers: Value = serde_json::from_str(&std::fs::read_to_string(&child.args[at + 1]).unwrap()).unwrap();
                         let servers = &servers["mcpServers"];
-                        assert_eq!(servers["files"], json!({ "command": "files.exe", "args": ["--all"], "env": { "KEY": "${MC_CONNECTION_1}" } }));
-                        assert_eq!(servers["docs"]["headers"], json!({ "Authorization": "${MC_CONNECTION_2}" }));
+                        assert_eq!((&servers["files"]["command"], &servers["files"]["args"]), (&json!("files.exe"), &json!(["--all"])));
+                        let variable = |v: &Value| v.as_str().unwrap().strip_prefix("${").unwrap().strip_suffix('}').unwrap().to_string();
+                        let (key, header) = (variable(&servers["files"]["env"]["KEY"]), variable(&servers["docs"]["headers"]["Authorization"]));
+                        assert!(key.starts_with("MC_CONNECTION_") && key != header);
                         assert_eq!(servers["tesseract"].is_object(), subagents);
-                        assert_eq!((child.env("MC_CONNECTION_1"), child.env("MC_CONNECTION_2")), (SECRET, SECRET));
+                        assert_eq!((child.env(&key), child.env(&header)), (SECRET, SECRET));
                     }
                     "codex" => {
                         let config = child.params("thread/start").await["config"].take();
                         assert_eq!(config["mcp_servers.files"]["env"]["KEY"], SECRET);
-                        assert_eq!(config["mcp_servers.docs"]["env_http_headers"]["Authorization"], "MC_CONNECTION_2");
+                        assert_eq!(config["mcp_servers.docs"]["env_http_headers"]["Authorization"].as_str().map(|name| child.env(name)), Some(SECRET));
                     }
                     _ => {
                         let servers = child.params("session/new").await["mcpServers"].take();
@@ -78,7 +80,7 @@ fn connections_reach_agents_that_can_write_and_their_keys_go_nowhere_else() {
             let child = f.child(&id).await;
             child.prompt().await;
             assert!(!json!(*child.rows.borrow()).to_string().contains("files.exe") && !child.line().contains("--mcp-config"), "{agent}");
-            assert_eq!((child.env("MC_CONNECTION_1"), child.env("MC_CONNECTION_2")), ("", ""));
+            assert!(!json!(child.env).to_string().contains(SECRET));
             end(&child, "Done");
         }
         assert_eq!(on_disk(&f.data, SECRET), None);
@@ -122,6 +124,16 @@ fn a_skill_is_asked_for_the_way_each_agent_expects() {
         let escape = read(&file.replace("SKILL.md", r"..\..\secret.txt"));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!([other, escape].iter().all(|id| gemini.answered(*id).is_none_or(|a| a["outcome"]["optionId"] != "yes")));
+
+        // Also when the chat goes on with another agent, which first gets the earlier conversation.
+        let id = app.start(json!({ "agent": "codex", "model": "default", "prompt": "Look\n$review this", "subagents": false })).await;
+        let child = f.child(&id).await;
+        child.prompt().await;
+        end(&child, "Done");
+        until!(app.status(&id).await == "done");
+        assert_eq!(app.one("reply", json!({ "id": id, "agent": "claude", "model": "opus", "text": "/review the parser" })).await["ok"], true);
+        let said = f.turn(&id, 1).await.prompt().await;
+        assert!(said.starts_with("/review ") && said.contains("Current message:") && said.contains("the parser"), "{said}");
 
         // Off: the words stay what the user wrote.
         let off = app.one("skillAction", json!({ "action": "off", "name": "review" })).await;

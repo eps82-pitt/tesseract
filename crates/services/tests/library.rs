@@ -229,8 +229,15 @@ async fn secrets_never_reach_the_page_or_the_disk() {
         assert_eq!(shown.contains(secret), agent != "claude", "{agent}");
         assert!(!shown.contains("allowedTools") && !shown.contains("approv"));
         if agent == "codex" {
-            assert_eq!(found.servers["mcp_servers.docs"], json!({ "url": "https://example.org/mcp", "env_http_headers": { "Authorization": "MC_CONNECTION_1" } }));
-            assert_eq!(env.get("MC_CONNECTION_1"), Some(format!("Bearer {secret}").as_str()));
+            let variable = found.servers["mcp_servers.docs"]["env_http_headers"]["Authorization"].as_str().unwrap();
+            assert_eq!(found.servers["mcp_servers.docs"], json!({ "url": "https://example.org/mcp", "env_http_headers": { "Authorization": variable } }));
+            assert_eq!(env.get(variable), Some(format!("Bearer {secret}").as_str()));
+            // Another connection before it does not change its name.
+            let first = json!({ "action": "save", "name": "a-first", "kind": "web", "url": "https://example.org", "on": true, "headers": { "Key": "other-secret" } });
+            assert_eq!(all.action(&first, &env).await["ok"], true);
+            assert_eq!(all.launch(agent, false, &mut env).unwrap().servers["mcp_servers.docs"]["env_http_headers"]["Authorization"], variable);
+            let id = all.list().unwrap().iter().find(|c| c["name"] == "a-first").unwrap()["id"].clone();
+            assert_eq!(all.action(&json!({ "action": "remove", "id": id }), &env).await["ok"], true);
         }
     }
     for (name, url) in [("Tesseract", "https://example.org"), ("DOCS", "https://example.org"), ("a.b", "https://example.org"), ("bad", "http://localhost.example.org"),

@@ -1069,7 +1069,9 @@ impl Engine {
         if let Some(old) = &fresh {
             let (dir, context) = self.history_prompt(&old.row, &message, !files.is_empty())?;
             folder = Some(dir);
-            prompt = format!("{context}\n\nCurrent message:\n{prompt}");
+            // Claude only sees a skill at the very start.
+            let skill = if agent == "claude" && reply.as_deref().is_some_and(|r| self.named_skill(r).is_some()) { prompt.find(' ').map_or(0, |at| at + 1) } else { 0 };
+            prompt = format!("{}{context}\n\nCurrent message:\n{}", &prompt[..skill], &prompt[skill..]);
         } else if folder.is_none() {
             // A session that began with the earlier conversation can still look things up in it.
             folder = row["transcripts"].as_array().and_then(|t| t.last()).map(|t| self.data.join("attachments").join(js::string(t))).filter(|d| d.is_dir()).map(|d| d.to_string_lossy().into_owned());

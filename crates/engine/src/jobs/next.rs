@@ -56,7 +56,14 @@ impl Engine {
         let (this, id) = (self.clone(), id.to_string());
         eager(async move {
             let result = this.run(job, Some(text(&next, "text").into()), json!(ids)).await;
-            if !is_ok(&result) { this.changed(&id); }
+            if is_ok(&result) { return }
+            // It stays above the reply box, and the user decides.
+            if let Some(job) = this.store.full(&id) {
+                job.borrow_mut()["next"] = next;
+                handoff::quiet_line(&mut job.borrow_mut(), &format!("Could not send the waiting message. {}", text(&result, "error")));
+                this.persist(&job);
+            }
+            this.changed(&id);
         });
     }
 }

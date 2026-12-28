@@ -204,7 +204,8 @@ struct Codex {
 impl Codex {
     fn input(&self, said: &str, files: &[Value]) -> Value {
         // The engine writes `$name` at the start of a line for a skill the user chose.
-        let skill = said.lines().filter_map(|line| line.strip_prefix('$')?.split_whitespace().next())
+        let current = said.rsplit("\nCurrent message:\n").next().unwrap_or(said);
+        let skill = current.lines().filter_map(|line| line.strip_prefix('$')?.split_whitespace().next())
             .find_map(|name| list(&self.line.options.settings["skills"]).find(|skill| skill["name"] == name)).cloned();
         std::iter::once(json!({ "type": "text", "text": said, "text_elements": [] }))
             .chain(skill).chain(images(files).map(|path| json!({ "type": "localImage", "path": path }))).collect()

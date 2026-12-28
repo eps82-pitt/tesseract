@@ -40,7 +40,7 @@ const planned = (() => {
     const picked = chosen(), levels = picked?.model.efforts || [];
     pick.replaceChildren(...(picked ? [mark(picked.agent.id)] : []),create('span','',picked?.model.name || 'Choose model'),icon('down'));
     fields.effort.replaceChildren(new Option('Auto',''),...levels.map(level => new Option(level[0].toUpperCase()+level.slice(1),level)));
-    fields.effort.value = levels.includes(draft.effort) ? draft.effort : '';
+    draft.effort = fields.effort.value = levels.includes(draft.effort) ? draft.effort : '';
   }
   const target = {button:pick,picked:chosen,pick:(agent,model) => { Object.assign(draft,{agent,model}); showModel(); }};
   pick.onclick = () => models.matches(':popover-open') ? closeModels() : openModels(false,target);

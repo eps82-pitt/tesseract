@@ -37,7 +37,7 @@ fn fell_back(job: &Job, tried: &Value) {
         else { format!("Could not start {}. Continued with {}.", name(tried), name(&row)) };
     quiet_line(&mut row, &note);
 }
-fn quiet_line(row: &mut Value, said: &str) {
+pub(super) fn quiet_line(row: &mut Value, said: &str) {
     let at = now();
     append_message(row, "system", said, &at);
     add_step(row, json!({ "at": at, "kind": "session", "text": said, "detail": "", "ok": true }));

@@ -29,7 +29,7 @@ pub struct Child {
     pub name: String,
     pub args: Vec<String>,
     pub cwd: String,
-    env: Value,
+    pub env: Value,
     /// What the engine wrote to it.
     pub rows: RefCell<Vec<Value>>,
     /// Its input was closed.

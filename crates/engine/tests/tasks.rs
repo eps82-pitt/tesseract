@@ -1383,6 +1383,21 @@ fn an_agent_that_never_starts_gives_the_chat_back() {
 }
 
 #[test]
+fn a_waiting_message_that_cannot_be_sent_stays_and_says_why() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.prompt().await;
+        assert_eq!(app.one("reply", json!({"id":id,"after":true,"text":"Then this"})).await["ok"], true);
+        app.save(json!({"enabledAgents":["claude"]})).await;
+        child.finish("Done");
+        until!(app.job(&id).await.to_string().contains("Could not send the waiting message."));
+        assert_eq!(app.job(&id).await["next"]["text"], "Then this");
+        assert_eq!(app.one("cancelNext", json!(id)).await["text"], "Then this");
+    });
+}
+#[test]
 fn a_waiting_message_survives_a_permission_request_and_keeps_its_file() {
     run(|f| async move {
         let app = f.open();

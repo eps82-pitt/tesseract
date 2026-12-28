@@ -729,7 +729,7 @@ async function loadTask(id,shown = false) {
   review(full);
 }
 const progress = j => JSON.stringify([j.status,j.lastActivity,j.result,j.need?.text,j.check?.state,j.check?.at,j.plan?.at,j.copy?.state,
-  j.usage,j.context,j.interrupted]);
+  j.usage,j.context,j.interrupted,j.next]);
 function updateTask(previous) {
   const j = jobs.get(selected);
   if (!j || j === previous) return;

@@ -67,7 +67,7 @@ const chatOptions = (() => {
     }
     if (!canSend || j.subagent) return;
     if (!working) {
-      panel.append(picker('Keep ' + modelName(j),choice => { options = choice || {}; }));
+      panel.append(picker(modelName(j),choice => { options = choice || {}; }));
     } else if (!j.next) {
       const label = create('label'), after = create('input');
       after.type = 'checkbox';

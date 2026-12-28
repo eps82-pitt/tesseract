@@ -94,7 +94,6 @@ impl Connections<'_> {
         if read_only {
             return Ok(Launch { servers, secrets });
         }
-        let mut count = 0;
         for row in self.read()?.iter().filter(|row| row["on"] == true) {
             let (name, field, web) = (text(row, "name"), secret_field(row), row["kind"] == "web");
             let mut server = if web { json!({ "url": row["url"] }) } else { json!({ "command": row["command"], "args": row["args"] }) };
@@ -103,8 +102,8 @@ impl Connections<'_> {
                 let secret = value.as_str().ok_or(LOCKED)?;
                 // Hiding short values such as 1 or true would hide them in every answer.
                 secrets.extend([secret, secret.strip_prefix("Bearer ").unwrap_or("")].iter().filter(|s| s.len() >= 6).map(|s| s.to_string()));
-                count += 1;
-                let variable = format!("MC_CONNECTION_{count}");
+                // Named after the connection, not its place in the list: Claude may read a file that a later task has written.
+                let variable = format!("MC_CONNECTION_{}_{}", text(row, "id").replace('-', ""), key.bytes().map(|b| format!("{b:02x}")).collect::<String>());
                 by_name[key] = match agent {
                     "claude" => json!(format!("${{{variable}}}")),
                     "codex" if web => json!(variable),

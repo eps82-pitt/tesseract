@@ -10,7 +10,7 @@ impl Engine {
         Library { home: &self.home, data: &self.data, get: library::get() }
     }
     /// A message that starts with `/skill`: its name, the rest of the message and the skill's file.
-    fn named_skill<'a>(&self, message: &'a str) -> Option<(&'a str, &'a str, String)> {
+    pub(super) fn named_skill<'a>(&self, message: &'a str) -> Option<(&'a str, &'a str, String)> {
         let name = message.strip_prefix('/')?.split_whitespace().next()?;
         let skill = self.skills().list().into_iter().find(|s| s["on"] == true && s["name"] == name)?;
         Some((name, &message[1 + name.len()..], text(&skill, "path").into()))

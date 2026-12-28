@@ -2,7 +2,8 @@
 #planned-panel header,#compare-panel header {display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0; border:0; max-height:none; overflow:visible}
 #planned-panel h2,#compare-panel h2 {margin:0}
 #planned-panel article,#compare-columns article {border:1px solid var(--edge); border-radius:8px; padding:12px; min-width:0}
-#planned-panel article + article {margin-top:8px}
+#planned-panel article + article,#planned-panel [data-plans] {margin-top:8px}
+#compare-columns .compare-answer {margin:8px 0}
 #plan-editor form,#compare-picker form {display:grid; gap:12px}
 #plan-editor label:has(input[type=checkbox]) {display:flex; align-items:center}
 #plan-editor textarea {width:100%; min-height:5em; border:1px solid var(--edge); border-radius:6px; padding:8px; background:var(--field); color:inherit}
