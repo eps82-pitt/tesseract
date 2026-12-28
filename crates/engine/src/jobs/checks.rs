@@ -101,6 +101,8 @@ impl Check {
     }
     async fn attempt(&self, mut command: tokio::process::Command, limit: Duration) -> std::io::Result<Option<i32>> {
         let mut child = command.kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        // First the shared cap, because the check's own group must lie inside it.
+        base::cool::join(&child);
         #[cfg(windows)]
         self.tree.set(Some(tree::Tree::attach(&child)?));
         let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());

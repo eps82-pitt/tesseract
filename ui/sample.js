@@ -69,7 +69,7 @@
     theme:variant.includes('-light') ? 'light' : 'dark', accent:'blue', density:'comfortable', textSize:'normal',
     shell:'powershell', terminalFontSize:14, editor:'vscode',
     shortcuts:{...defaultShortcuts},
-    historySize:300, notify:true, maxRunning:3, saveUsage:true
+    historySize:300, notify:true, maxRunning:3, saveUsage:true, runCooler:true
   };
   if (!empty) {
     settings.projects[well] = { runCommand:'npm test' };

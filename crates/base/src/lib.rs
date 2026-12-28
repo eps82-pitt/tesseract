@@ -2,6 +2,7 @@
 //! `Rc<RefCell<..>>`. Never hold a borrow across an `.await` or while calling a callback.
 pub mod agents;
 pub mod conversation;
+pub mod cool;
 pub mod env;
 pub mod extra;
 pub mod files;

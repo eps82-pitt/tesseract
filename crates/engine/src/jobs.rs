@@ -1,6 +1,6 @@
 //! The engine: starts tasks, follows them, and answers the interface.
 use crate::broker::{Broker, Lead, PROMPT, REMINDER, children_of, role_prompt};
-use base::{Env, Job, Value, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, is_agent}, conversation::append_message,
+use base::{Env, Job, Value, cool, agents::{self, Agents, SUBAGENT_ARG, SubagentTool, is_agent}, conversation::append_message,
     extra::{self, EXTRA, is_extra, mode_key}, fail, is_ok, job::{add_step, create_job, finish, limit},
     js::{self, date_value, delete, matches, now, now_ms, text, truthy}, json,
     proc::{Running, ToolOptions, Utf8, kill_tree, launch, run_tool}, re,
@@ -288,6 +288,7 @@ impl Engine {
                 engine.queued.borrow_mut().insert(id, Waiting { reply, files: json!([]) });
             }
         }
+        cool::set(engine.config.get("runCooler") == true);
         store.prune(engine.history_size());
         Ok(engine)
     }
@@ -1021,6 +1022,7 @@ impl Engine {
         prompt += &attached_files(&files);
         let cwd = text(&row, if in_copy { "folder" } else { "project" }).to_string();
         let child = launch(&file, &args, Path::new(&cwd), &env).map_err(|e| if e == "Invalid command argument" { e } else { FAILED.into() })?;
+        cool::join(&child.child);
         self.attachments.sent(&files);
         self.store.set_process(&id, child.started.map(|at| (child.pid, at)));
 
@@ -1487,6 +1489,7 @@ impl Engine {
     fn save_settings(self: &Rc<Self>, partial: &Value) -> Result<Value, String> {
         let previous = self.config.get("openAtLogin");
         let result = self.config.save(partial).map_err(|_| "Could not save the settings.")?;
+        cool::set(result["runCooler"] == true);
         if previous != result["openAtLogin"] && self.packaged {
             (self.hooks.login_item)(result["openAtLogin"] == true);
         }

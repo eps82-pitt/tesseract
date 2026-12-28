@@ -265,7 +265,7 @@ option:not(:checked)::checkmark {display:none}
 .state .glyph svg {stroke-width:2}
 .done,.stopped {color:var(--muted)}
 .done .glyph,.plus {color:var(--green)}
-.running .glyph {animation:spin 1.6s linear infinite; color:var(--text)}
+.running .glyph {animation:spin 1.6s steps(16) infinite; color:var(--text)}
 .running .glyph svg {stroke-width:2.6}
 @keyframes spin {to {transform:rotate(1turn)}}
 .failed,.minus,[data-kind=error] summary {color:var(--red)}

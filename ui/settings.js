@@ -412,6 +412,8 @@ const settingsView = (() => {
     const group = makeGroup('Limits', 'usage');
     group.append(makeToggle('Reduce AI usage', 'New chats request shorter output and focused reads. Subagents use at most Medium when available.',
       s.saveUsage !== false, (on, error) => save({ saveUsage: on }, error)));
+    group.append(makeToggle('Run cooler', 'Agents and checks use at most half of the processor. Large builds take longer.',
+      s.runCooler !== false, (on, error) => save({ runCooler: on }, error)));
     const warnOpts = [{ value: 'off', label: 'Off' }];
     for (let n = 50; n <= 95; n += 5) warnOpts.push({ value: String(n), label: n + '%' });
     if (s.warnAt !== 'off' && !warnOpts.some(o => o.value === String(s.warnAt))) {

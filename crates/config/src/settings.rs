@@ -38,7 +38,7 @@ fn choices() -> Vec<(String, Vec<Value>)> {
         "defaultAgent": NAMES.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
         "maxRunning": [3, 1, 2, 4, 5, 6, 7, 8], "onLimit": ["ask", "wait", "stop"], "branchPerTask": [false, true],
         "openAtLogin": [false, true], "startHidden": [false, true], "closeAction": ["ask", "tray", "quit"],
-        "historySize": [300, 100, 1000], "saveUsage": [true, false], "welcomed": [false, true]
+        "historySize": [300, 100, 1000], "saveUsage": [true, false], "runCooler": [true, false], "welcomed": [false, true]
     });
     list.extend(rest.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), values(v.clone()))));
     list
