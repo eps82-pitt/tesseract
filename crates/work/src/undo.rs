@@ -415,13 +415,18 @@ impl Undo {
 
     /// Gives a subagent its own worktree with the files of `root` as they are now. Returns its folder.
     pub async fn create_copy(&self, id: &str, root: &str, data: &Path) -> Result<String, String> {
-        let copy = Self::own_copy(id, root, data)?;
+        self.create_copies(&[id], root, data).await.map(|mut paths| paths.remove(0))
+    }
+
+    /// Make all copies from a single snapshot of the caller's folder.
+    pub async fn create_copies(&self, ids: &[&str], root: &str, data: &Path) -> Result<Vec<String>, String> {
+        let paths = ids.iter().map(|id| Self::own_copy(id, root, data)).collect::<Result<Vec<_>, _>>()?;
         if !Self::possible(root) {
             return Err("This folder is not a Git repository.".into());
         }
         let _turn = self.settled(root).await;
-        if exists(Path::new(&copy)) {
-            return Err("This subagent already has a copy.".into());
+        if paths.iter().any(|path| exists(Path::new(path))) {
+            return Err("A copy already exists at this path.".into());
         }
         if self.slow.borrow().contains(&root.to_lowercase()) {
             return Err("This folder takes too long to save.".into());
@@ -435,7 +440,20 @@ impl Undo {
         // On top of the last commit, so that the history can be read in the copy.
         let commit = self.commit(root, &tree, Some(head), "Tesseract", until).await?;
         std::fs::create_dir_all(data.join("worktrees")).map_err(|e| e.to_string())?;
-        self.run(root, &["update-ref", &reference(id, "start"), &commit], None, MAX_TIME, None).await?;
+        for (index, (id, copy)) in ids.iter().zip(&paths).enumerate() {
+            if let Err(error) = self.add_copy(id, root, data, copy, &commit).await {
+                drop(_turn);
+                for id in &ids[..index] {
+                    let _ = self.remove_copy(id, root, data, false).await;
+                }
+                return Err(error);
+            }
+        }
+        Ok(paths)
+    }
+
+    async fn add_copy(&self, id: &str, root: &str, data: &Path, copy: &str, commit: &str) -> Result<(), String> {
+        self.run(root, &["update-ref", &reference(id, "start"), commit], None, MAX_TIME, None).await?;
         // Forced, because Git may still list a copy that was here before.
         let made = self.run(root, &["worktree", "add", "--force", "--detach", "--", &copy, &commit], None, LONG, None).await;
         if let Err(e) = made {
@@ -449,7 +467,7 @@ impl Undo {
             self.drop_copy_refs(id, root).await;
             return Err(e);
         }
-        Ok(copy)
+        Ok(())
     }
 
     /// Whether this folder is the worktree that Git made at this place for the repository of `root`.

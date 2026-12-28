@@ -102,8 +102,11 @@ function highlight(option) {
   models.setAttribute('aria-activedescendant',option.id);
   option.scrollIntoView({block:'nearest'});
 }
+// The list serves the composer and, borrowed, the plan editor.
+const composerModels = {button:modelButton, picked:choice, pick:(agent,model) => remember(agent,model)};
+let modelsFor = composerModels;
 function buildModels(last = false) {
-  const picked = choice(), active = models.querySelector('.highlight')?.key;
+  const picked = modelsFor.picked(), active = models.querySelector('.highlight')?.key;
   models.replaceChildren();
   let match, count = 0;
   const ready = visibleAgents().filter(a => a.models.length);
@@ -121,11 +124,12 @@ function buildModels(last = false) {
       option.key = agent.id + '/' + model.id;
       option.name = model.name.toLowerCase();
       option.setAttribute('role','option');
-      option.setAttribute('aria-selected',picked?.model === model);
+      const current = picked?.agent.id === agent.id && picked.model.id === model.id;
+      option.setAttribute('aria-selected',current);
       option.append(create('span','',model.name));
       if (active === option.key) match = option;
       option.onclick = () => {
-        if (picked?.model !== model) remember(agent.id,model.id);
+        if (!current) modelsFor.pick(agent.id,model.id);
         closeModels();
       };
       group.append(option);
@@ -143,8 +147,10 @@ function buildModels(last = false) {
     closeModels();
     settingsView.open(ready.length ? 'agents' : 'accounts');
   };
-  models.append(manage);
-  if (ready.length) {
+  // Settings can't be opened from under a dialog.
+  const composing = modelsFor === composerModels;
+  if (composing) models.append(manage);
+  if (composing && ready.length) {
     const connect = create('div','model');
     connect.id = 'model-' + count++;
     connect.key = 'connect';
@@ -158,29 +164,35 @@ function buildModels(last = false) {
     };
     models.append(connect);
   }
-  positionMenu(models,modelButton);
+  positionMenu(models,modelsFor.button);
   highlight(match || models.querySelector('[aria-selected=true]') || models.querySelectorAll('.model')[last ? count-1 : 0]);
 }
 let search = '', typedAt = 0;
-function openModels(last = false) {
+function openModels(last = false,target = composerModels) {
   search = '';
+  modelsFor = target;
+  // Inside the dialog, or it could not be clicked or focused.
+  if (target !== composerModels) target.button.after(models);
   models.showPopover();
-  modelButton.setAttribute('aria-expanded','true');
+  target.button.setAttribute('aria-expanded','true');
   models.focus();
   buildModels(last);
 }
 function closeModels(restore = true) {
   models.hidePopover();
   models.replaceChildren();
-  modelButton.setAttribute('aria-expanded','false');
-  if (restore) modelButton.focus();
+  const {button} = modelsFor;
+  button.setAttribute('aria-expanded','false');
+  if (modelsFor !== composerModels) modelButton.after(models);
+  modelsFor = composerModels;
+  if (restore) button.focus();
 }
 modelButton.onclick = () => models.matches(':popover-open') ? closeModels() : openModels();
 models.onfocusout = e => {
-  if (e.relatedTarget !== modelButton && models.matches(':popover-open')) closeModels(false);
+  if (e.relatedTarget !== modelsFor.button && models.matches(':popover-open')) closeModels(false);
 };
 models.onmousedown = e => e.preventDefault();
-modelButton.onkeydown = models.onkeydown = e => {
+const modelKeys = (e,target = modelsFor) => {
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   const open = models.matches(':popover-open');
   const typing = e.key.length === 1 && e.key !== ' ';
@@ -190,7 +202,7 @@ modelButton.onkeydown = models.onkeydown = e => {
   e.preventDefault();
   e.stopPropagation();
   if (!open) {
-    openModels(e.key === 'ArrowUp');
+    openModels(e.key === 'ArrowUp',target);
     if (!typing && e.key !== 'End' && e.key !== 'Home') return;
   }
   const list = [...models.querySelectorAll('.model')], active = models.querySelector('.highlight');
@@ -206,6 +218,8 @@ modelButton.onkeydown = models.onkeydown = e => {
   const next = list.indexOf(active) + (e.key === 'ArrowUp' ? -1 : 1);
   highlight(e.key === 'Home' ? list[0] : e.key === 'End' ? list.at(-1) : list[(next + list.length) % list.length]);
 };
+modelButton.onkeydown = e => modelKeys(e,composerModels);
+models.onkeydown = e => modelKeys(e);
 const composer = $('#composer'), promptBox = $('#prompt');
 function grow(box) {
   box.style.height = 'auto';
@@ -294,6 +308,8 @@ composer.onsubmit = async event => {
   const subagents = subagentsEnabled(project);
   showPicks();
   const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files,subagents};
+  const compare = comparison.choice();
+  if (compare) payload.compare = compare;
   let result;
   try {
     result = await bridge.start(payload);
@@ -323,5 +339,9 @@ composer.onsubmit = async event => {
   if (!jobs.has(result.id)) await refresh();
   render();
   openTask(result.id);
+  if (result.compare) {
+    comparison.clear();
+    comparison.open(result.id);
+  }
   if (document.activeElement === promptBox && !promptBox.value) rows.get(result.id)?.focus();
 };

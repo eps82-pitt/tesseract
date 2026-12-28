@@ -27,6 +27,8 @@ use work::{Later, attachments::{Attached, Attachments}, copies::{Copies, CopiesO
 mod undo;
 mod checks;
 mod teams;
+mod schedules;
+mod compare;
 
 /// What the window offers the engine.
 pub struct Hooks {
@@ -59,7 +61,7 @@ pub struct Options {
 }
 
 /// Every bridge method with its number of arguments. `attach` travels apart, because it carries a file.
-const ARGUMENTS: [(&str, usize); 52] = [("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
+const ARGUMENTS: &[(&str, usize)] = &[("schedules", 0), ("scheduleAction", 1), ("compareAction", 1), ("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
     ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
     ("termInput", 1), ("termResize", 1), ("termClose", 1), ("terminals", 0), ("files", 1), ("readFile", 2), ("writeFile", 1),
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
@@ -123,6 +125,8 @@ pub struct Engine {
     copies: Rc<Copies>,
     undo: Rc<Undo>,
     copy_lock: tokio::sync::Mutex<()>,
+    plans: schedules::Plans,
+    resolving_comparison: RefCell<Option<String>>,
     checks: RefCell<HashMap<String, Rc<checks::Check>>>,
     turns: RefCell<std::collections::HashMap<String, undo::Turn>>,
     workspace: Rc<Files>,
@@ -271,7 +275,7 @@ impl Engine {
         let attachments = Attachments::new(&data, hooks.pick_files.clone());
         let engine = Rc::new_cyclic(|me| Engine {
             me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
-            config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), copy_lock: Default::default(), checks: Default::default(), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
+            config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), copy_lock: Default::default(), plans: schedules::Plans::new(&data), resolving_comparison: Default::default(), checks: Default::default(), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
             active: Default::default(), queued: Default::default(), early: Default::default(), generations: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
         });
@@ -581,6 +585,7 @@ impl Engine {
             }
         }
         self.store.save_again();
+        Box::pin(self.tick_plans(now)).await;
     }
     /// Only tells the user; the agent may be busy with something long.
     fn check_silence(self: &Rc<Self>, proc: &Rc<Proc>, now: i64) {
@@ -759,12 +764,19 @@ impl Engine {
             let Some(waiting) = self.queued.borrow_mut().shift_remove(&id) else { continue };
             let this = self.clone();
             eager(async move {
+                let waiting_initial = waiting.reply.is_none();
                 let result = match this.store.full(&id) {
                     Some(job) => this.run(job, waiting.reply, waiting.files).await,
                     None => fail("Task unavailable"),
                 };
                 if !is_ok(&result) {
-                    this.end_waiting(&id, Some(text(&result, "error")));
+                    let initial = waiting_initial && this.store.get(&id).is_some_and(|job| job.borrow()["compare"].is_string());
+                    let error = text(&result, "error");
+                    if initial {
+                        Box::pin(this.failed_comparison(&id, error)).await;
+                    } else {
+                        this.end_waiting(&id, Some(error));
+                    }
                 }
             });
         }
@@ -795,7 +807,7 @@ impl Engine {
         // Copilot tasks from before replies existed have no session, so they start over.
         let again = self.store.session(id).is_none();
         if again {
-            if text(&old, "agent") != "copilot" {
+            if text(&old, "agent") != "copilot" || old["compare"].is_string() {
                 return fail("There is no session to resume.");
             }
             let mut fresh = create_job(&uuid::Uuid::new_v4().to_string(), "app", "copilot", text(&old, "project"), text(&old, "prompt"), None);
@@ -809,6 +821,9 @@ impl Engine {
                 }
             }
             fresh["plan"] = old["plan"].clone();
+            for key in ["schedule", "readOnly"] {
+                if let Some(value) = old.get(key) { fresh[key] = value.clone(); }
+            }
             target = Rc::new(RefCell::new(fresh));
         }
         let retry = {
@@ -887,10 +902,20 @@ impl Engine {
             self.advance(id);
             delete(&mut job.borrow_mut(), "check");
         }
+        if row["compare"].is_string() {
+            if self.resolving_comparison.borrow().as_deref() == row["compare"].as_str() {
+                return Ok(fail("Wait for the comparison copy operation to finish."));
+            }
+            self.check_comparison_folder(&row)?;
+            if row["copy"]["state"] != "open" || !base::files::is_real_dir(Path::new(text(&row, "folder"))) {
+                return Ok(fail("The comparison copy is closed or missing."));
+            }
+            if self.read_only(&row) { return Ok(fail("Compare is unavailable for read-only tasks.")); }
+        }
         if !subagent && self.slots() >= self.max_running() {
             return Ok(self.enqueue(job, reply, json!(files.iter().map(|f| f.id.clone()).collect::<Vec<_>>())));
         }
-        if row["copyOwner"].is_string() {
+        if !row["compare"].is_string() && row["copyOwner"].is_string() {
             return Ok(Box::pin(self.run_in_copy(job, reply, files, legacy)).await);
         }
         self.start_child(job, reply, files, legacy)
@@ -1417,13 +1442,16 @@ impl Engine {
 
     // The bridge
 
-    async fn start_task(self: &Rc<Self>, input: &Value) -> Value {
+    async fn start_task(self: &Rc<Self>, input: &Value, schedule: Option<&str>) -> Value {
         let project = text(input, "project");
         if !self.config.has_project(project) {
             return fail(CHOOSE_PROJECT);
         }
         if !is_message(&input["prompt"]) {
             return fail("Enter a task");
+        }
+        if input.get("readOnly").is_some_and(|s| !s.is_boolean()) {
+            return fail("Invalid read-only setting.");
         }
         if input.get("subagents").is_some_and(|s| !s.is_boolean()) {
             return fail("Invalid subagents setting.");
@@ -1446,14 +1474,21 @@ impl Engine {
         let effort = if chosen.is_empty() { auto_effort(&self.efforts(agent, model), prompt, "") } else { chosen.into() };
         let mut row = create_job(&uuid::Uuid::new_v4().to_string(), "app", agent, project, prompt, None);
         js::assign(&mut row, json!({ "model": model, "effort": effort, "autoEffort": chosen.is_empty(), "profile": self.services.profile(agent),
-            "subagents": input["subagents"] == true }));
+            "subagents": input["subagents"] == true, "readOnly": input["readOnly"] == true }));
+        if let Some(plan) = schedule {
+            row["schedule"] = json!(plan);
+        }
         if let Some(denied) = self.denied(&row) {
             return denied;
         }
         if self.attachments.resolve(&input["files"]).is_err() {
             return fail("Check the attachments and try again.");
         }
-        let in_copy = own["branchPerTask"].as_bool().unwrap_or(values["branchPerTask"] == true) && Path::new(project).join(".git").exists();
+        let branch = own["branchPerTask"].as_bool().unwrap_or(values["branchPerTask"] == true);
+        if input.get("compare").is_some() {
+            return Box::pin(self.start_comparison(row, input, branch)).await;
+        }
+        let in_copy = branch && Path::new(project).join(".git").exists();
         if in_copy {
             let copy = self.copies.create(row.clone(), input["confirmed"] == true).await;
             if !is_ok(&copy) {
@@ -1464,7 +1499,7 @@ impl Engine {
         }
         let job: Job = Rc::new(RefCell::new(row));
         let result = self.run(job.clone(), None, input["files"].clone()).await;
-        if is_ok(&result) {
+        if is_ok(&result) && schedule.is_none() {
             let mut patch = json!({ "modelByProject": { project: choice } });
             if input["subagents"].is_boolean() {
                 patch["subagentsByProject"] = json!({ project: input["subagents"] });
@@ -1653,6 +1688,9 @@ impl Engine {
         let ended = self.store.get(id).is_some_and(|j| !is(&j, "status", "running")) && !self.queued.borrow().contains_key(id) && !self.active.borrow().contains_key(id);
         if let Some(job) = self.store.get(id).filter(|_| ended) {
             let job = job.borrow();
+            if job["compare"].is_string() && self.store.get(text(&job, "comparePeer")).is_some_and(|peer| base::store::pending_copy(&peer.borrow())) {
+                return fail("Keep or discard the comparison copies first.");
+            }
             if has_copy(&job) {
                 return fail("Remove its branch copy first.");
             }
@@ -1702,11 +1740,12 @@ impl Engine {
     }
     fn remove_project(&self, project: &str) -> Result<Value, String> {
         if self.store.all().iter().map(|j| j.borrow()).any(|j| j["project"] == project && base::store::pending_copy(&j)) {
-            return Ok(fail("Combine or discard the subagent copies first."));
+            return Ok(fail("Combine or discard the open copies first."));
         }
         if !self.config.remove_project(project) {
             return Ok(json!({ "ok": false }));
         }
+        self.disable_project_plans(project);
         self.config.persist().map_err(|_| "Could not save the project list.")?;
         self.refresh();
         Ok(json!({ "ok": true }))
@@ -1775,7 +1814,10 @@ impl Engine {
         Ok(match method {
             "state" => self.state(),
             "job" => self.open_job(id),
-            "start" => self.start_task(input).await,
+            "start" => self.start_task(input, None).await,
+            "schedules" => self.list_plans(),
+            "scheduleAction" => Box::pin(self.plan_action(input)).await,
+            "compareAction" => Box::pin(self.compare_action(input)).await,
             "reply" => Box::pin(self.user_reply(input)).await,
             "checkHint" => Box::pin(checks::hint(id)).await,
             "stopCheck" => json!({ "ok": self.cancel_check(id) }),
@@ -1894,6 +1936,7 @@ impl Engine {
         });
         self.ready.set(true);
         self.drain();
+        Box::pin(self.tick_plans(now_ms())).await;
     }
     /// Tasks and updates that would be cut off by quitting.
     pub fn running(&self) -> usize {
