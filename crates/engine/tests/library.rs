@@ -154,13 +154,68 @@ fn plugins_of_every_agent_are_listed_and_changed_by_their_own_tool() {
         let plugins = app.call("library", &[]).await["plugins"].take();
         let found: Vec<(&str, usize)> = plugins.as_array().unwrap().iter().map(|p| (text(p, "agent"), p["items"].as_array().map_or(9, Vec::len))).collect();
         assert_eq!(found, [("claude", 1), ("codex", 1), ("gemini", 0), ("copilot", 9)]);
-        assert_eq!((&plugins[0]["items"][0]["switch"], &plugins[1]["items"][0]["switch"]), (&json!(true), &json!(false)));
+        assert_eq!((&plugins[0]["items"][0]["switch"], &plugins[1]["items"][0]["switch"]), (&json!(true), &json!(true)));
         assert_eq!(app.one("pluginAction", json!({ "action": "disable", "agent": "claude", "name": "tools@team" })).await["plugins"]["agent"], "claude");
-        assert!(f.asked().contains("claude plugin disable tools@team"));
-        for wrong in [json!({ "action": "disable", "agent": "codex", "name": "tools@team" }), json!({ "action": "remove", "agent": "claude", "name": "--all" }),
+        assert_eq!(app.call("library", &[]).await["plugins"][0]["items"][0]["on"], false);
+        assert!(!f.asked().contains("plugin disable"), "Claude itself keeps it on");
+        for wrong in [json!({ "action": "disable", "agent": "copilot", "name": "tools@team" }), json!({ "action": "remove", "agent": "claude", "name": "--all" }),
             json!({ "action": "add", "agent": "claude", "source": "../x" }), json!({ "action": "add", "agent": "grok", "source": "a@b" })] {
             assert_eq!(app.one("pluginAction", wrong).await["ok"], false);
         }
         assert!(!f.asked().contains("--all") && !f.asked().contains("install"));
+    });
+}
+
+#[test]
+fn switches_reach_every_agent_at_its_start_only() {
+    run(|f| async move {
+        f.models();
+        let theirs = f.write(".agents/skills/review/SKILL.md", "---\nname: close-review\n---\nLook closely.");
+        f.write(".claude/skills/synced/one/from-web/SKILL.md", "Web");
+        let own = f.data.join("own-skills").join("skills");
+        std::fs::create_dir_all(own.join("mine")).unwrap();
+        std::fs::write(own.join("mine/SKILL.md"), "Mine").unwrap();
+        let app = f.open();
+        app.save(json!({ "enabledAgents": ["claude", "codex", "gemini", "copilot", "opencode"] })).await;
+        for name in ["review", "from-web"] {
+            assert_eq!(app.one("skillAction", json!({ "action": "off", "name": name })).await["ok"], true);
+        }
+        for agent in ["claude", "codex"] {
+            assert_eq!(app.one("pluginAction", json!({ "action": "disable", "agent": agent, "name": "tools@team" })).await["error"], Value::Null);
+        }
+        let folder = own.to_string_lossy().into_owned();
+        for (agent, model) in AGENTS {
+            let id = app.start(json!({ "agent": agent, "model": model, "prompt": "/mine the parser", "subagents": false })).await;
+            let child = f.child(&id).await;
+            let said = child.prompt().await;
+            let after = |flag: &str| child.args.iter().position(|a| a == flag).map(|at| child.args[at + 1].clone()).unwrap_or_default();
+            match agent {
+                "claude" => {
+                    assert!(said.starts_with("/tesseract:mine "), "{said}");
+                    assert_eq!(after("--plugin-dir"), f.data.join("own-skills").to_string_lossy());
+                    let settings: Value = serde_json::from_str(&std::fs::read_to_string(after("--settings")).unwrap()).unwrap();
+                    assert_eq!(settings["skillOverrides"], json!({ "close-review": "off", "from-web": "off", "review": "off" }));
+                    assert_eq!(settings["enabledPlugins"], json!({ "tools@team": false }));
+                }
+                "codex" => {
+                    assert!(child.args.iter().any(|a| a == "skills.config=[{name='close-review',enabled=false},{name='review',enabled=false}]"), "{:?}", child.args);
+                    assert!(child.args.iter().any(|a| a == "plugins={'tools@team'={enabled=false}}"));
+                    assert_eq!(child.params("skills/extraRoots/set").await["extraRoots"], json!([folder]));
+                }
+                _ => {
+                    assert!(said.contains("Do not use them: close-review, review\n"), "{agent}: {said}");
+                    assert_eq!(said.contains("Skills you can use"), agent == "gemini", "{agent}: {said}");
+                    if agent == "copilot" {
+                        assert_eq!(child.env("COPILOT_SKILLS_DIRS"), folder);
+                    } else if agent == "opencode" {
+                        let config: Value = serde_json::from_str(child.env("OPENCODE_CONFIG_CONTENT")).unwrap();
+                        assert_eq!((&config["skills"]["paths"], &config["permission"]["skill"]["review"]), (&json!([folder]), &json!("deny")));
+                    }
+                }
+            }
+            assert_eq!(app.job(&id).await["prompt"], "/mine the parser");
+            end(&child, "Done");
+        }
+        assert!(theirs.exists() && !f.data.join("skills-off").exists());
     });
 }

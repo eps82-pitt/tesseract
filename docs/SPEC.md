@@ -296,17 +296,20 @@ Every bridge method answers `{ok:false, error}` in plain English on failure, is 
 
 ### Skills
 One list for all agents, in Settings > Skills and plugins. A skill is a folder with a `SKILL.md`.
-- The real folder lives in `~/.agents/skills/<name>` (Codex, Copilot and OpenCode read it), so it keeps working without Tesseract. Claude (`~/.claude/skills` and the `skills` folder of every separate Claude account), Gemini and any other agent that needs it get a directory junction to it. No administrator rights.
-- Off moves the folder to `<userData>/skills-off/<name>` and removes the junctions; On does the reverse. One switch for all agents, because several agents read the same folder.
+- **Every switch counts in Tesseract only** (user, 2026-12-28). It is saved in `<userData>/switches.json` and never moves or changes the user's own folders or the agents' own settings. What has no switch yet is as it is outside Tesseract.
+- A skill added in Tesseract goes to `<userData>/own-skills/skills/<name>`, so only agents started here see it: Claude as the plugin folder `tesseract`, Codex through `skills/extraRoots/set`, Copilot through `COPILOT_SKILLS_DIRS`, OpenCode through `skills.paths`, Gemini by a list in the first message. Off moves it to `<userData>/skills-off/<name>`.
+- A skill of the user that is off: Claude gets `skillOverrides` and Codex `skills.config` at each start. The others are told in the first message of a task not to use it; OpenCode also gets a deny rule.
+- About ten checked skills and plugins from GitHub are in the same lists, off, until they are added. The switch of a skill adds the pinned commit; the switch of a plugin asks first and says what it needs or sends.
+- A shared skill lives in `~/.agents/skills/<name>` (Codex, Copilot and OpenCode read it), so it keeps working without Tesseract. Claude (`~/.claude/skills` and the `skills` folder of every separate Claude account), Gemini and any other agent that needs it get a directory junction to it. No administrator rights.
 - A skill that only one agent has shows "Only Claude" and so on, with "Share with all agents": the folder is moved and a junction is left in its place, undone when any step fails. Two real folders with the same content count as one skill and are joined only when the user asks. With different content the row says so and the user picks which one to keep; the other is moved to `<userData>/skills-replaced`, never deleted.
-- Folders without `SKILL.md`, and skills synced from claude.ai (`synced`), are never changed. Synced ones are listed as "From claude.ai".
+- Folders without `SKILL.md`, and skills synced from claude.ai (`synced`), are never changed. Synced ones are listed as "From claude.ai" and have a switch too.
 - **Removing a junction never removes what it points to.** Check that it is a link and remove only the link. Every path must stay inside its skills folder after links are resolved.
 - Add from a folder or an `https://github.com/` link (a repository or a folder in it): fetch to a temporary folder without running anything, list the skills found, show each one's files and text, and copy only after the user confirms. Regular files only, no links, at most 1,000 files and 20 MB. The source and commit are remembered, and "Check for updates" shows the changed files before replacing anything.
 - Typing `/` at the start of the composer or the reply box lists the skills that are on; the choice is sent the way each agent expects it, otherwise as a request to use the skill at its path.
 - Bridge: `library() -> {ok, skills, plugins, connections}`, `skillAction({action, name, ...})`.
 
 ### Plugins
-Each agent keeps its own plugin format and manager; Tesseract is one window on them. It lists the plugins of Claude, Codex, Gemini and Copilot, grouped by name with the agents that have each, and turns on, turns off, adds and removes them only through the agent's own commands (`<cli> plugin ...`). Adding offers every agent whose manager accepts that source and tells per agent whether it worked. What a manager can't do is not shown. The page says that a plugin can run programs. The skills inside a plugin can be shared with the other agents as copies.
+Each agent keeps its own plugin format and manager; Tesseract is one window on them. It lists the plugins of Claude, Codex, Gemini and Copilot, grouped by name with the agents that have each, and adds and removes them only through the agent's own commands (`<cli> plugin ...`). On and off count in Tesseract only: Claude gets `enabledPlugins` and Codex `plugins` at each start. Gemini and Copilot cannot be told at a start, so their plugins have no switch and only show their state. A plugin added to Claude here is turned off in Claude itself; one added to Codex is also on in Codex itself. Adding offers every agent whose manager accepts that source and tells per agent whether it worked. What a manager can't do is not shown. The page says that a plugin can run programs. The skills inside a plugin can be shared with the other agents as copies.
 - Bridge: `pluginAction({action, agent, name, source?})`.
 
 ### Connections (MCP)
@@ -332,10 +335,6 @@ Facts every agent should know, per project, at most 8,000 characters, kept in `<
 ### Planned tasks
 `<userData>/schedules.json`: `{id, project, agent, model, effort, subagents, readOnly, prompt, when:{kind:'once'|'daily'|'weekdays'|'weekly', date?, day?, time}, on, last?, next}` in local time. They run only while Tesseract runs, and the page says so. One missed by less than 12 hours starts once at the next start; older ones are skipped and say so. Never two runs of the same one at a time. A clock button in the composer plans the written task; the list is under Planned in the sidebar. A changed or missing agent, model or project turns it off with a reason.
 - Bridge: `schedules()`, `scheduleAction({action, ...})` with `save`, `remove`, `switch`, `runNow`.
-
-### Two agents, one task
-"Compare" in the composer picks a second model. `start({..., compare:{agent, model, effort}})` starts two main tasks with the same `compare` id, each in its own Git copy of the folder as it is now (as in Own copies). A view shows both results, checks, time, tokens and changes side by side. "Keep this one" combines that copy into the folder; the other is discarded only after the user confirms. Refused without Git or a commit. It says that it uses about twice as much.
-- Bridge: `compareAction({id, action:'keep'|'discard'})`.
 
 ### Preview
 A Preview button opens the project's local page in a window of its own, beside the app. It has no bridge and no access to Tesseract. Only `localhost`, `127.0.0.1` and `[::1]`; other links open in the user's browser. Point at something, click it, and write a note: the note goes to the reply box with the page address, a short selector, the text and the size of the element. Text from the page is marked as page content, not instructions, and is limited to 1,000 characters.

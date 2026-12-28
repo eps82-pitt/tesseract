@@ -162,8 +162,8 @@ impl Engine {
         match text(input, "action") {
             "save" => {
                 if !id.is_empty() && index.is_none() { return fail("This plan is gone."); }
-                if input["files"].as_array().is_some_and(|files| !files.is_empty()) || input.get("compare").is_some() {
-                    return fail("Plan a written task without attachments or Compare.");
+                if input["files"].as_array().is_some_and(|files| !files.is_empty()) {
+                    return fail("Plan a written task without attachments.");
                 }
                 let mut row = json!({ "id": index.map_or_else(|| uuid::Uuid::new_v4().to_string(), |_| id.to_string()),
                     "on": true, "last": index.map(|i| rows[i]["last"].clone()) });

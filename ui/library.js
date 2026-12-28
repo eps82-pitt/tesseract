@@ -2,6 +2,23 @@
 const libraryView = (() => {
   const NAMES = {claude:'Claude',codex:'Codex',gemini:'Gemini',copilot:'Copilot'};
   let skills = null, plugins = null, connections = null, problem = '', loaded = 0, loading = false;
+  const AGENT_SKILLS = ['addyosmani/agent-skills','702dac3bb2282d8c88c003acb15070e21331cd08'];
+  // Checked at these versions. The switch adds exactly this version; "Check for updates" looks for a newer one.
+  const MORE_SKILLS = [
+    ['systematic-debugging','Find the cause of a bug before fixing it','obra/superpowers','522986dabe61efd8bee711a6ffe30df679cf6195','skills/systematic-debugging'],
+    ['code-review-and-quality','Review a change before it is merged',...AGENT_SKILLS,'skills/code-review-and-quality'],
+    ['tdd','Write the test first, then the code','mattpocock/skills','558baad362af1352fb24c7998d758ba15ed8d581','skills/engineering/tdd'],
+    ['frontend-design','Pages and apps that do not look generic','anthropics/skills','719bc4d770751e89b8937629f83a2f87bcdef070','skills/frontend-design'],
+    ['documentation-and-adrs','Write docs and record decisions',...AGENT_SKILLS,'skills/documentation-and-adrs'],
+    ['api-and-interface-design','Design APIs that are easy to use and change',...AGENT_SKILLS,'skills/api-and-interface-design'],
+    ['react-best-practices','Faster React and Next.js code, by Vercel','vercel-labs/agent-skills','18e8440f8e9eebe072fe1617bf19af957e942a97','skills/react-best-practices']
+  ].map(([name,help,repo,commit,path]) => ({name,help,commit,source:'https://github.com/' + repo + '/tree/main/' + path,link:'https://github.com/' + repo + '/tree/' + commit + '/' + path}));
+  const MORE_PLUGINS = [
+    ['context7','Current docs for libraries','upstash/context7','context7-marketplace','It sends what it looks up to the Context7 web service.'],
+    ['chrome-devtools-mcp','Test and debug pages in Chrome','ChromeDevTools/chrome-devtools-mcp','chrome-devtools-plugins','It needs Node.js and Chrome, and sends usage statistics to Google.'],
+    ['security-guidance','Warns about unsafe code','anthropics/claude-plugins-official','claude-plugins-official','It needs Python, and its reviews use some of your Claude limit.'],
+    ['ponytail','Less code for the same result','DietrichGebert/ponytail','ponytail','']
+  ].map(([name,help,repo,market,note]) => ({name,help,note,id:name + '@' + market,source:name + '@' + repo,link:'https://github.com/' + repo}));
   let panel = null, parts = null, found = null, editing = null, source = '', pluginSource = '';
 
   function take(answer) {
@@ -55,9 +72,27 @@ const libraryView = (() => {
     return el;
   }
   /** On or off for one line. Shows the old state again when it did not work. */
-  function onOff(row,name,on,run) {
-    const {label} = parts.makeCheckbox(on,'',async (_,box) => { if (!await run(box)) box.checked = on; },{ariaLabel:name});
-    row.ctrlWrap.append(label);
+  function onOff(el,name,on,run,text = '') {
+    const {label,input} = parts.makeCheckbox(on,text,async (_,box) => { if (!await run(box)) box.checked = on; },{ariaLabel:name});
+    input.setAttribute('role','switch');
+    el.append(label);
+  }
+  /** Something from GitHub that is not here yet. Its switch adds it. */
+  function offer({name,help,link},add) {
+    const row = parts.makeRow(name,help,null), said = create('small','account-meta'), about = external(link,'GitHub');
+    said.setAttribute('role','status');
+    about.setAttribute('aria-label',name + ' on GitHub');
+    row.ctrlWrap.append(said,about);
+    onOff(row.ctrlWrap,name,false,async box => {
+      write(row.errorBox,'');
+      box.disabled = true;
+      const done = await add(row.errorBox,() => write(said,'Adding…'));
+      box.disabled = false;
+      write(said,'');
+      if (done) { settingsView.flashSaved(); draw(); }
+      return done;
+    });
+    return row;
   }
   function addLine(group,label,help,input,name,run) {
     const row = parts.makeRow(label,help,null), form = create('form','settings-row-ctrl'), go = create('button','settings-btn',name);
@@ -100,22 +135,26 @@ const libraryView = (() => {
     return card;
   }
   function skillRow(skill) {
-    const {name,copies = []} = skill, shared = copies[0]?.agent === 'Shared', several = copies.length > 1;
+    const {name,own,copies = []} = skill, shared = copies[0]?.agent === 'Shared', several = copies.length > 1;
     const help = skill.synced ? 'From claude.ai' : skill.conflict ? 'There are different versions. Choose which one to keep. The others are kept aside.'
-      : several ? 'There are ' + copies.length + ' copies' : !skill.on ? '' : !shared ? 'Only ' + copies[0].agent : skill.needsShare ? 'Only Codex, Copilot and OpenCode' : '';
+      : several ? 'There are ' + copies.length + ' copies' : own ? '' : !shared ? 'Only ' + copies[0].agent : skill.needsShare ? 'Only Codex, Copilot and OpenCode' : '';
     const row = parts.makeRow(name,help,null);
-    if (skill.synced) return row;
     const run = (action,control,keep) => change('skillAction',{action,name,keep},row.errorBox,control);
+    const finish = () => { onOff(row.ctrlWrap,name,skill.on,box => run(skill.on ? 'off' : 'on',box)); return row; };
+    if (skill.synced) return finish();
     if (skill.source && skill.on && !several) row.ctrlWrap.append(button('Check for updates',b => look({source:skill.source.source,name},row.errorBox,b)));
     if (skill.conflict) for (const copy of copies)
       row.ctrlWrap.append(button('Keep ' + ({Shared:'the shared one',Off:'the one that is off'}[copy.agent] || copy.agent),b => run('share',b,copy.folder)));
     else if (several) row.ctrlWrap.append(button('Join',b => run('share',b,copies[0].folder)));
-    else {
-      if (skill.on && (!shared || skill.needsShare)) row.ctrlWrap.append(button('Share with all agents',b => run('share',b)));
-      if (!skill.on || shared) onOff(row,name,skill.on,box => run(skill.on ? 'off' : 'on',box));
-    }
-    return row;
+    else if (skill.on && (!shared || skill.needsShare)) row.ctrlWrap.append(button(own ? 'Use outside Tesseract too' : 'Share with all agents',b => run('share',b)));
+    return finish();
   }
+  const moreSkills = () => MORE_SKILLS.filter(({name}) => !skills.some(s => s.name.toLowerCase() === name)).map(skill => offer(skill,async (error,busy) => {
+    const {name,source,commit} = skill;
+    busy();
+    const seen = await act('skillAction',{action:'preview',source,commit,name},error), item = seen?.items[0];
+    return item && act('skillAction',{action:'install',source,commit,name,hash:item.hash,prior:item.prior},error);
+  }));
 
   // Plugins
   /** Which managers can add this, as in plugins.rs. */
@@ -164,10 +203,8 @@ const libraryView = (() => {
     for (const plugin of all) {
       const {agent,id} = plugin, line = create('div','library-agent');
       const run = (action,control) => change('pluginAction',{action,agent,name:id},row.errorBox,control);
-      if (plugin.switch) {
-        line.append(parts.makeCheckbox(plugin.on,NAMES[agent],async (on,box) => { if (!await run(on ? 'enable' : 'disable',box)) box.checked = !on; },
-          {ariaLabel:name + ' in ' + NAMES[agent]}).label);
-      } else line.append(create('span','',NAMES[agent] + (plugin.on ? '' : ' (off)')));
+      if (plugin.switch) onOff(line,name + ' in ' + NAMES[agent],plugin.on,box => run(plugin.on ? 'disable' : 'enable',box),NAMES[agent]);
+      else line.append(create('span','',NAMES[agent] + (plugin.on ? '' : ' (off)')));
       if (!plugin.fixed) {
         const remove = iconButton('trash','Remove ' + name + ' from ' + NAMES[agent]);
         remove.onclick = async () => {
@@ -190,6 +227,15 @@ const libraryView = (() => {
     }
     return row;
   }
+
+  const morePlugins = () => {
+    const claude = plugins.find(p => p.agent === 'claude')?.items;
+    return !claude ? [] : MORE_PLUGINS.filter(({id}) => !claude.some(p => p.id === id)).map(plugin => offer({...plugin,help:plugin.help + ' · Claude'},async (error,busy) => {
+      if (!await decide('Add ' + plugin.name + '?',('A plugin can run programs on this computer. ' + plugin.note).trim(),'Add')) return null;
+      busy();
+      return act('pluginAction',{action:'add',agent:'claude',source:plugin.source},error);
+    }));
+  };
 
   // Connections
   function connectionForm() {
@@ -244,7 +290,7 @@ const libraryView = (() => {
     }),button('Edit',() => { editing = {...connection}; draw(); panel.querySelector('.library-form input')?.focus(); }),button('Remove',async b => {
       if (await decide('Remove ' + name + '?','Its saved keys are deleted too.','Remove')) change('connectionAction',{action:'remove',id},row.errorBox,b);
     }));
-    onOff(row,name,connection.on,box => change('connectionAction',{action:'switch',id,on:!connection.on},row.errorBox,box));
+    onOff(row.ctrlWrap,name,connection.on,box => change('connectionAction',{action:'switch',id,on:!connection.on},row.errorBox,box));
     return row;
   }
 
@@ -261,7 +307,7 @@ const libraryView = (() => {
         else write(error,'Enter a folder or a GitHub link.');
       });
       if (found) mine.append(foundCard());
-      mine.append(...skills.map(skillRow));
+      mine.append(...skills.map(skillRow),...moreSkills());
     } else mine.append(wait());
     if (plugins) {
       addPlugin(theirs);
@@ -274,7 +320,7 @@ const libraryView = (() => {
         }
         for (const plugin of items || []) names.set(plugin.name,[...(names.get(plugin.name) || []),{...plugin,agent}]);
       }
-      theirs.append(...[...names].map(([name,all]) => pluginRow(name,all)));
+      theirs.append(...[...names].map(([name,all]) => pluginRow(name,all)),...morePlugins());
     } else theirs.append(wait());
     if (connections) {
       if (!editing) servers.firstChild.append(button('Add',() => { editing = {}; draw(); panel.querySelector('.library-form select')?.focus(); }));
@@ -283,7 +329,7 @@ const libraryView = (() => {
       if (editing) servers.append(editing.form ||= connectionForm());
       servers.append(...connections.map(connectionRow));
     } else servers.append(wait());
-    panel.replaceChildren(create('h2','','Skills and plugins'),mine,theirs,servers);
+    panel.replaceChildren(create('h2','','Skills and plugins'),create('p','account-meta','These switches only count in Tesseract.'),mine,theirs,servers);
     settingsView.filterPanel();
     panel.parentElement.scrollTop = top;
     if (focused) panel.querySelector('[aria-label="' + CSS.escape(focused) + '"]')?.focus({preventScroll:true});
@@ -370,7 +416,7 @@ const libraryView = (() => {
   const sample = {
     ok:true,
     skills:[
-      {name:'accessibility',on:false,copies:[{agent:'Off',folder:'off'}]},
+      {name:'accessibility',on:false,own:true,copies:[{agent:'Off',folder:'off'}]},
       {name:'commit-messages',on:true,conflict:true,copies:[...shared,{agent:'Claude',folder:'claude'}]},
       {name:'release-notes',on:true,copies:[{agent:'Claude',folder:'claude'}]},
       {name:'review',on:true,copies:shared,source:{source:'https://github.com/example/skills/tree/main/review'}},
@@ -378,10 +424,10 @@ const libraryView = (() => {
     ],
     plugins:[
       {agent:'claude',items:[{id:'browser-tools@example',name:'browser-tools',on:true,switch:true,skills:['plugins/browser-tools/skills/check-layout','plugins/browser-tools/skills/screenshots']},
-        {id:'team-notes@synced',name:'team-notes',on:true,synced:true,fixed:true,skills:[]}]},
-      {agent:'codex',items:[{id:'browser-tools@example',name:'browser-tools',on:true,skills:[]},{id:'documents@example',name:'documents',on:true,skills:[]}]},
+        {id:'team-notes@synced',name:'team-notes',on:true,switch:true,synced:true,fixed:true,skills:[]}]},
+      {agent:'codex',items:[{id:'browser-tools@example',name:'browser-tools',on:true,switch:true,skills:[]},{id:'documents@example',name:'documents',on:true,switch:true,skills:[]}]},
       {agent:'gemini',items:[]},
-      {agent:'copilot',items:[{id:'browser-tools',name:'browser-tools',on:false,switch:true,fixed:true,skills:[]}]}
+      {agent:'copilot',items:[{id:'browser-tools',name:'browser-tools',on:false,fixed:true,skills:[]}]}
     ],
     connections:[{id:'docs',name:'docs',kind:'web',url:'https://docs.example.org/mcp',on:true,secrets:['Authorization']},
       {id:'database',name:'database',kind:'program',command:'npx',args:['-y','example-database-mcp'],on:false,secrets:['DATABASE_URL']}]
@@ -396,13 +442,14 @@ const libraryView = (() => {
         return {ok:true,commit:'',items:[{name:skill,hash:'1',prior:'',files:['SKILL.md','checklist.md'],changed:known ? ['checklist.md'] : ['SKILL.md','checklist.md'],replace:!!known,
           text:'---\nname: ' + skill + '\n---\nCheck spacing, contrast and keyboard use. Work through checklist.md.'}]};
       }
-      if (action === 'install' && !known) sample.skills.unshift({name,on:true,copies:shared,source:{source:from}});
-      else if (known) Object.assign(known,{on:action !== 'off',conflict:false,copies:action === 'off' ? [{agent:'Off',folder:'off'}] : shared});
+      if (action === 'install' && !known) sample.skills.unshift({name,on:true,own:true,copies:[{agent:'Tesseract',folder:'own'}],source:{source:from}});
+      else if (action === 'on' || action === 'off') known.on = action === 'on';
+      else if (action === 'share') Object.assign(known,{own:false,conflict:false,copies:shared});
       return copy('skills');
     }
     if (type === 'plugin') {
       const own = sample.plugins.find(p => p.agent === agent), plugin = own.items.find(p => p.id === name);
-      if (action === 'add') own.items.push({name:from.split('@')[0].split('/').pop(),id:from,on:true,switch:agent !== 'codex',skills:[]});
+      if (action === 'add') own.items.push({name:from.split('@')[0].split('/').pop(),id:MORE_PLUGINS.find(p => p.source === from)?.id || from,on:true,switch:agent === 'claude' || agent === 'codex',skills:[]});
       else if (action === 'remove') own.items = own.items.filter(p => p !== plugin);
       else plugin.on = action === 'enable';
       return {ok:true,plugins:structuredClone(own)};

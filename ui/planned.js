@@ -133,8 +133,8 @@ const planned = (() => {
     const project = projectSelect.value, picked = choice(), prompt = promptBox.value.trim();
     if (!project || !prompt) return promptBox.focus();
     if (!picked) return openModels();
-    if (comparison.choice() || attachments.composer.ids().length || attachments.composer.pending()) {
-      return alertUser('Plan a written task without attachments or Compare.');
+    if (attachments.composer.ids().length || attachments.composer.pending()) {
+      return alertUser('Plan a written task without attachments.');
     }
     openEditor({project,prompt,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,subagents:subagentsEnabled(project)});
   };

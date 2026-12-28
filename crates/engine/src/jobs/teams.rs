@@ -45,7 +45,7 @@ impl Engine {
         }).collect()
     }
     pub(super) fn open_ids(&self, main: &str) -> Vec<String> {
-        self.family_copies(main).iter().filter(|j| { let row = j.borrow(); row["copy"]["state"] == "open" && !row["compare"].is_string() }).map(id_of).collect()
+        self.family_copies(main).iter().filter(|j| j.borrow()["copy"]["state"] == "open").map(id_of).collect()
     }
     pub(super) fn open_copy(&self, path: &str) -> Option<String> {
         self.store.all().iter().find_map(|job| {
@@ -56,7 +56,6 @@ impl Engine {
     }
     // A saved folder is never authority to write outside the caller's project or its verified copy.
     fn copy_root(&self, row: &Value) -> Result<String, String> {
-        if row["compare"].is_string() { return self.check_comparison_folder(row); }
         let bad = "The copy or its caller's folder is unavailable.";
         let (id, project) = (text(row, "id"), text(row, "project"));
         let path = Undo::copy_path(id, &self.data);
@@ -112,7 +111,6 @@ impl Engine {
         let _guard = self.copy_lock.lock().await;
         let Some(job) = self.store.full(id) else { return fail("Choose a finished subagent with a copy.") };
         let row = job.borrow().clone();
-        if row["compare"].is_string() { return fail("Use the Compare view for this copy."); }
         let parent = text(&row, "parentId");
         if agent && !self.active.borrow().get(parent).is_some_and(|p| !p.stopping.get() && !self.read_only(&p.job.borrow())) {
             return fail("The caller can no longer combine changes.");
@@ -163,7 +161,7 @@ impl Engine {
                 if busy() { return }
                 let row = copy.borrow().clone();
                 let id = text(&row, "id");
-                if row["compare"].is_string() || !base::store::pending_copy(&row) || this.has_inner_copy(&row) { continue }
+                if !base::store::pending_copy(&row) || this.has_inner_copy(&row) { continue }
                 let Ok(root) = this.copy_root(&row) else { continue };
                 let mut changed = this.undo.copy_changed(id, &root, &this.data).await;
                 if busy() { return }

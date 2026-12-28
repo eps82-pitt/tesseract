@@ -48,10 +48,12 @@ async fn sharing_moves_the_folder_links_every_agent_and_keeps_the_other_copy() {
     fs::write(main.join("important"), "keep me").unwrap();
     let result = lib.action(&json!({ "action": "off", "name": "review" })).await;
     assert_eq!(result["ok"], true, "{result}");
-    assert!([&main, &claude, &gemini, &account.join("skills/review")].iter().all(|f| f.symlink_metadata().is_err()));
-    assert_eq!(fs::read_to_string(data.join("skills-off/review/important")).unwrap(), "keep me");
+    // Off counts in Tesseract only, so every folder and link stays.
+    assert!([&main, &claude, &gemini, &account.join("skills/review")].iter().all(|f| fs::read_to_string(f.join("important")).unwrap() == "keep me"));
+    assert!(!data.join("skills-off").exists());
     assert_eq!(row(&lib, "review")["on"], false);
     assert_eq!(lib.action(&json!({ "action": "on", "name": "review" })).await["ok"], true);
+    assert_eq!(row(&lib, "review")["on"], true);
     assert_eq!(fs::read_to_string(claude.join("important")).unwrap(), "keep me");
     assert_eq!(lib.action(&json!({ "action": "preview", "source": claude })).await["ok"], false, "A link is not a source");
 
@@ -76,7 +78,11 @@ async fn folders_that_are_not_ours_are_never_changed() {
     fs::create_dir_all(&plain).unwrap();
     fs::write(plain.join("notes"), "mine").unwrap();
     assert_eq!(row(&lib, "from-web")["synced"], true);
-    for (action, name) in [("off", "review"), ("share", "review"), ("off", "from-web"), ("off", "synced"), ("off", "../review"), ("remove", "review")] {
+    for name in ["review", "from-web"] {
+        assert_eq!(lib.action(&json!({ "action": "off", "name": name })).await["ok"], true, "{name}");
+        assert_eq!(row(&lib, name)["on"], false, "{name}");
+    }
+    for (action, name) in [("share", "review"), ("share", "from-web"), ("off", "missing"), ("off", "synced"), ("off", "../review"), ("remove", "review")] {
         assert_eq!(lib.action(&json!({ "action": action, "name": name })).await["ok"], false, "{action} {name}");
     }
     assert_eq!(fs::read_to_string(plain.join("notes")).unwrap(), "mine");
@@ -102,8 +108,13 @@ async fn a_failed_step_puts_everything_back() {
     drop(locked);
     assert_eq!(lib.action(&json!({ "action": "share", "name": "test", "keep": claude })).await["ok"], true);
     // The links are gone when the folder cannot move.
+    let source = home.join("source/test");
+    skill(&source, "newer");
+    let mut update = lib.action(&json!({ "action": "preview", "source": source })).await["items"][0].take();
+    update["source"] = json!(source);
+    update["action"] = json!("install");
     let locked = lock(&main);
-    assert_eq!(lib.action(&json!({ "action": "off", "name": "test" })).await["ok"], false);
+    assert_eq!(lib.action(&update).await["ok"], false);
     drop(locked);
     assert_eq!((read(&main), read(&claude), read(&gemini)), ("claude".into(), "claude".into(), "claude".into()));
     assert!(fs::symlink_metadata(&claude).unwrap().file_type().is_symlink());
@@ -131,7 +142,10 @@ async fn only_what_the_user_saw_is_installed() {
     assert_eq!(lib.action(&install).await["ok"], false);
     fs::remove_file(source.join("extra")).unwrap();
     assert_eq!(lib.action(&install).await["ok"], true);
-    assert!(!shared().join("review/.git").exists());
+    let own = data.join("own-skills/skills/review");
+    assert!(own.join("SKILL.md").exists() && !own.join(".git").exists());
+    assert!(!shared().join("review").exists() && !home.join(".claude/skills/review").exists(), "Agents outside Tesseract do not see it");
+    assert!(data.join("own-skills/.claude-plugin/plugin.json").exists());
     assert_eq!(row(&lib, "review")["source"]["source"], json!(source));
 
     // An update names the changed files, and keeps the old version.
@@ -140,9 +154,23 @@ async fn only_what_the_user_saw_is_installed() {
     assert_eq!((&seen["items"][0]["changed"], &seen["items"][0]["replace"]), (&json!(["SKILL.md"]), &json!(true)));
     let update = json!({ "action": "install", "source": source, "name": "review", "hash": seen["items"][0]["hash"], "prior": seen["items"][0]["prior"] });
     assert_eq!(lib.action(&update).await["ok"], true);
-    assert_eq!((read(&shared().join("review")), read(&home.join(".claude/skills/review"))), ("newer".into(), "newer".into()));
+    assert_eq!(read(&own), "newer");
     let replaced = fs::read_dir(data.join("skills-replaced")).unwrap().next().unwrap().unwrap().path();
     assert_eq!(read(&replaced.join("0/review")), "text");
+
+    // Its switch moves it out of the folder that agents get, and back.
+    for (action, on) in [("off", false), ("on", true)] {
+        assert_eq!(lib.action(&json!({ "action": action, "name": "review" })).await["ok"], true);
+        assert_eq!((own.exists(), &row(&lib, "review")["on"], &row(&lib, "review")["own"]), (on, &json!(on), &json!(true)));
+    }
+    // Shared, it is one of the user's own, and an update goes there with its links.
+    assert_eq!(lib.action(&json!({ "action": "share", "name": "review" })).await["ok"], true);
+    assert_eq!((own.exists(), &row(&lib, "review")["own"]), (false, &json!(false)));
+    skill(&source, "newest");
+    let seen = lib.action(&json!({ "action": "preview", "source": source, "name": "review" })).await;
+    let update = json!({ "action": "install", "source": source, "name": "review", "hash": seen["items"][0]["hash"], "prior": seen["items"][0]["prior"] });
+    assert_eq!(lib.action(&update).await["ok"], true);
+    assert_eq!((read(&shared().join("review")), read(&home.join(".claude/skills/review"))), ("newest".into(), "newest".into()));
     assert!(fs::read_dir(&data).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with("skill-") || e.file_name() == "skill-sources"));
 }
 
@@ -150,7 +178,7 @@ async fn only_what_the_user_saw_is_installed() {
 async fn github_is_only_read_and_stays_at_the_commit_that_was_shown() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    let (data, shared) = library(home);
+    let (data, _) = library(home);
     let commit = "a".repeat(40);
     let entry = |path: &str, mode: &str| json!({ "path": path, "mode": mode, "type": "blob", "size": 4 });
     let tree = Arc::new(Mutex::new(vec![entry("link", "120000"), entry("README.md", "100644"), entry("skills/review/SKILL.md", "100644"),
@@ -179,7 +207,7 @@ async fn github_is_only_read_and_stays_at_the_commit_that_was_shown() {
     let result = lib.action(&install).await;
     assert_eq!(result["ok"], true, "{result}");
     assert!(asked.lock().unwrap().iter().all(|url| !url.contains("/commits/") && !url.contains("/other/")));
-    assert_eq!(fs::read_to_string(shared().join("review/my file.sh")).unwrap(), "my%20file.sh");
+    assert_eq!(fs::read_to_string(data.join("own-skills/skills/review/my file.sh")).unwrap(), "my%20file.sh");
     assert_eq!(row(&lib, "review")["source"], json!({ "source": link, "commit": commit }));
 
     for (path, mode) in [("skills/review/link", "120000"), ("skills/review/sub", "160000"), ("skills/review/../../up", "100644"), ("skills/review/a:b", "100644"),
@@ -305,6 +333,7 @@ fn plugin_commands() {
         assert_eq!(line(agent, "add", name), None, "{agent} {name}");
     }
     assert_eq!(line("claude", "disable", "a@owner/repo"), None);
+    assert!(["claude", "codex", "gemini", "copilot"].iter().all(|agent| line(agent, "enable", "a@b").is_none()), "On is never set outside Tesseract");
 }
 
 #[cfg(windows)]
@@ -316,15 +345,54 @@ async fn plugins_go_through_the_agents_own_manager() {
     let listed = json!([{ "id": "tools@team", "enabled": true, "installPath": data.join("kit") }, { "id": "web@synced", "scope": "synced", "enabled": true },
         { "id": "--bad", "enabled": true }]);
     fs::write(data.join("list.json"), listed.to_string()).unwrap();
-    fs::write(&file, "@echo off\r\nif %2==list type \"%~dp0list.json\"\r\nif %2==install echo %3>added\r\nif %2==uninstall (echo It is in use 1>&2 & exit 1)\r\n").unwrap();
+    let mut after = listed.clone();
+    after.as_array_mut().unwrap().extend([json!({ "id": "new@market", "enabled": true }), json!({ "id": "added-elsewhere@market", "enabled": true })]);
+    fs::write(data.join("after.json"), after.to_string()).unwrap();
+    fs::write(&file, "@echo off\r\nif %2==list type \"%~dp0list.json\"\r\nif %2==install (echo %3>added& copy /y after.json list.json >nul)\r\nif %2==disable echo %3>>disabled\r\nif %2==uninstall (echo It is in use 1>&2 & exit 1)\r\n").unwrap();
     let env = Env::current();
     let list = plugins::list("claude", file.clone(), &env, data).await;
     assert_eq!(list["items"].as_array().unwrap().len(), 2, "{list}");
     assert_eq!((&list["items"][0]["name"], &list["items"][0]["skills"]), (&json!("tools"), &json!([data.join("kit").join("skills").join("layout")])));
-    assert_eq!((&list["items"][1]["fixed"], &list["items"][1]["switch"]), (&json!(true), &json!(false)));
-    let answer = plugins::action(Some(file.clone()), &env, data, &json!({ "action": "add", "agent": "claude", "source": "tools@team" })).await;
-    assert_eq!(answer["ok"], true, "{answer}");
-    assert_eq!(fs::read_to_string(data.join("added")).unwrap().trim().trim_matches('"'), "tools@team");
+    assert_eq!((&list["items"][1]["fixed"], &list["items"][1]["switch"]), (&json!(true), &json!(true)));
+    let switch = async |agent: &str, action: &str, name: &str| plugins::action(None, &env, data, &json!({ "action": action, "agent": agent, "name": name })).await["ok"].clone();
+    assert_eq!((switch("claude", "disable", "web@synced").await, switch("gemini", "disable", "a@b").await, switch("claude", "disable", "--bad").await), (json!(true), json!(false), json!(false)));
+    let list = plugins::list("claude", file.clone(), &env, data).await;
+    assert_eq!((&list["items"][0]["on"], &list["items"][1]["on"]), (&json!(true), &json!(false)));
+    for (source, asked) in [("new@owner/repo", "new"), ("tools@team", "tools@team")] {
+        let answer = plugins::action(Some(file.clone()), &env, data, &json!({ "action": "add", "agent": "claude", "source": source })).await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(fs::read_to_string(data.join("added")).unwrap().trim().trim_matches('"'), asked);
+    }
+    // Only what this added is turned off outside Tesseract.
+    let disabled = fs::read_to_string(data.join("disabled")).unwrap();
+    assert_eq!(disabled.lines().map(|l| l.trim().trim_matches('"')).collect::<Vec<_>>(), ["new@market"]);
+    assert_eq!(services::switches::read(data)["plugins"]["claude"], json!({ "web@synced": false, "tools@team": true, "new@market": true }));
     let answer = plugins::action(Some(file), &env, data, &json!({ "action": "remove", "agent": "claude", "name": "tools@team" })).await;
     assert_eq!(answer, json!({ "ok": false, "error": "It is in use" }));
+
+    // Its list cannot be read after adding, so it may still be on outside Tesseract.
+    fs::write(data.join("after.json"), "broken").unwrap();
+    let answer = plugins::action(Some(data.join("plugin.cmd")), &env, data, &json!({ "action": "add", "agent": "claude", "source": "last@market" })).await;
+    assert_eq!(answer["ok"], false, "{answer}");
+}
+
+#[tokio::test]
+async fn a_switch_that_cannot_be_saved_changes_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let (data, shared) = library(home);
+    let lib = Library { home, data: &data, get: get() };
+    let own = data.join("own-skills").join("skills").join("review");
+    skill(&shared().join("review"), "outside");
+    skill(&own, "own");
+    fs::write(data.join("switches.json"), "broken").unwrap();
+    assert_eq!(lib.action(&json!({ "action": "off", "name": "review" })).await["ok"], false);
+    assert_eq!((fs::read_to_string(data.join("switches.json")).unwrap().as_str(), own.exists()), ("broken", true));
+
+    // With a copy outside too, both go off and both come back.
+    fs::remove_file(data.join("switches.json")).unwrap();
+    for (action, on) in [("off", false), ("on", true)] {
+        assert_eq!(lib.action(&json!({ "action": action, "name": "review" })).await["ok"], true);
+        assert_eq!((own.exists(), row(&lib, "review")["on"].clone(), shared().join("review").exists()), (on, json!(on), true));
+    }
 }

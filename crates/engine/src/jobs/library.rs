@@ -1,7 +1,7 @@
 //! Skills, plugins and connections: what the settings page asks for, and what an agent gets of them when it starts.
 use super::*;
 use base::files::is_real_file;
-use services::{connections::Connections, library::{self, Library}, plugins};
+use services::{connections::Connections, library::{self, Library}, plugins, switches};
 
 const FAILED: &str = "Could not set up the connections.";
 
@@ -20,10 +20,94 @@ impl Engine {
         match (agent, self.named_skill(message)) {
             (_, None) => wrap(message),
             // Claude only sees a command at the very start.
-            ("claude", Some((name, rest, _))) => format!("/{name} {}", wrap(rest.trim_start()).trim_start()),
+            ("claude", Some((name, rest, path))) => {
+                let from = if Path::new(&path).starts_with(self.skills().own()) { "tesseract:" } else { "" };
+                format!("/{from}{name} {}", wrap(rest.trim_start()).trim_start())
+            }
             ("codex", Some((name, rest, _))) => wrap(&format!("${name}{rest}")),
             (_, Some((_, rest, path))) => wrap(&format!("Use the skill in {path}\n{}", rest.trim_start())),
         }
+    }
+    /// The skills added in Tesseract that are on, and the names of the user's own that are off.
+    fn skill_switches(&self, agent: &str) -> (Vec<Value>, Vec<String>) {
+        let all = self.skills().list();
+        let off = all.iter().filter(|s| s["on"] == false && s["own"] != true && (agent == "claude" || s["synced"] != true));
+        let names: std::collections::BTreeSet<String> = off.flat_map(|s| [text(s, "name"), text(s, "called")]).filter(|n| !n.is_empty()).map(String::from).collect();
+        (all.into_iter().filter(|s| s["on"] == true && s["own"] == true).collect(), names.into_iter().collect())
+    }
+    /// Tells the agent which skills and plugins it has here. Nothing of this counts outside Tesseract.
+    pub(super) fn add_switches(&self, agent: &str, rules: Option<&Path>, env: &mut Env, options: &mut Value) -> Result<(), String> {
+        const FAILED: &str = "Could not set up the skills and plugins.";
+        let (own, off) = self.skill_switches(agent);
+        let folder = self.skills().own().to_string_lossy().into_owned();
+        let plugins = switches::read(&self.data)["plugins"][agent].as_object().cloned().unwrap_or_default().into_iter().filter(|(_, on)| on.is_boolean()).collect::<serde_json::Map<_, _>>();
+        match agent {
+            "claude" => {
+                if !own.is_empty() {
+                    options["claudePlugin"] = json!(self.skills().plugin().to_string_lossy());
+                }
+                if off.is_empty() && plugins.is_empty() {
+                    if let Some(rules) = rules {
+                        options["claudeSettings"] = json!(rules.to_string_lossy());
+                    }
+                    return Ok(());
+                }
+                let mut settings = match rules { Some(rules) => base::store::read_json(rules).filter(Value::is_object).ok_or(FAILED)?, None => json!({}) };
+                for (key, value) in off.iter().map(|name| (name, json!("off"))) {
+                    settings["skillOverrides"][key] = value;
+                }
+                for (id, on) in &plugins {
+                    settings["enabledPlugins"][id] = on.clone();
+                }
+                options["claudeSettings"] = json!(switches::settings_file(&self.data, &settings).map_err(|_| FAILED)?.to_string_lossy());
+            }
+            "codex" => {
+                let mut said = vec![];
+                if !off.is_empty() {
+                    said.push(format!("skills.config=[{}]", off.iter().map(|name| format!("{{name='{name}',enabled=false}}")).collect::<Vec<_>>().join(",")));
+                }
+                if !plugins.is_empty() {
+                    said.push(format!("plugins={{{}}}", plugins.iter().map(|(id, on)| format!("'{id}'={{enabled={on}}}")).collect::<Vec<_>>().join(",")));
+                }
+                options["codexSwitches"] = json!(said);
+            }
+            "copilot" if !own.is_empty() => {
+                let before = env.get("COPILOT_SKILLS_DIRS").map(|v| format!("{v},")).unwrap_or_default();
+                env.set("COPILOT_SKILLS_DIRS", format!("{before}{folder}"));
+            }
+            _ => {
+                let Some(mut config) = env.get("OPENCODE_CONFIG_CONTENT").and_then(|v| serde_json::from_str::<Value>(v).ok()) else { return Ok(()) };
+                if !own.is_empty() {
+                    config["skills"]["paths"] = json!([folder]);
+                }
+                for name in &off {
+                    config["permission"]["skill"][name] = json!("deny");
+                    for mode in ["build", "plan"] {
+                        config["agent"][mode]["permission"]["skill"][name] = json!("deny");
+                    }
+                }
+                env.set("OPENCODE_CONFIG_CONTENT", config.to_string());
+            }
+        }
+        Ok(())
+    }
+    /// What has no setting is said in words: every skill that is off, and for some agents the skills added in Tesseract.
+    pub(super) fn skill_note(&self, agent: &str) -> String {
+        if let "claude" | "codex" = agent {
+            return String::new();
+        }
+        let (own, off) = self.skill_switches(agent);
+        let mut note = String::new();
+        if !own.is_empty() && agent != "copilot" && base::agents::cli_name(agent) != "opencode" {
+            note += "Skills you can use. Read the file first when one fits the task:\n";
+            for skill in &own {
+                note += &format!("- {}: {}\n", text(skill, "name"), text(skill, "path"));
+            }
+        }
+        if !off.is_empty() {
+            note += &format!("The user turned these skills off here. Do not use them: {}\n", off.join(", "));
+        }
+        if note.is_empty() { note } else { note + "\n" }
     }
     /// Adds the connections to what the agent starts with, and answers with their secrets.
     pub(super) fn add_connections(&self, row: &Value, env: &mut Env, tool: &mut SubagentTool, settings: &mut Value) -> Result<Vec<String>, String> {
@@ -34,6 +118,9 @@ impl Engine {
             if agent == "codex" {
                 settings["skills"] = self.skills().list().iter().filter(|s| s["on"] == true)
                     .map(|s| json!({ "type": "skill", "name": s["name"], "path": s["path"] })).collect();
+                if !self.skill_switches(agent).0.is_empty() {
+                    settings["skillFolders"] = json!([self.skills().own()]);
+                }
             }
         } else if found.servers.as_object().is_some_and(|all| !all.is_empty()) {
             // The file names variables, never their values.

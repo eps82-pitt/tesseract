@@ -14,7 +14,6 @@
   <script defer src="app.js"></script>
   <script defer src="composer.js"></script>
   <script defer src="planned.js"></script>
-  <script defer src="compare.js"></script>
   <script defer src="conversation.js"></script>
   <script defer src="chat.js"></script>
   <script defer src="job.js"></script>
@@ -78,7 +77,6 @@
           <select id="effort" aria-label="Effort"></select>
         </label>
         <button type="button" class="picker switch" id="subagents-toggle" aria-pressed="false" data-icon="handoff" title="Allow this agent to start subagents"><span>Subagents</span></button>
-        <button type="button" class="picker" id="choose-compare" aria-haspopup="dialog" aria-pressed="false">Compare</button>
         <span class="send">
           <button type="button" class="icon" id="plan-task" data-icon="clock" aria-label="Plan task" title="Plan task" aria-haspopup="dialog"></button>
           <button type="button" class="icon mic" data-icon="mic" data-dictate="prompt" title="Voice typing (Win+H)" aria-label="Voice typing"></button>
@@ -227,7 +225,6 @@
     <div id="resize" role="separator" tabindex="0" aria-label="Task panel width" aria-orientation="vertical"></div>
     <header>
       <div class="meta"><i id="author"></i><span id="by"></span><i data-icon="right"></i><span id="where"></span>
-        <button type="button" id="compare-results" aria-haspopup="dialog" hidden>Compare results</button>
         <button id="task-menu" class="icon" data-icon="dots" aria-label="Task options" title="Task options" hidden></button>
         <button id="close" class="icon" data-icon="close" aria-label="Close task" title="Close task (Esc)"></button>
       </div>

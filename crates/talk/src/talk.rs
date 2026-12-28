@@ -294,7 +294,13 @@ impl Protocol for Codex {
                 return self.stop(text(error, "message"));
             }
             self.line.send(json!({ "method": "initialized" }));
-            self.open(prompt, files);
+            let folders = &self.line.options.settings["skillFolders"];
+            if folders.is_null() {
+                return self.open(prompt, files);
+            }
+            // An older Codex does not know this request. The task still starts, without these skills.
+            let (line, folders) = (self.line.clone(), folders.clone());
+            line.call("skills/extraRoots/set", json!({ "extraRoots": folders }), move |_, _| self.open(prompt, files));
         });
     }
     fn notice(&self, method: &str, params: &Value) {

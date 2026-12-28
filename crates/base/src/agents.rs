@@ -155,7 +155,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
             if let Some(n @ (100000 | 150000 | 200000)) = options["shortenAt"].as_u64() { add(&["--autocompact", &format!("{}k", n / 1000)]); }
             add(&["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--permission-prompt-tool", "stdio",
                 "--verbose", "--permission-mode", if everything { "bypassPermissions" } else { mode }]);
-            for (flag, value) in [("--settings", text(options, "claudeSettings")), ("--model", model), ("--effort", effort), ("--resume", session.unwrap_or(""))] {
+            for (flag, value) in [("--settings", text(options, "claudeSettings")), ("--plugin-dir", text(options, "claudePlugin")), ("--model", model), ("--effort", effort), ("--resume", session.unwrap_or(""))] {
                 if !value.is_empty() {
                     add(&[flag, value]);
                 }
@@ -180,6 +180,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
             // TOML literal strings keep their quotes through cmd.exe and npm's %* shim.
             add(&["app-server"]);
             if let Some(n @ (100000 | 150000 | 200000)) = options["shortenAt"].as_u64() { add(&["-c", &format!("model_auto_compact_token_limit={n}")]); }
+            for value in options["codexSwitches"].as_array().into_iter().flatten().filter_map(Value::as_str) { add(&["-c", value]); }
             if !folders.is_empty() && sandbox(options) == "workspace-write" {
                 let roots = folders.iter().map(|f| toml_path(f)).collect::<Result<Vec<_>, _>>()?.join(",");
                 add(&["-c", &format!("sandbox_workspace_write.writable_roots=[{roots}]")]);

@@ -1,4 +1,5 @@
-//! One list of skills for all agents. The real folder is in `~/.agents/skills`; agents that look elsewhere get a junction to it.
+//! One list of skills for all agents. A shared one is in `~/.agents/skills`, and agents that look elsewhere get a junction to it.
+//! One added in Tesseract is in Tesseract's data, so only agents started here see it. Switches never change the user's own folders.
 use base::{Env, Value, fail, files::is_real_file, js::{head, text}, json, proc, store::{read_json, write_atomic}};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
 use std::time::Duration;
 use uuid::Uuid;
+use crate::switches;
 
 pub type Result<T> = std::result::Result<T, String>;
 const BAD: &str = "Check the skill's name and folder. Links and reserved names are not allowed.";
@@ -233,6 +235,13 @@ fn from_folder(source: &str) -> Result<Source> {
     Ok(Source { name, commit: String::new(), files: read_tree(path)? })
 }
 
+/// The name in the file, which some agents use in place of the folder's.
+fn called(folder: &Path) -> Option<String> {
+    let all = fs::read_to_string(folder.join("SKILL.md")).ok()?;
+    let name = all.trim_start_matches('\u{feff}').strip_prefix("---")?.lines().skip(1).take_while(|line| line.trim() != "---").find_map(|line| line.strip_prefix("name:"))?;
+    Some(name.trim().trim_matches(['"', '\'']).to_string()).filter(|name| valid(name))
+}
+
 pub struct Library<'a> {
     pub data: &'a Path,
     pub home: &'a Path,
@@ -242,6 +251,14 @@ impl Library<'_> {
     fn main(&self) -> PathBuf {
         self.home.join(".agents").join("skills")
     }
+    /// A folder that Claude reads as a plugin. The skills added in Tesseract are in its `skills`.
+    pub fn plugin(&self) -> PathBuf {
+        self.data.join("own-skills")
+    }
+    pub fn own(&self) -> PathBuf {
+        self.plugin().join("skills")
+    }
+    /// The skills added in Tesseract that are off.
     fn off(&self) -> PathBuf {
         self.data.join("skills-off")
     }
@@ -256,10 +273,10 @@ impl Library<'_> {
         }
         fs::read_dir(accounts).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_real_dir(p)).map(|p| p.join("skills")).collect()
     }
-    /// Where skills can be, the shared folder first and the ones that are off last. Folders behind a link are left alone.
+    /// Where skills can be, the shared folder first and Tesseract's own last. Folders behind a link are left alone.
     fn roots(&self) -> Vec<(&'static str, PathBuf)> {
         [("Shared", self.main()), ("Claude", self.claude())].into_iter().chain(self.accounts().into_iter().map(|p| ("Claude (other account)", p)))
-            .chain([("Gemini", self.home.join(".gemini").join("config").join("skills")), ("Copilot", self.home.join(".copilot").join("skills")), ("Off", self.off())])
+            .chain([("Gemini", self.home.join(".gemini").join("config").join("skills")), ("Copilot", self.home.join(".copilot").join("skills")), ("Tesseract", self.own()), ("Off", self.off())])
             .filter(|(_, root)| safe(root)).collect()
     }
     fn origin(&self, name: &str) -> PathBuf {
@@ -267,7 +284,8 @@ impl Library<'_> {
     }
 
     pub fn list(&self) -> Vec<Value> {
-        let roots = self.roots();
+        let (roots, switches) = (self.roots(), switches::read(self.data));
+        let on = |name: &str| switches["skills"][name.to_ascii_lowercase()] != false;
         let folders = |path: &Path| fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
         let (mut rows, mut synced): (BTreeMap<String, Value>, BTreeMap<String, Value>) = Default::default();
         for (agent, root) in &roots {
@@ -276,7 +294,7 @@ impl Library<'_> {
                 if name == "synced" && is_real_dir(&folder) {
                     for skill in folders(&folder).iter().filter(|p| is_real_dir(p)).flat_map(|p| folders(p)).filter(|p| is_skill(p)) {
                         let name = skill.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        synced.entry(name.clone()).or_insert_with(|| json!({ "name": name, "synced": true, "on": true, "path": skill.join("SKILL.md") }));
+                        synced.entry(name.clone()).or_insert_with(|| json!({ "name": name, "synced": true, "on": on(&name), "path": skill.join("SKILL.md") }));
                     }
                 }
                 if !valid(&name) || !is_skill(&folder) {
@@ -285,7 +303,10 @@ impl Library<'_> {
                 let row = rows.entry(name.to_ascii_lowercase()).or_insert_with(|| {
                     let origin = self.origin(&name);
                     let source = if safe(&self.data.join("skill-sources")) && is_real_file(&origin) { read_json(&origin) } else { None };
-                    json!({ "name": name, "on": *agent != "Off", "path": folder.join("SKILL.md"), "copies": [], "source": source })
+                    // Roots with the user's own folders come first, so one of those decides.
+                    let own = matches!(*agent, "Tesseract" | "Off");
+                    json!({ "name": name, "called": called(&folder), "on": if own { *agent != "Off" } else { on(&name) }, "own": own,
+                        "path": folder.join("SKILL.md"), "copies": [], "source": source })
                 });
                 if let Some(copies) = row["copies"].as_array_mut() {
                     copies.push(json!({ "agent": agent, "folder": folder }));
@@ -304,14 +325,36 @@ impl Library<'_> {
         rows.into_values().chain(synced.into_values()).collect()
     }
 
-    /// Moves a skill where it belongs and sets its links. Everything is undone when a step fails.
-    /// `keep` is the folder to keep when there are more. `import` is a new version in a folder of its own.
-    async fn change(&self, name: &str, action: &str, keep: &str, import: Option<PathBuf>) -> Result<()> {
+    /// Turns a skill on or off for Tesseract only. Its own ones move in its data; the user's folders stay as they are.
+    fn switch(&self, name: &str, on: bool) -> Result<()> {
+        let all: Vec<Value> = self.list().into_iter().filter(|s| text(s, "name") == name).collect();
+        if all.is_empty() {
+            return Err(BAD.into());
+        }
+        let outside = all.iter().any(|s| s["own"] != true);
+        let (from, to) = if on { (self.off(), self.own()) } else { (self.own(), self.off()) };
+        let (from, to) = (from.join(name), to.join(name));
+        let moves = exists(&from);
+        if moves && (!safe(&from) || !safe(&to) || exists(&to)) {
+            return Err(BAD.into());
+        }
+        if outside {
+            switches::set(self.data, &["skills", &name.to_ascii_lowercase()], Some(on))?;
+        }
+        if moves {
+            fs::create_dir_all(to.parent().ok_or(BAD)?).and_then(|()| fs::rename(&from, &to)).map_err(|_| IO)?;
+        }
+        Ok(())
+    }
+
+    /// Shares a skill or puts a new version in its place, and sets its links. Everything is undone when a step fails.
+    /// `keep` is the folder to keep when there are more. `import` is a new version in a folder of its own, and where it goes.
+    async fn change(&self, name: &str, keep: &str, import: Option<(PathBuf, PathBuf)>) -> Result<()> {
         if !valid(name) {
             return Err(BAD.into());
         }
-        let (main, off) = (self.main().join(name), self.off().join(name));
-        if !safe(&main) && !is_reparse(&main) || !safe(&self.off()) {
+        let main = self.main().join(name);
+        if !safe(&main) && !is_reparse(&main) || !safe(&self.own()) || !safe(&self.off()) {
             return Err(BAD.into());
         }
         let roots = self.roots();
@@ -319,7 +362,7 @@ impl Library<'_> {
         let (mut copies, mut links, mut wanted) = (vec![], vec![], vec![]);
         for ((agent, _), place) in roots.iter().zip(&places) {
             // Copilot reads the shared folder, so it only gets a link where it had a copy.
-            if !matches!(*agent, "Shared" | "Off") && (*agent != "Copilot" || exists(place)) {
+            if !matches!(*agent, "Shared" | "Tesseract" | "Off") && (*agent != "Copilot" || exists(place)) {
                 wanted.push(place.clone());
             }
             if !exists(place) {
@@ -333,22 +376,15 @@ impl Library<'_> {
                 return Err(format!("{} is not a plain skill folder, so nothing was changed.", place.display()));
             }
         }
-        let source = match import {
-            Some(_) if copies.iter().any(|copy| *copy != main) => return Err("Turn on or share the skill you have first.".into()),
-            Some(folder) => folder,
+        let (source, target) = match import {
+            Some((_, target)) if copies.iter().any(|copy| *copy != target) => return Err("You already have a skill with this name. Share it with all agents first.".into()),
+            Some(import) => import,
             None => {
                 let chosen = copies.iter().find(|copy| copy.as_path() == Path::new(keep)).or(if copies.len() == 1 { copies.first() } else { None })
                     .ok_or("Choose which copy to keep.")?;
-                match action {
-                    "off" if copies.len() == 1 && *chosen == main => {}
-                    "on" if copies.len() == 1 && *chosen == off => {}
-                    "share" => {}
-                    _ => return Err(BAD.into()),
-                }
-                chosen.clone()
+                (chosen.clone(), main.clone())
             }
         };
-        let target = if action == "off" { &off } else { &main };
         let replaced = self.data.join("skills-replaced").join(Uuid::new_v4().to_string());
         if !safe(&replaced) {
             return Err(BAD.into());
@@ -371,10 +407,10 @@ impl Library<'_> {
             for (i, copy) in copies.into_iter().enumerate().filter(|(_, copy)| *copy != source) {
                 shift(copy, replaced.join(i.to_string()).join(name))?;
             }
-            if source != *target {
+            if source != target {
                 shift(source, target.clone())?;
             }
-            for place in wanted.into_iter().filter(|_| *target == main) {
+            for place in wanted.into_iter().filter(|_| target == main) {
                 fs::create_dir_all(place.parent().ok_or(BAD)?).map_err(|_| IO)?;
                 link(&place, &main).await?;
                 linked.push(place);
@@ -412,6 +448,10 @@ impl Library<'_> {
         }
     }
 
+    /// Where a skill from a source goes: over the one that is there, otherwise to Tesseract's own.
+    fn place(&self, name: &str) -> PathBuf {
+        [self.main(), self.off()].iter().map(|root| root.join(name)).find(|place| exists(place)).unwrap_or_else(|| self.own().join(name))
+    }
     /// What a source has, or with `install` the one skill the user saw and confirmed.
     async fn fetch(&self, input: &Value, install: bool) -> Result<Value> {
         let (name, source) = (text(input, "name"), text(input, "source"));
@@ -428,7 +468,7 @@ impl Library<'_> {
                 continue;
             }
             let files: Tree = found.files.iter().filter_map(|(path, bytes)| Some((path.strip_prefix(&folder)?.to_string(), bytes.clone()))).collect();
-            let place = self.main().join(&skill);
+            let place = self.place(&skill);
             let before = if safe(&place) && place.exists() { read_tree(&place)? } else { Tree::new() };
             let (hash, prior) = (digest(&files), digest(&before));
             if !install {
@@ -463,7 +503,12 @@ impl Library<'_> {
                 fs::OpenOptions::new().write(true).create_new(true).open(file).and_then(|mut f| std::io::Write::write_all(&mut f, bytes)).map_err(|_| IO)?;
             }
             fs::create_dir_all(self.data.join("skill-sources")).map_err(|_| IO)?;
-            self.change(name, "install", "", Some(temporary.clone())).await?;
+            let manifest = self.plugin().join(".claude-plugin").join("plugin.json");
+            if !safe(&self.plugin().join(".claude-plugin")) {
+                return Err(BAD.into());
+            }
+            write_atomic(&manifest, br#"{ "name": "tesseract", "version": "1.0.0" }"#).map_err(|_| IO)?;
+            self.change(name, "", Some((temporary.clone(), self.place(name)))).await?;
             write_atomic(&origin, json!({ "source": source, "commit": commit }).to_string().as_bytes()).map_err(|_| "The skill was added, but not where it came from.".into())
         }.await;
         // Still there only when it was not moved into place.
@@ -476,7 +521,8 @@ impl Library<'_> {
     pub async fn action(&self, input: &Value) -> Value {
         let action = text(input, "action");
         let done = match action {
-            "on" | "off" | "share" => self.change(text(input, "name"), action, text(input, "keep"), None).await.map(|()| json!({ "ok": true })),
+            "on" | "off" => self.switch(text(input, "name"), action == "on").map(|()| json!({ "ok": true })),
+            "share" => self.change(text(input, "name"), text(input, "keep"), None).await.map(|()| json!({ "ok": true })),
             "preview" | "install" => self.fetch(input, action == "install").await,
             _ => Err("Choose a supported skill action.".into()),
         };

@@ -32,7 +32,6 @@ mod handoff;
 mod next;
 mod library;
 mod schedules;
-mod compare;
 
 /// What the window offers the engine.
 pub struct Hooks {
@@ -67,7 +66,7 @@ pub struct Options {
 /// Every bridge method with its number of arguments. `attach` travels apart, because it carries a file.
 const ARGUMENTS: &[(&str, usize)] = &[
     ("library", 0), ("skillAction", 1), ("pluginAction", 1), ("connectionAction", 1), ("notes", 1), ("saveNotes", 1), ("cancelNext", 1),
-    ("schedules", 0), ("scheduleAction", 1), ("compareAction", 1),
+    ("schedules", 0), ("scheduleAction", 1),
     ("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
     ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
     ("termInput", 1), ("termResize", 1), ("termClose", 1), ("terminals", 0), ("files", 1), ("readFile", 2), ("writeFile", 1),
@@ -136,7 +135,6 @@ pub struct Engine {
     undo: Rc<Undo>,
     copy_lock: tokio::sync::Mutex<()>,
     plans: schedules::Plans,
-    resolving_comparison: RefCell<Option<String>>,
     checks: RefCell<HashMap<String, Rc<checks::Check>>>,
     turns: RefCell<std::collections::HashMap<String, undo::Turn>>,
     workspace: Rc<Files>,
@@ -291,7 +289,7 @@ impl Engine {
         let attachments = Attachments::new(&data, hooks.pick_files.clone());
         let engine = Rc::new_cyclic(|me| Engine {
             skill_busy: Cell::new(false), me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
-            config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), copy_lock: Default::default(), plans: schedules::Plans::new(&data), resolving_comparison: Default::default(), checks: Default::default(), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
+            config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), copy_lock: Default::default(), plans: schedules::Plans::new(&data), checks: Default::default(), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
             active: Default::default(), queued: Default::default(), send_after: Default::default(), early: Default::default(), generations: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
         });
@@ -781,19 +779,12 @@ impl Engine {
             let Some(waiting) = self.queued.borrow_mut().shift_remove(&id) else { continue };
             let this = self.clone();
             eager(async move {
-                let waiting_initial = waiting.reply.is_none();
                 let result = match this.store.full(&id) {
                     Some(job) => this.run(job, waiting.reply, waiting.files).await,
                     None => fail("Task unavailable"),
                 };
                 if !is_ok(&result) {
-                    let initial = waiting_initial && this.store.get(&id).is_some_and(|job| job.borrow()["compare"].is_string());
-                    let error = text(&result, "error");
-                    if initial {
-                        Box::pin(this.failed_comparison(&id, error)).await;
-                    } else {
-                        this.end_waiting(&id, Some(error));
-                    }
+                    this.end_waiting(&id, Some(text(&result, "error")));
                 }
             });
         }
@@ -824,7 +815,7 @@ impl Engine {
         // Copilot tasks from before replies existed have no session, so they start over.
         let again = self.store.session(id).is_none();
         if again {
-            if text(&old, "agent") != "copilot" || old["compare"].is_string() {
+            if text(&old, "agent") != "copilot" {
                 return fail("There is no session to resume.");
             }
             let mut fresh = create_job(&uuid::Uuid::new_v4().to_string(), "app", "copilot", text(&old, "project"), text(&old, "prompt"), None);
@@ -918,20 +909,10 @@ impl Engine {
             self.advance(id);
             delete(&mut job.borrow_mut(), "check");
         }
-        if row["compare"].is_string() {
-            if self.resolving_comparison.borrow().as_deref() == row["compare"].as_str() {
-                return Ok(fail("Wait for the comparison copy operation to finish."));
-            }
-            self.check_comparison_folder(&row)?;
-            if row["copy"]["state"] != "open" || !base::files::is_real_dir(Path::new(text(&row, "folder"))) {
-                return Ok(fail("The comparison copy is closed or missing."));
-            }
-            if self.read_only(&row) { return Ok(fail("Compare is unavailable for read-only tasks.")); }
-        }
         if !subagent && self.slots() >= self.max_running() {
             return Ok(self.enqueue(job, reply, json!(files.iter().map(|f| f.id.clone()).collect::<Vec<_>>())));
         }
-        if !row["compare"].is_string() && row["copyOwner"].is_string() {
+        if row["copyOwner"].is_string() {
             return Ok(Box::pin(self.run_in_copy(job, reply, files, legacy)).await);
         }
         self.start_child(job, reply, files, legacy)
@@ -989,7 +970,7 @@ impl Engine {
         if !first {
             return prompt;
         }
-        prompt = self.with_notes(text(row, "project"), prompt);
+        prompt = self.with_notes(text(row, "project"), self.skill_note(agent) + &prompt);
         let instructions = self.config.with(|v| [text(v, "instructions"), text(&v["projects"][text(row, "project")], "instructions")]
             .into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n"));
         if !instructions.is_empty() {
@@ -1063,9 +1044,7 @@ impl Engine {
         options["ownCodexHome"] = json!(env.get("CODEX_HOME").is_some());
         // A branch copy does not contain the project's own Claude rules, because git leaves that file out.
         let rules = approvals::local_settings(&project);
-        if agent == "claude" && in_copy && rules.exists() {
-            options["claudeSettings"] = json!(rules.to_string_lossy());
-        }
+        self.add_switches(&agent, (in_copy && rules.exists()).then_some(rules.as_path()), &mut env, &mut options)?;
         let (model, effort) = if legacy { ("", "") } else { (text(&row, "model"), text(&row, "effort")) };
         let mut talk_settings = agents::talk_settings(&agent, &options, model, effort);
         let connection_secrets = self.add_connections(&row, &mut env, &mut tool, &mut talk_settings)?;
@@ -1532,9 +1511,6 @@ impl Engine {
             return fail("Check the attachments and try again.");
         }
         let branch = own["branchPerTask"].as_bool().unwrap_or(values["branchPerTask"] == true);
-        if input.get("compare").is_some() {
-            return Box::pin(self.start_comparison(row, input, branch)).await;
-        }
         let in_copy = branch && Path::new(project).join(".git").exists();
         if in_copy {
             let copy = self.copies.create(row.clone(), input["confirmed"] == true).await;
@@ -1740,9 +1716,6 @@ impl Engine {
         let ended = self.store.get(id).is_some_and(|j| !is(&j, "status", "running")) && !self.queued.borrow().contains_key(id) && !self.active.borrow().contains_key(id);
         if let Some(job) = self.store.get(id).filter(|_| ended) {
             let job = job.borrow();
-            if job["compare"].is_string() && self.store.get(text(&job, "comparePeer")).is_some_and(|peer| base::store::pending_copy(&peer.borrow())) {
-                return fail("Keep or discard the comparison copies first.");
-            }
             if has_copy(&job) {
                 return fail("Remove its branch copy first.");
             }
@@ -1872,7 +1845,6 @@ impl Engine {
             "start" => self.start_task(input, None).await,
             "schedules" => self.list_plans(),
             "scheduleAction" => Box::pin(self.plan_action(input)).await,
-            "compareAction" => Box::pin(self.compare_action(input)).await,
             "reply" => Box::pin(self.user_reply(input)).await,
             "checkHint" => Box::pin(checks::hint(id)).await,
             "stopCheck" => json!({ "ok": self.cancel_check(id) }),

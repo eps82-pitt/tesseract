@@ -1,7 +1,7 @@
 mod common;
-use base::{js::now_ms, proc::{ToolOptions, run_tool}};
+use base::js::now_ms;
 use common::*;
-use std::{fs, path::{Path, PathBuf}, time::Duration};
+use std::fs;
 
 fn plan(project: &str, id: &str, next: i64) -> Value {
     json!({ "id": id, "project": project, "agent": "claude", "model": "opus", "effort": "",
@@ -68,98 +68,6 @@ fn keeps_a_damaged_plans_file_and_saves_a_new_one() {
         let backup = fs::read_dir(&f.data).unwrap().flatten().find(|entry| entry.file_name().to_string_lossy().starts_with("schedules.damaged-")).unwrap();
         assert_eq!(fs::read(backup.path()).unwrap(),b"[invalid");
         assert_eq!(plans(&app).await.as_array().unwrap().len(),1);
-    });
-}
-
-async fn git(folder: &Path, args: &[&str]) {
-    let env = Env::current();
-    let executable = std::env::split_paths(env.get("PATH").unwrap()).map(|path| path.join("git.exe")).find(|path| path.is_file()).unwrap();
-    run_tool(&executable,&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
-        ToolOptions { env, cwd:folder.into(), timeout:Duration::from_secs(10), max:8192, input:None }).await.unwrap();
-}
-
-fn comparison() -> Value {
-    json!({ "agent":"claude","model":"opus","compare":{"agent":"claude","model":"sonnet"} })
-}
-
-async fn repository(f: &Fixture) -> PathBuf {
-    let project = PathBuf::from(&f.project);
-    fs::remove_dir(project.join(".git")).unwrap();
-    git(&project,&["init","-q"]).await;
-    fs::write(project.join("tracked.txt"),"committed\n").unwrap();
-    git(&project,&["add","tracked.txt"]).await;
-    git(&project,&["-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","Initial"]).await;
-    project
-}
-
-#[test]
-fn a_second_task_that_cannot_start_cleans_up_both_unchanged_copies() {
-    run(|f| async move {
-        repository(&f).await;
-        let app = f.open();
-        app.save(json!({"maxRunning":1})).await;
-        let mut input = comparison();
-        input["compare"] = codex();
-        let result = app.try_start(input).await;
-        assert_eq!(result["ok"],true,"{result}");
-        let (first,second) = (result["ids"][0].as_str().unwrap(),result["ids"][1].as_str().unwrap());
-        let child = f.turn(first,0).await;
-        child.prompt().await;
-        let other = app.job(second).await;
-        assert_eq!(other["status"],"queued");
-        app.save(json!({"enabledAgents":["claude"]})).await;
-        child.send(json!({"type":"result","result":"Done."}));
-        child.exit(0);
-        until!(app.job(second).await["copy"]["state"] == "discarded" && app.job(first).await["copy"]["state"] == "discarded");
-        assert_eq!(app.status(first).await,"stopped");
-        assert!(text(&app.job(second).await,"result").contains("Compare could not start both tasks"));
-        assert!(!Path::new(&child.cwd).exists());
-        assert!(!Path::new(text(&other,"folder")).exists());
-    });
-}
-
-#[test]
-fn compares_one_dirty_snapshot_checks_both_copies_and_keeps_only_the_choice_after_restart() {
-    run(|f| async move {
-        let project = repository(&f).await;
-        fs::write(project.join("tracked.txt"),"dirty\n").unwrap();
-        fs::write(project.join("scratch.txt"),"untracked\n").unwrap();
-        let app = f.open();
-        app.project(json!({ "checkCommand": "Get-Content output.txt; exit 0" })).await;
-        let result = app.try_start(comparison()).await;
-        assert_eq!(result["ok"],true,"{result}");
-        let (first,second) = (result["ids"][0].as_str().unwrap(), result["ids"][1].as_str().unwrap());
-        let a = f.turn(first,0).await;
-        let b = f.turn(second,0).await;
-        for (child,name) in [(&a,"first"),(&b,"second")] {
-            let path = Path::new(&child.cwd);
-            child.prompt().await;
-            assert_ne!(path.canonicalize().unwrap(), project.canonicalize().unwrap());
-            assert_eq!(fs::read_to_string(path.join("tracked.txt")).unwrap().trim(),"dirty");
-            assert_eq!(fs::read_to_string(path.join("scratch.txt")).unwrap().trim(),"untracked");
-            fs::write(path.join("output.txt"),name).unwrap();
-        }
-        assert_ne!(a.cwd,b.cwd);
-        assert_eq!(app.one("compareAction",json!({"id":first,"action":"keep"})).await["ok"],false);
-        for child in [&a,&b] {
-            child.send(json!({ "type":"result", "result":"Done." }));
-            child.exit(0);
-        }
-        until!(app.job(first).await["check"]["state"] == "passed" && app.job(second).await["check"]["state"] == "passed");
-        assert!(text(&app.job(first).await["check"],"output").contains("first"));
-        assert!(text(&app.job(second).await["check"],"output").contains("second"));
-        assert!(!project.join("output.txt").exists());
-        app.engine.close();
-        fs::write(project.join("tracked.txt"),"user changed\n").unwrap();
-        let reopened = f.open();
-        assert_eq!(reopened.one("compareAction",json!({"id":first,"action":"keep"})).await["ok"],true);
-        assert_eq!(fs::read_to_string(project.join("output.txt")).unwrap(),"first");
-        assert_eq!(fs::read_to_string(project.join("tracked.txt")).unwrap(),"user changed\n");
-        assert_eq!(reopened.one("compareAction",json!({"id":second,"action":"keep"})).await["ok"],false);
-        assert_eq!(reopened.one("compareAction",json!({"id":second,"action":"discard"})).await["ok"],false);
-        assert!(Path::new(&b.cwd).exists());
-        assert_eq!(reopened.one("compareAction",json!({"id":second,"action":"discard","confirmed":true})).await["ok"],true);
-        assert!(!Path::new(&b.cwd).exists());
     });
 }
 

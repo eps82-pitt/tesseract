@@ -267,9 +267,8 @@ impl Engine {
                 this.take_check(&main);
                 return this.still_fails(&main)
             }
-            let compare_first = { let row = job.borrow(); row["compare"].is_string() && before_fix.is_none() };
-            if (!changed && !compare_first) || this.closed.get() || this.stopping.get() || this.check_command(&job.borrow()).as_ref() != Some(&check.command)
-                || !(this.is_available(&folder) || this.open_copy(&folder).is_some()) || this.is_early(&main) || this.queued.borrow().contains_key(&main) {
+            if !changed || this.closed.get() || this.stopping.get() || this.check_command(&job.borrow()).as_ref() != Some(&check.command)
+                || !this.is_available(&folder) || this.is_early(&main) || this.queued.borrow().contains_key(&main) {
                 this.take_check(&main);
                 this.completed(&job);
                 this.send_next(&main);

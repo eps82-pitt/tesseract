@@ -308,8 +308,6 @@ composer.onsubmit = async event => {
   const subagents = subagentsEnabled(project);
   showPicks();
   const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files,subagents};
-  const compare = comparison.choice();
-  if (compare) payload.compare = compare;
   let result;
   try {
     result = await bridge.start(payload);
@@ -339,9 +337,5 @@ composer.onsubmit = async event => {
   if (!jobs.has(result.id)) await refresh();
   render();
   openTask(result.id);
-  if (result.compare) {
-    comparison.clear();
-    comparison.open(result.id);
-  }
   if (document.activeElement === promptBox && !promptBox.value) rows.get(result.id)?.focus();
 };
