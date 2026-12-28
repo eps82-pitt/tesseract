@@ -160,7 +160,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
                 }
             }
             add(&directory);
-            if subagent.enabled {
+            if subagent.enabled || !subagent.mcp_config.is_empty() {
                 add(&["--mcp-config", &subagent.mcp_config]);
             }
             let mut allowed = vec![];

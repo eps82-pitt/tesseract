@@ -763,6 +763,10 @@
       }
       return fail('Unsupported action.');
     },
+    library: () => libraryView.demo('library'),
+    skillAction: v => libraryView.demo('skill', v),
+    pluginAction: v => libraryView.demo('plugin', v),
+    connectionAction: v => libraryView.demo('connection', v),
     async freeModels({action,provider,key}) {
       const answer = () => ({ok:true,...structuredClone(freeState)});
       if (action === 'install') {

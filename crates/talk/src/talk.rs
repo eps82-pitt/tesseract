@@ -200,9 +200,12 @@ struct Codex {
     turn: RefCell<String>,
 }
 impl Codex {
-    fn input(said: &str, files: &[Value]) -> Value {
+    fn input(&self, said: &str, files: &[Value]) -> Value {
+        // The engine writes `$name` at the start of a line for a skill the user chose.
+        let skill = said.lines().filter_map(|line| line.strip_prefix('$')?.split_whitespace().next())
+            .find_map(|name| list(&self.line.options.settings["skills"]).find(|skill| skill["name"] == name)).cloned();
         std::iter::once(json!({ "type": "text", "text": said, "text_elements": [] }))
-            .chain(images(files).map(|path| json!({ "type": "localImage", "path": path }))).collect()
+            .chain(skill).chain(images(files).map(|path| json!({ "type": "localImage", "path": path }))).collect()
     }
     /// The shell around a command says nothing. Codex gives the whole inner command when it cannot split it up.
     fn command(from: &Value) -> &str {
@@ -250,6 +253,9 @@ impl Codex {
         }
         assign(&mut options, json!({ "cwd": line.options.cwd, "sandbox": settings["sandbox"],
             "approvalPolicy": if truthy(&settings["ask"]) { "on-request" } else { "never" } }));
+        if !line.options.read_only && settings["connections"].as_object().is_some_and(|o| !o.is_empty()) {
+            options["config"] = settings["connections"].clone();
+        }
         if truthy(&settings["model"]) {
             options["model"] = settings["model"].clone();
         }
@@ -260,7 +266,7 @@ impl Codex {
             let thread = text(&result["thread"], "id").to_string();
             self.thread.replace(thread.clone());
             self.line.emit(json!({ "type": "thread.started", "thread_id": thread }));
-            let mut turn = json!({ "threadId": thread, "input": Self::input(&prompt, &files) });
+            let mut turn = json!({ "threadId": thread, "input": self.input(&prompt, &files) });
             let effort = &self.line.options.settings["effort"];
             if truthy(effort) {
                 turn["effort"] = effort.clone();
@@ -374,7 +380,7 @@ impl Protocol for Codex {
         if turn.is_empty() {
             return done(fail(NOT_READY));
         }
-        let params = json!({ "threadId": *self.thread.borrow(), "expectedTurnId": turn, "input": Self::input(said, files) });
+        let params = json!({ "threadId": *self.thread.borrow(), "expectedTurnId": turn, "input": self.input(said, files) });
         self.line.call("turn/steer", params, |error, _| done(if truthy(error) { fail(TOO_LATE) } else { json!({ "ok": true }) }));
     }
 }
@@ -602,7 +608,13 @@ impl Acp {
     }
     fn open(self: Rc<Self>, info: &Value, prompt: String, files: Vec<Value>) {
         let options = &self.line.options;
-        let place = json!({ "cwd": options.cwd, "mcpServers": options.server.iter().collect::<Vec<_>>() });
+        let mut servers: Vec<_> = options.server.iter().collect();
+        if !options.read_only {
+            // Not every agent can reach a web address itself, and one it does not know would end the start.
+            let web = truthy(&info["agentCapabilities"]["mcpCapabilities"]["http"]);
+            servers.extend(list(&options.settings["connections"]).filter(|server| web || server["type"] != "http"));
+        }
+        let place = json!({ "cwd": options.cwd, "mcpServers": servers });
         let (method, params) = match &options.session {
             None => ("session/new", place),
             Some(id) => {
