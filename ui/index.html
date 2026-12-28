@@ -20,6 +20,7 @@
   <script defer src="files.js"></script>
   <script defer src="changes.js"></script>
   <script defer src="terminal.js"></script>
+  <script defer src="preview.js"></script>
   <script defer src="attach.js"></script>
   <script defer src="settings.js"></script>
   <script defer src="settings-accounts.js"></script>
@@ -86,6 +87,7 @@
         <button id="changes-tab" role="tab" aria-controls="history" aria-selected="false" tabindex="-1">Changes <span id="change-count"></span></button>
       </div>
       <button id="run-command" class="icon" data-icon="play" title="Run project command" aria-label="Run project command" hidden></button>
+      <button id="project-preview" class="icon" data-icon="external" type="button" title="Preview" aria-label="Preview"></button>
       <button id="toggle-shell" class="icon" data-icon="run" title="Toggle terminal (Ctrl+`)" aria-label="Toggle terminal" aria-expanded="false" aria-controls="terminal"></button>
     </div>
     <div id="feed" role="tabpanel" tabindex="-1" aria-labelledby="tasks-tab">
@@ -328,6 +330,29 @@
   </dialog>
   <dialog id="decision" aria-labelledby="decision-title" aria-describedby="decision-text">
     <h1 id="decision-title"></h1><p id="decision-text"></p><div class="actions"></div>
+  </dialog>
+  <dialog id="preview-dialog" aria-labelledby="preview-title">
+    <form id="preview-form">
+      <h1 id="preview-title">Project preview</h1>
+      <label>Local address<input id="preview-address" type="text" inputmode="url" autocomplete="off" maxlength="2048" required></label>
+      <p id="preview-error" role="alert" hidden></p>
+      <div class="actions">
+        <button id="preview-close" type="button">Close</button>
+        <button id="preview-pick" type="button" hidden>Pick element</button>
+        <button class="primary">Open</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="preview-note" aria-labelledby="preview-note-title">
+    <form id="preview-note-form">
+      <h1 id="preview-note-title">Comment on element</h1>
+      <label>Note<input id="preview-note-text" type="text" maxlength="4000" autocomplete="off" required></label>
+      <p id="preview-note-error" role="alert" hidden></p>
+      <div class="actions">
+        <button id="preview-note-close" type="button">Cancel</button>
+        <button class="primary">Add to reply</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="prompt-dialog" aria-labelledby="prompt-dialog-title">
     <form id="prompt-dialog-form">

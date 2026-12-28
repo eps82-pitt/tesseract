@@ -656,8 +656,8 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 .free { --agent:var(--muted) }
 
 /* Run command button */
-#run-command { margin-left:auto }
-#run-command:not([hidden]) + #toggle-shell { margin-left:0 }
+#run-command, #project-preview { margin-left:auto }
+#run-command:not([hidden]) + #project-preview, #project-preview + #toggle-shell { margin-left:0 }
 
 /* Task menu extensions */
 #actions-menu .menu-items { display:grid; gap:2px }
@@ -899,8 +899,9 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .ver-cmd { font-family:"Cascadia Mono",Consolas,monospace; font-size:12px; color:var(--subtle); grid-column:1/-1 }
 
 /* Prompt dialog inside settings (add/rename profile) */
-#prompt-dialog form { display:grid; gap:14px }
-#prompt-dialog .actions { justify-content:flex-end; margin:0 }
+#prompt-dialog form, #preview-form, #preview-note-form { display:grid; gap:14px }
+#prompt-dialog .actions, #preview-dialog .actions, #preview-note .actions { justify-content:flex-end; margin:0 }
+#preview-address:focus-visible, #preview-note-text:focus-visible { outline:none; border-color:var(--muted) }
 
 /* Narrow screens for settings */
 @container (max-width:680px) {

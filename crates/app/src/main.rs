@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! The window, tray, dialogs and notifications around the engine.
+mod preview;
 mod shell;
 mod system;
 
@@ -60,9 +61,16 @@ fn main() {
         let show = send.clone();
         builder = builder.plugin(tauri_plugin_single_instance::init(move |_, _, _| { let _ = show.send(Msg::Show); }));
     }
+    let invoke: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(tauri::generate_handler![call, attach, closing, window, dictate]);
     let app = builder
         .manage::<Sender>(send.clone())
-        .invoke_handler(tauri::generate_handler![call, attach, closing, window, dictate])
+        .invoke_handler(move |request: tauri::ipc::Invoke<tauri::Wry>| {
+            if request.message.webview_ref().label() != "main" {
+                request.resolver.reject("This window has no app bridge.");
+                return true;
+            }
+            invoke(request)
+        })
         .setup(move |app| {
             shell::start(app.handle().clone(), app.state::<Sender>().inner().clone(), receive);
             Ok(())
@@ -72,11 +80,11 @@ fn main() {
     app.run(move |_, event| match event {
         // The engine and tray outlive the window.
         RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
-        RunEvent::WindowEvent { event: WindowEvent::CloseRequested { api, .. }, .. } => {
+        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
             api.prevent_close();
             let _ = send.send(Msg::Close);
         }
-        RunEvent::WindowEvent { event: WindowEvent::Focused(true), .. } => {
+        RunEvent::WindowEvent { label, event: WindowEvent::Focused(true), .. } if label == "main" => {
             let _ = send.send(Msg::Focus);
         }
         _ => {}

@@ -397,9 +397,32 @@
     }).join('\n');
   }
   const allowed = [{project:well,agent:'claude',rule:'Bash(npm view *)'},{project:well,agent:'codex',rule:'npm run build'}];
+  let previewPage, previewTimer;
   const sample = {
+    async preview({project,url}) {
+      if (!projects.some(p => p.path === project)) return {ok:false,error:'Choose a project.'};
+      if (!url) return {ok:true, suggested:'http://localhost:5173/', open:previewPage?.project === project};
+      let address;
+      try { address = new URL(url); } catch {}
+      if (!address || !['http:', 'https:'].includes(address.protocol) || address.username || address.password ||
+          !['localhost', '127.0.0.1', '[::1]'].includes(address.hostname)) {
+        return {ok:false,error:'Enter an http or https address on localhost, 127.0.0.1 or [::1].'};
+      }
+      previewPage = {project,url:address.href};
+      return {ok:true,url:address.href};
+    },
+    async previewPick(on) {
+      clearTimeout(previewTimer);
+      if (!previewPage) return {ok:false,error:'Open the preview first.'};
+      if (on) {
+        const page = previewPage;
+        previewTimer = setTimeout(() => terminalEvent({type:'pick', ...page, selector:'#search',
+          text:'Search saved reports', width:236, height:36}), 300);
+      }
+      return {ok:true};
+    },
     selected: empty || preview || variant.includes('-home') ? null : lead.id,
-    preview,
+    sampleView: preview,
     async showPreview() {
       if (preview === 'worktree') return openTask('wt-task');
       if (preview === 'limit') return openTask('limit-hit');

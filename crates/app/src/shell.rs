@@ -1,6 +1,6 @@
 //! Everything around the window runs on the engine's own thread, in the order it happened.
 //! The main thread only passes events on; Tauri carries out window calls from here.
-use crate::system;
+use crate::{preview, system};
 use base::{Env, Value, agents::Agents, fail, js::{test, text, truthy}, json, re};
 use engine::{Engine, Hooks, Options};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -37,6 +37,9 @@ struct Shell {
     exiting: Cell<bool>,
     page: RefCell<Option<oneshot::Sender<bool>>>,
     theme: RefCell<String>,
+    preview_project: RefCell<String>,
+    preview_opening: Cell<bool>,
+    pick_generation: Cell<u64>,
 }
 
 const BACKGROUND: Color = Color(0x16, 0x15, 0x14, 0xff);
@@ -89,7 +92,8 @@ impl Shell {
         let packaged = !cfg!(debug_assertions) && !cfg!(feature = "checks");
         let installed = packaged && program.with_file_name("uninstall.exe").exists();
         let shell = Rc::new(Shell { app, to, engine: OnceCell::new(), data: data.clone(), action: Cell::new(Action::None), blocked: Cell::new(false),
-            asking: Cell::new(false), exiting: Cell::new(false), page: RefCell::new(None), theme: RefCell::new(String::new()) });
+            asking: Cell::new(false), exiting: Cell::new(false), page: RefCell::new(None), theme: RefCell::new(String::new()),
+            preview_project: RefCell::new(String::new()), preview_opening: Cell::new(false), pick_generation: Cell::new(0) });
         let engine = Engine::new(Options {
             data, home, env: Env::current(), app_version: env!("CARGO_PKG_VERSION").into(), packaged, installed,
             exec_path: program.to_string_lossy().into_owned(), agents: None::<Agents>, hooks: shell.hooks(program.clone()),
@@ -167,7 +171,13 @@ impl Shell {
     async fn handle(self: Rc<Self>, message: Msg) {
         match message {
             Msg::Call { method, args, reply } => {
-                let _ = reply.send(self.engine().call(&method, &args).await);
+                let result = self.engine().call(&method, &args).await;
+                let result = match result {
+                    Ok(valid) if valid["ok"] == true && method == "preview" => Ok(self.preview(&args[0], valid).await),
+                    Ok(valid) if valid["ok"] == true && method == "previewPick" => Ok(self.preview_pick(args[0] == true)),
+                    other => other,
+                };
+                let _ = reply.send(result);
             }
             Msg::Attach { name, data, reply } => {
                 let _ = reply.send(Ok(self.engine().attach(&name, &data)));
@@ -183,6 +193,74 @@ impl Shell {
             Msg::Focus => self.engine().recheck().await,
             Msg::Quit => self.quit().await,
         }
+    }
+
+    async fn preview(&self, input: &Value, valid: Value) -> Value {
+        let project = text(input, "project");
+        let raw = text(input, "url");
+        if raw.is_empty() {
+            let suggested = preview::terminal_link(&valid["terminals"], project);
+            let open = self.app.get_webview_window(preview::LABEL).is_some() && *self.preview_project.borrow() == project;
+            return json!({ "ok": true, "suggested": suggested.map(|url| url.to_string()), "open": open });
+        }
+        let Some(url) = preview::address(raw) else { return preview::invalid_address() };
+        if self.window().is_none() || self.exiting.get() || self.preview_opening.replace(true) {
+            return fail("The preview cannot open right now.");
+        }
+        let generation = self.next_pick();
+        let address = url.to_string();
+        let result = preview::open(&self.app, &self.data, url).await;
+        self.preview_opening.set(false);
+        if self.pick_generation.get() != generation || self.window().is_none() || self.exiting.get() {
+            preview::close(&self.app);
+            return fail("The preview was closed.");
+        }
+        if result.is_err() {
+            return fail("Could not open the preview.");
+        }
+        self.preview_project.replace(project.to_string());
+        json!({ "ok": true, "url": address })
+    }
+
+    fn next_pick(&self) -> u64 {
+        let next = self.pick_generation.get().wrapping_add(1);
+        self.pick_generation.set(next);
+        next
+    }
+
+    fn preview_pick(self: &Rc<Self>, on: bool) -> Value {
+        if self.preview_opening.get() {
+            return fail("Wait for the preview to open.");
+        }
+        let Some(window) = self.app.get_webview_window(preview::LABEL) else {
+            return fail("Open the preview first.");
+        };
+        let generation = self.next_pick();
+        if !on {
+            preview::cancel_pick(&window);
+            return json!({ "ok": true });
+        }
+        let this = self.clone();
+        let project = self.preview_project.borrow().clone();
+        let _ = window.set_focus();
+        tokio::task::spawn_local(async move {
+            let armed = || this.pick_generation.get() == generation;
+            let picked = preview::wait_for_pick(&window, &project, armed).await;
+            if armed() {
+                this.next_pick();
+                preview::cancel_pick(&window);
+                if let Some(main) = this.window() {
+                    if picked.is_some() { let _ = main.set_focus(); }
+                    this.update(picked.unwrap_or_else(|| json!({ "type": "pick-cancelled" })));
+                }
+            }
+        });
+        json!({ "ok": true })
+    }
+
+    fn close_preview(&self) {
+        self.next_pick();
+        preview::close(&self.app);
     }
 
     fn update(&self, event: Value) {
@@ -370,6 +448,7 @@ impl Shell {
     }
     /// The window goes; the app follows unless it should stay in the tray.
     async fn finish_close(&self) {
+        self.close_preview();
         if let Some(window) = self.window() {
             let _ = window.destroy();
         }
@@ -410,6 +489,7 @@ impl Shell {
         if self.exiting.replace(true) {
             return;
         }
+        self.close_preview();
         let update = self.engine().update_file();
         self.engine().close();
         // Windows does not send this while shutting down, so an install is never cut off by that.
