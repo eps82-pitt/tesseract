@@ -252,3 +252,18 @@ fn hints_are_fixed_commands_and_never_execute_scripts() {
         assert_eq!(app.one("checkHint", json!(f.home)).await["ok"], false);
     });
 }
+
+#[test]
+fn a_waiting_message_goes_out_once_the_fix_passes() {
+    run(|f| async move {
+        let app = setup(&f, "if ((Get-Content one.test.js) -eq '0') { exit 1 }").await;
+        let id = app.start(claude()).await;
+        f.child(&id).await.prompt().await;
+        assert_eq!(app.one("reply", json!({ "id": id, "after": true, "text": "Next part" })).await["ok"], true);
+        finish(&f, &id, 0).await;
+        assert!(finish(&f, &id, 1).await.contains("Never weaken"));
+        let next = f.turn(&id, 2).await;
+        assert!(next.prompt().await.ends_with("Next part"));
+        assert_eq!(app.job(&id).await["check"], Value::Null);
+    });
+}

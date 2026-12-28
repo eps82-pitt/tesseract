@@ -119,7 +119,7 @@ function showSteps(steps) {
     const mixed = !said && work.some(item => item.kind !== kind) ? 'run' : kind;
     if (el.dataset.kind !== mixed) {
       el.dataset.kind = mixed;
-      head.children[1].replaceChildren(icon(mixed === 'error' ? 'failed' : mixed));
+      head.children[1].replaceChildren(icon({error:'failed',session:'history'}[mixed] || mixed));
     }
     const parts = [...(said || !work.length ? [s] : []),...work];
     const fill = () => {
@@ -647,20 +647,7 @@ function review(j, loading = false) {
       };
       const anotherBtn = create('button', '', 'Use another model');
       anotherBtn.type = 'button';
-      anotherBtn.onclick = async () => {
-        if (!data.projects.some(p => p.path === j.project)) return write($('#limit-error'),'Open this project folder again to use another model.');
-        if ((promptBox.value || attachments.composer.active()) &&
-            !await decide('Replace your draft?', 'This task’s prompt will replace the text in the composer.', 'Replace')) return;
-        const res = await attemptFor(j.id, $('#limit-error'), () => bridge.limitChoice({id:j.id, choice:'another'}));
-        if (!res?.ok) return;
-        if (await chooseProject(res.project || j.project, 'tasks')) {
-          attachments.composer.sent(attachments.composer.ids());
-          promptBox.value = res.prompt || j.prompt;
-          savePrompt();
-          grow(promptBox);
-          openModels();
-        }
-      };
+      anotherBtn.onclick = () => chatOptions.switchAtLimit(j,limitActions);
       const stopBtn = create('button', '', 'Stop');
       stopBtn.type = 'button';
       stopBtn.onclick = async () => {
@@ -676,6 +663,8 @@ function review(j, loading = false) {
   const reply = $('#reply');
   const wasHidden = reply.hidden;
   reply.hidden = !canSend(j);
+  remark($('#author .mark'),j.agent);
+  chatOptions.show(j,!reply.hidden);
   lineNotes.allow(canSend(j));
   if (wasHidden && !reply.hidden && message.value) grow(message);
   $('#message').placeholder = need ? 'Write your reply' : j.status === 'running' ? 'Send a message while it works' : 'Send a message';
@@ -887,7 +876,7 @@ $('#reply').onsubmit = async event => {
   if (!text && !notes.length) return;
   sending.add(id);
   const files = attachments.reply.ids();
-  const result = await attemptFor(id,attachments.reply.error,() => bridge.reply({id,text:[text,...notes.map(lineNotes.text)].filter(Boolean).join('\n\n'),files}));
+  const result = await attemptFor(id,attachments.reply.error,() => bridge.reply({id,...chatOptions.values(id),text:[text,...notes.map(lineNotes.text)].filter(Boolean).join('\n\n'),files}));
   sending.delete(id);
   if (result?.ok) {
     attachments.reply.sent(files,id);

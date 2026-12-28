@@ -72,6 +72,7 @@ const teamView = (() => {
   function update(item,node) {
     const j = node.job, [card,end] = item.firstElementChild.children;
     const [,where,time,title,step,numbers,foot] = card.children, [state,model] = foot.children;
+    remark(card.children[0],j.agent);
     const status = needsYou(j) ? 'waiting' : j.status;
     if (card.dataset.status !== status) card.dataset.status = status;
     if (card.dataset.role !== (j.role || '')) card.dataset.role = j.role || '';

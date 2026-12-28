@@ -7,10 +7,11 @@ function conversationMessages(j) {
   }
   if (Array.isArray(j.messages)) {
     for (const {role,text,at} of j.messages) {
-      if (role === 'user' || role === 'assistant') add(role,text,at);
+      if (role === 'user' || role === 'assistant' || role === 'system') add(role,text,at);
     }
   } else {
     for (const step of j.steps || []) {
+      if (step.kind === 'session' && step.text !== 'Context shortened') add('system',step.text,step.at);
       if (step.kind !== 'say') continue;
       const user = step.text === 'You replied';
       add(user ? 'user' : 'assistant',step.detail || (!user && step.text),step.at);
@@ -105,6 +106,11 @@ function buildConversation(root,id) {
       const old = messages[i];
       const item = list.children[i] || list.appendChild(create('li'));
       if (changed || !old || old.role !== role || old.text !== text || old.at !== at) {
+        if (role === 'system') {
+          item.replaceChildren(create('small','muted',text));
+          item.matchesFound = [];
+          return;
+        }
         const author = create('strong','',role === 'user' ? 'You' : 'Agent');
         const body = create('div');
         item.replaceChildren(author);

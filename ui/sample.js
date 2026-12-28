@@ -61,7 +61,7 @@
     handoffs:{enabled:true, first:'codex'},
     claudeMode:'auto', codexMode:'workspace-write', copilotEdits:true, geminiMode:'auto',
     grokMode:'edits', perplexityMode:'edits', kimiMode:'edits', opencodeMode:'edits',
-    warnAt:80, onLimit:'ask',
+    shortenAt:150000, warnAt:80, onLimit:'ask',
     branchPerTask:false, branchName:'{agent}/{title}',
     notifications:{finished:true, failed:true, needsYou:true, limitWarning:true, sound:true},
     quietHours:{enabled:false, from:'22:00', to:'08:00'},
@@ -124,6 +124,7 @@
   ].map(([path, additions, deletions, status, patch]) => ({path, additions, deletions, status, patch}));
   const lead = job('lead', well, 'claude', 'Add saved searches to Explore', 24, null,
     'You can now **save, rename and delete searches** from Explore. Saved searches sync across devices.\n\nAll **14 tests passed**. Copilot is checking the layout on smaller screens.', {
+    next:{text:'Check that offline searches sync after reconnecting.',files:[]},
     now: 'Checking how saved searches sync', filesChanged: files.slice(0,2).map(f => f.path),
     steps: [
       ...['explore.js','search.js','account.js','api.js','watchlist.js','theme.css'].map((path, i) => step(24-i/3, 'read', 'Read ' + path, 'src/' + path)),
@@ -154,7 +155,7 @@
       status:'queued', now:'Waiting for a free slot', steps:[], lastActivity:ago(2)
     }),
     job('login',bot,'claude','Fix the expired login',42,12,'The session ends after **one hour**. I can use the saved sign-in or show a prompt when it expires.',{
-      status:'needs-you', need:{kind:'question',text:question},
+      context:{used:157210,size:200000},status:'needs-you', need:{kind:'question',text:question},
       steps:[step(41,'read','Read client.py'),step(30,'search','Found the one-hour timeout','SESSION_TTL = 3600'),step(12,'say',question)]
     }),
     job('approve',well,'claude','Update the packages',6,null,'',{
@@ -312,9 +313,14 @@
       j.ended = ago(0);
       j.status = 'done';
       if (turns.has(j.id)) turns.get(j.id).turn = String(++serial);
-      j.canReply = j.agent !== 'copilot';
+      j.canReply = true;
       j.result = 'Sample task complete. No project files were changed.';
       advance(j, step(0,'say',j.result));
+      if (sendAfter.delete(j.id) && j.next) {
+        const {text,files} = j.next;
+        delete j.next;
+        sample.reply({id:j.id,text,files:files.map(f => f.id)});
+      }
       drain();
     }, 9000));
   }
@@ -397,7 +403,28 @@
     }).join('\n');
   }
   const allowed = [{project:well,agent:'claude',rule:'Bash(npm view *)'},{project:well,agent:'codex',rule:'npm run build'}];
+  const projectNotes = new Map([[well,{text:'Run npm test before merging.',suggested:['Weather fixtures use UTC.']}]]);
+  const sendAfter = new Set();
   const sample = {
+    async notes(project) {
+      return {ok:true,text:'',suggested:[],...structuredClone(projectNotes.get(project))};
+    },
+    async saveNotes({project,text,accept,dismiss}) {
+      const {suggested} = await sample.notes(project);
+      if (accept && suggested.includes(accept)) text = [text,accept].filter(Boolean).join('\n');
+      if (text.length > 8000) return fail('Use up to 8,000 characters.');
+      projectNotes.set(project,{text,suggested:suggested.filter(s => s !== accept && s !== dismiss)});
+      return sample.notes(project);
+    },
+    async cancelNext(id) {
+      const j = find(id);
+      if (!j?.next) return fail('There is no waiting message.');
+      const next = j.next;
+      delete j.next;
+      sendAfter.delete(id);
+      emit(j);
+      return {ok:true,...next};
+    },
     selected: empty || preview || variant.includes('-home') ? null : lead.id,
     preview,
     async showPreview() {
@@ -447,9 +474,22 @@
       jobs.unshift(j);
       return schedule(j);
     },
-    async reply({id,text,files = []}) {
+    async reply({id,text,files = [],agent,model,effort,after}) {
       const j = find(id), running = j?.status === 'running' && j.source === 'app' && !j.need;
-      if (!(running || j?.canReply) || !text.trim()) return {ok:false};
+      if (!(running || j?.canReply || (agent && j?.need?.kind === 'limit')) || !text.trim()) return fail('Enter a reply.');
+      if (after) {
+        if (!running || j.next) return fail('Cannot queue this message.');
+        j.next = {text,files:files.map(id => copies.get(id))};
+        sendAfter.add(id);
+        emit(j);
+        return {ok:true,id};
+      }
+      if (!running && ((agent && (agent !== j.agent || model !== j.model)) || j.context?.used >= settings.shortenAt)) {
+        (j.sessions ||= []).push({agent:j.agent,model:j.model,sessionId:'sample-' + serial++,ended:j.ended});
+        j.steps.push(step(0,'session','Continued in a fresh session'));
+        delete j.context;
+      }
+      if (agent) Object.assign(j,{agent,model,effort});
       j.steps.push(step(0,'say','You replied',attached(text,files)));
       if (running) { emit(j); return {ok:true,id}; }
       return schedule(j);
@@ -457,6 +497,7 @@
     async stop(id) {
       const j = find(id);
       if (!j || !['running','queued'].includes(j.status)) return {ok:false};
+      sendAfter.delete(id);
       clearTimeout(timers.get(id));
       timers.delete(id);
       j.ended = ago(0);
@@ -806,9 +847,10 @@
       advance(j,{...step(0,'run',(choice === 'deny' ? 'Blocked: ' : '') + 'Check the newest version'),ok:choice !== 'deny',blocked:choice === 'deny'});
       return {ok:true};
     },
-    async limitChoice({id,choice}) {
+    async limitChoice({id,choice,...model}) {
       const j = find(id);
       if (!j || j.need?.kind !== 'limit') return fail('Choose a task waiting at a limit.');
+      if (choice === 'another') return sample.reply({id,...model,text:'Continue where you stopped.'});
       if (choice === 'wait') {
         j.notBefore = ago(-96);
         j.ended = null;
@@ -818,9 +860,6 @@
       j.need = null;
       j.ended = ago(0);
       emit(j);
-      if (choice === 'another') {
-        return {ok:true,project:j.project,prompt:j.prompt + '\n\nSome changes may already be in the folder. Check the folder first.'};
-      }
       return {ok:true};
     },
     async worktree({id,action}) {

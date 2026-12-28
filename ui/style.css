@@ -979,3 +979,10 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 #coach p {color:var(--muted); margin:5px 0 14px}
 #coach div {display:flex; justify-content:space-between}
 .coached {outline:2px solid var(--accent)!important; outline-offset:3px; border-radius:8px}
+
+#chat-options:not(:empty) {display:grid; gap:6px; margin-bottom:7px; font-size:12px; color:var(--muted)}
+#chat-options label,.pending-message {display:flex; align-items:center; gap:6px}
+.pending-message {margin:5px 0; color:var(--text)}
+.pending-message span {flex:1; max-height:5em; overflow:auto; overflow-wrap:anywhere}
+:is(#chat-options,#limit-actions) .settings-row-ctrl>div {max-width:100%}
+:is(#chat-options,#limit-actions) select.settings-select {max-width:100%; min-width:0; font-size:12px; padding-block:4px}

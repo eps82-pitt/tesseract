@@ -213,7 +213,7 @@ const attachments = (() => {
     function prune() {
       for (const id of uploads.keys()) if (!jobs.has(id)) uploads.delete(id);
     }
-    return {error,render,close,upload,sent,prune,ids:() => list().map(f => f.id),pending:() => pending.has(key()),
+    return {error,render,close,upload,sent,prune,restore(id,files) { uploads.set(id,files); if (id === key()) render(); },ids:() => list().map(f => f.id),pending:() => pending.has(key()),
       active:() => !!(pending.has(key()) || list().length || mention),
       projectChanged:() => { if (folder !== project()) dismiss(); }};
   }

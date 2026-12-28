@@ -71,8 +71,13 @@ document.querySelectorAll('[data-icon]').forEach(el => el.prepend(icon(el.datase
 const logos = ['claude','codex','copilot','gemini','grok','perplexity','kimi','opencode'];
 const modeKeys = {claude:'claudeMode',codex:'codexMode',gemini:'geminiMode',copilot:'copilotEdits',
   grok:'grokMode',perplexity:'perplexityMode',kimi:'kimiMode',opencode:'opencodeMode'};
+// A chat can go on with another agent.
+function remark(el,id) {
+  if (el.dataset.agent !== id) el.replaceWith(mark(id));
+}
 function mark(id) {
   const el = create('i', 'mark');
+  el.dataset.agent = id;
   if (logos.includes(id)) {
     el.classList.add(id);
     const logo = create('img');
@@ -579,6 +584,7 @@ function subagentSummary(subCount, runningCount) {
 }
 function updateRow(row,j,meta) {
   if (meta) row.meta = meta;
+  remark(row.children[0],j.agent);
   const info = row.meta || {depth:0, hasChildren:false, subCount:0, runningCount:0, guides:[]};
   write(row.children[1],j.title);
   write(row.children[2],age(j));

@@ -88,6 +88,7 @@ fn mentions(record: &Value, query: &str) -> bool {
 pub fn withdraw(job: &mut Value) -> bool {
     let waiting = job["followUp"].clone();
     delete(job, "followUp");
+    delete(job, "switchTo");
     if !waiting.is_object() {
         return false;
     }
@@ -162,6 +163,7 @@ impl Store {
     pub fn session(&self, id: &str) -> Option<String> {
         self.sessions.borrow().get(id).cloned()
     }
+    pub fn clear_session(&self, id: &str) { self.sessions.borrow_mut().shift_remove(id); }
     pub fn set_session(&self, id: &str, session: &str) {
         self.sessions.borrow_mut().insert(id.into(), session.into());
     }
@@ -174,7 +176,8 @@ impl Store {
     }
     /// Whether a task of the app already uses this session.
     pub fn has_session(&self, session: &str) -> bool {
-        self.sessions.borrow().values().any(|s| s == session)
+        self.sessions.borrow().values().any(|s| s == session) || self.all().iter().any(|j|
+            j.borrow()["sessions"].as_array().into_iter().flatten().any(|s| s["sessionId"] == session))
     }
     pub fn is_ignored(&self, id: &str) -> bool {
         self.ignored.borrow().contains(id)
@@ -312,8 +315,22 @@ impl Store {
         if !app {
             ignored.insert(id.into());
         }
+        if let Some(job) = self.get(id) {
+            for old in job.borrow()["sessions"].as_array().into_iter().flatten() {
+                ignored.insert(format!("terminal-{}", text(old, "sessionId")));
+            }
+        }
         if let Some(session) = self.session(id) {
             ignored.insert(format!("terminal-{session}"));
+        }
+    }
+    /// Removes the text file of an earlier conversation, and its folder unless attachments are left in it.
+    pub fn remove_transcript(&self, folder: &str) {
+        let root = self.dir.parent().unwrap().join("attachments");
+        let dir = root.join(folder);
+        if folder.len() == 36 && folder.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') && is_real_dir(&root) && is_real_dir(&dir) {
+            let _ = std::fs::remove_file(dir.join("conversation.txt"));
+            let _ = std::fs::remove_dir(dir);
         }
     }
     /// `forget`: also never show the chat or helper it came from again.
@@ -326,6 +343,11 @@ impl Store {
         match std::fs::remove_file(self.filename(id)?) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
+        }
+        if let Some(job) = self.get(id) {
+            for folder in job.borrow()["transcripts"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                self.remove_transcript(folder);
+            }
         }
         self.jobs.borrow_mut().shift_remove(id);
         self.sessions.borrow_mut().shift_remove(id);

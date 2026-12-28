@@ -88,6 +88,7 @@ pub trait Lead {
     fn save_usage(&self) -> bool;
     /// Answers a permission request, as the user would in the window.
     fn answer(&self, id: &str, request: &Value, choice: &str) -> Value;
+    fn suggest_note(&self, project: &str, args: &Value) -> Value;
     fn save_plan(&self, job: &Job);
     fn combine(&self, id: &str, discard: bool) -> Pin<Box<dyn Future<Output = Value>>>;
     fn run(&self, job: Job) -> Pin<Box<dyn Future<Output = Value>>>;
@@ -334,6 +335,7 @@ impl Broker {
         }
         let parent = parent.borrow().clone();
         match call {
+            "suggest_note" => lead.suggest_note(text(&parent, "project"), args),
             "plan" => {
                 if !args.is_null() && !args.is_object() { return fail("Provide plan arguments as an object.") }
                 let Some(main) = self.store.full(&self.main_of(parent_id)) else { return fail("The main task is unavailable.") };

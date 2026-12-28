@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-const CALLS: [&str; 8] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan"];
+const CALLS: [&str; 9] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan", "suggest_note"];
 
 fn tools() -> Value {
     json!([
@@ -50,6 +50,8 @@ fn tools() -> Value {
                 "required": ["to", "text"], "additionalProperties": false } },
         { "name": "combine_subagent", "description": "Bring a finished subagent's copy into your folder. Resolve any conflicts. Files under ignored were not brought. Set discard to throw its work away instead.",
             "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "discard": { "type": "boolean" } }, "required": ["id"], "additionalProperties": false } },
+        { "name": "suggest_note", "description": "Suggest a project fact for the user to approve before future tasks see it.",
+            "inputSchema": { "type": "object", "properties": { "text": { "type": "string", "maxLength": 300 } }, "required": ["text"], "additionalProperties": false } },
         { "name": "plan", "description": "Read the shared plan. Leads and managers may replace it by supplying text.",
             "inputSchema": { "type": "object", "properties": { "text": { "type": "string", "maxLength": 20000 } }, "additionalProperties": false } }
     ])
@@ -180,7 +182,7 @@ pub fn main(args: &[String]) -> i32 {
         1
     };
     if !CALLS.contains(&call.as_str()) {
-        return stop("Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message, combine_subagent, plan, or --mcp.");
+        return stop("Unknown command. Use list_subagents, start_subagent, message_subagent, wait_for_subagents, answer_subagent, send_message, combine_subagent, plan, suggest_note, or --mcp.");
     }
     let rest = &args[1..];
     let mut input = json!({});

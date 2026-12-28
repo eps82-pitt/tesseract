@@ -24,6 +24,7 @@ pub trait Host {
     fn close(&self);
     /// Whether the agent finished its work. For Claude: it gave its final answer and should exit now.
     fn over(&self) -> bool;
+    fn sent_prompt(&self) -> bool { true }
     /// Whether it gave an answer at all. Only Claude can exit without one and call that a success.
     fn answered(&self) -> bool {
         true
