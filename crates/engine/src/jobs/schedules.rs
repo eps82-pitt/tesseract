@@ -284,8 +284,9 @@ impl Engine {
 
     pub(super) async fn tick_plans(self: &Rc<Self>, at: i64) {
         if !self.ready.get() || self.closed.get() || self.stopping.get() { return; }
-        self.disable_plans(|row| self.plan_problem(row));
         self.follow_clock(at);
+        // Only when it is due: an agent that is being updated is missing for a moment.
+        self.disable_plans(|row| if row["next"].as_i64().is_some_and(|next| next <= at) { self.plan_problem(row) } else { None });
         let due: Vec<String> = self.plans.rows.borrow().iter()
             .filter(|row| row["on"] == true && row["next"].as_i64().is_some_and(|next| next <= at))
             .map(|row| text(row, "id").to_string()).collect();
