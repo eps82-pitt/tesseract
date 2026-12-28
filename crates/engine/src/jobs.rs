@@ -195,6 +195,11 @@ fn continuation(store: &Store, id: &str) -> String {
 fn is_own(reply: &str) -> bool {
     reply.starts_with(CONTINUATION) || reply.starts_with(TEAM_ENDED) || reply.starts_with(COPY_ENDED) || reply.starts_with(checks::FIX)
 }
+/// Names who wrote the newest message with this text, when it was not the user.
+fn sent_by(job: &mut Value, said: &str, from: Value) {
+    let sent = job["messages"].as_array_mut().into_iter().flatten().rev().find(|m| m["role"] == "user" && m["text"] == said);
+    if let Some(message) = sent { message["from"] = from; }
+}
 fn id_of(job: &Job) -> String {
     text(&job.borrow(), "id").to_string()
 }
@@ -1358,6 +1363,7 @@ impl Engine {
     fn you_replied(&self, job: &Job, reply: &str) {
         let (at, mut job) = (now(), job.borrow_mut());
         append_message(&mut job, "user", reply, &at);
+        if is_own(reply) { sent_by(&mut job, reply, json!({ "title": "Tesseract" })); }
         add_step(&mut job, json!({ "at": at, "kind": "say", "text": "You replied", "detail": limit(reply), "ok": true }));
     }
     /// Adds a message to a task that is still working.
@@ -2116,7 +2122,7 @@ impl Lead for Engine {
     fn suggest_note(&self, project: &str, args: &Value) -> Value {
         self.suggest(project, args)
     }
-    fn save_plan(&self, job: &Job) {
+    fn save(&self, job: &Job) {
         self.persist(job);
         if let Some(this) = self.me.upgrade() { this.changed(&id_of(job)); }
     }
@@ -2138,11 +2144,18 @@ impl Lead for Engine {
             }
         })
     }
-    fn reply(&self, id: &str, text: &str) -> Later<Value> {
+    fn reply(&self, id: &str, text: &str, from: Value) -> Later<Value> {
         let (me, input) = (self.me.upgrade(), json!({ "id": id, "text": text, "files": [] }));
         Box::pin(async move {
             match me {
-                Some(this) => this.reply(&input).await,
+                Some(this) => {
+                    let result = this.reply(&input).await;
+                    if let Some(job) = this.store.get(js::string(&input["id"])).filter(|_| is_ok(&result)) {
+                        sent_by(&mut job.borrow_mut(), js::string(&input["text"]), from);
+                        this.save(&job);
+                    }
+                    result
+                }
                 None => fail("Tesseract is closing."),
             }
         })

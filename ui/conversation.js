@@ -2,12 +2,26 @@
 
 function conversationMessages(j) {
   const messages = [];
-  function add(role,text,at) {
-    if (typeof text === 'string' && text.trim()) messages.push({role,text,at});
+  const result = j.result?.trim();
+  const name = p => !p ? 'Agent' : [p.agent && agentName(p.agent),p.title].filter(Boolean).join(' · ');
+  const party = job => job && {agent:job.agent,title:job.subagent ? job.title : ''};
+  const starter = j.subagent ? name(party(jobs.get(j.parentId))) : 'You';
+  // The chat may have moved to another agent since.
+  const self = at => name({...party(j),agent:j.sessions?.find(s => s.ended && date(at) <= date(s.ended))?.agent || j.agent});
+  function add(role,text,at,from,to) {
+    if (typeof text !== 'string' || !text.trim()) return;
+    if (role === 'user') from = from ? name(from) : 'You', to = self(at);
+    else if (role === 'agent') from = name(from), to = name(to);
+    else if (role === 'assistant') {
+      from = self(at);
+      // Only its result reaches the agent that started a subagent.
+      to = !j.subagent || text.trim() === result ? starter : '';
+    }
+    messages.push({role,text,at,from,to});
   }
   if (Array.isArray(j.messages)) {
-    for (const {role,text,at} of j.messages) {
-      if (role === 'user' || role === 'assistant' || role === 'system') add(role,text,at);
+    for (const {role,text,at,from,to} of j.messages) {
+      if (['user','assistant','system','agent'].includes(role)) add(role,text,at,from,to);
     }
   } else {
     for (const step of j.steps || []) {
@@ -18,8 +32,7 @@ function conversationMessages(j) {
     }
   }
   messages.sort((a,b) => date(a.at) - date(b.at));
-  if (j.prompt?.trim()) messages.unshift({role:'user',text:j.prompt,at:j.started});
-  const result = j.result?.trim();
+  if (j.prompt?.trim()) messages.unshift({role:'user',text:j.prompt,at:j.started,from:starter,to:self(j.started)});
   if (result && !messages.some(m => m.role === 'assistant' && m.text.trim() === result)) {
     add('assistant',j.result,j.ended || j.lastActivity);
   }
@@ -92,26 +105,27 @@ function buildConversation(root,id) {
     }
   }
 
+  const same = (a,b) => ['role','text','at','from','to'].every(key => a[key] === b[key]);
   function render(rows,searchChanged) {
     const value = input.value.trim();
     const changed = value !== term;
     if (!changed && !searchChanged && rows.length === messages.length &&
-        rows.every((m,i) => m.role === messages[i].role && m.text === messages[i].text && m.at === messages[i].at)) return;
+        rows.every((m,i) => same(m,messages[i]))) return;
     term = value;
     const pattern = term && new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu');
     const firstMatch = !hits.length;
     hits[current]?.classList.remove('current');
     hits = [];
-    rows.forEach(({role,text,at},i) => {
-      const old = messages[i];
+    rows.forEach((row,i) => {
+      const {role,text,at,from,to} = row, old = messages[i];
       const item = list.children[i] || list.appendChild(create('li'));
-      if (changed || !old || old.role !== role || old.text !== text || old.at !== at) {
+      if (changed || !old || !same(old,row)) {
         if (role === 'system') {
           item.replaceChildren(create('small','muted',text));
           item.matchesFound = [];
           return;
         }
-        const author = create('strong','',role === 'user' ? 'You' : 'Agent');
+        const author = create('strong','',from + (to ? ' → ' + to : ''));
         const body = create('div');
         item.replaceChildren(author);
         if (at != null && Number.isFinite(date(at))) {

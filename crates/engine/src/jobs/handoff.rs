@@ -131,7 +131,11 @@ impl Engine {
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             let mut file = options.write(true).create_new(true).open(dir.join("conversation.txt"))?;
             writeln!(file, "user: {first}")?;
-            for m in &messages { writeln!(file, "\n{}: {}", text(m, "role"), text(m, "text"))?; }
+            for m in &messages {
+                let who = |side: &str| format!("{} {}", text(&m[side], "agent"), text(&m[side], "title")).trim().to_string();
+                let sender = if m["role"] == "agent" { format!("{} to {}", who("from"), who("to")) } else { text(m, "role").into() };
+                writeln!(file, "\n{sender}: {}", text(m, "text"))?;
+            }
             if !result.is_empty() && messages.last().is_none_or(|m| m["text"] != result) { writeln!(file, "\nassistant: {result}")?; }
             Ok(())
         };

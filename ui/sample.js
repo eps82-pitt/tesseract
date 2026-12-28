@@ -221,6 +221,16 @@
     member('co-tests','co-qa','worker','Quality assurance','codex','gpt-6-luna','Test alerts across time zones',5,null,12700,'Running the time zone tests');
     member('co-screen','co-qa','worker','Quality assurance','copilot','auto','Check the page with a screen reader',5,2,0,'The browser closed before the check finished.',{status:'failed'});
     member('co-review','co','reviewer','Quality assurance','claude','opus','Review the alert settings',3,1,22400,'One problem: `saveAlerts` ignores a failed request.');
+    const between = (from,to,minutes,text) => {
+      const [a,b] = [from,to].map(id => company.find(j => j.id === id));
+      const party = j => ({id:j.id,agent:j.agent,title:j.subagent ? j.title : ''});
+      // A subagent has its brief and its report as its own prompt and result.
+      for (const j of [a,b].filter(j => a.parentId !== b.id && b.parentId !== a.id || j === company[0])) (j.messages ||= []).push({role:'agent',text,at:ago(minutes),from:party(a),to:party(b)});
+    };
+    between('co','co-back',14,'Fetch the alerts and send a notification for each new one.');
+    between('co-front','co-back',9,'Which field holds the alert level?');
+    between('co-back','co-front',8,'`severity`, from 1 to 4.');
+    between('co-review','co',1,'One problem: `saveAlerts` ignores a failed request.');
     jobs.push(...company);
     jobs.push(job('cut',bot,'claude','Send booking reminders',64,51,'',{status:'stopped',interrupted:true,
       usage:{input:31800,output:2400,costUsd:0.27},steps:[step(63,'read','Read client.py'),step(51,'edit','Added reminders.py')]}));

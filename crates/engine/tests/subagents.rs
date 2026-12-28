@@ -225,12 +225,43 @@ fn agents_of_one_task_can_message_each_other() {
         assert!(steer.contains("4100") && steer.contains("not from the user") && steer.contains(&b.id));
         let job = app.job(&b.id).await;
         assert!(job["steps"].as_array().unwrap().iter().any(|s| text(s, "text").starts_with("Message from Helper (worker") && text(s, "detail").contains("Which port?")));
-        assert!(!job["messages"].to_string().contains("Which port?"));
+        // Both conversations say who asked whom.
+        for id in [&a.id, &b.id] {
+            let job = app.job(id).await;
+            let asked: Vec<_> = job["messages"].as_array().unwrap().iter().filter(|m| text(m, "text").contains("Which port?")).collect();
+            assert_eq!(asked.len(), 1);
+            assert_eq!((text(asked[0], "role"), text(&asked[0]["from"], "id"), text(&asked[0]["to"], "id")), ("agent", a.id.as_str(), b.id.as_str()));
+        }
         // A finished agent stays finished.
         a.child.finish("Done");
         until!(app.status(&a.id).await == "done");
         assert!(text(&send(&b, &a.id, "Thanks", false).await, "error").starts_with("That agent has finished."));
         assert_eq!(app.status(&a.id).await, "done");
+    });
+}
+
+#[test]
+fn the_conversation_names_who_sent_what_to_whom() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let worker = connected(&f, &l.sub("codex").await).await;
+        worker.child.params("turn/start").await;
+        assert_eq!(l.call("message_subagent", json!({ "id": worker.id, "text": "Also the tests" })).await["ok"], true);
+        let inside = app.job(&worker.id).await;
+        let told = inside["messages"].as_array().unwrap().iter().find(|m| m["text"] == "Also the tests").unwrap().clone();
+        assert_eq!((text(&told, "role"), text(&told["from"], "id")), ("user", l.id.as_str()));
+        worker.child.finish("All done");
+        until!(app.status(&worker.id).await == "done");
+        // Asking twice does not repeat the report.
+        for _ in 0..2 { l.call("wait_for_subagents", json!({ "ids": [worker.id] })).await; }
+        let job = app.job(&l.id).await;
+        let between: Vec<_> = job["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "agent")
+            .map(|m| (text(&m["from"], "id"), text(&m["to"], "id"), text(m, "text"))).collect();
+        let (lead, sub) = (l.id.as_str(), worker.id.as_str());
+        assert_eq!(between.len(), 3);
+        assert_eq!((between[0].0, between[0].1), (lead, sub));
+        assert_eq!(between[1..], [(lead, sub, "Also the tests"), (sub, lead, "All done")]);
     });
 }
 

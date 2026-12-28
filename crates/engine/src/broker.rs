@@ -1,6 +1,6 @@
 //! Lets a running task start other agents: a private pipe, one token per task, and the calls behind it.
-use base::{Job, Value, agents::{SUBAGENT_ARG, name, valid_id}, extra::is_extra, fail, is_ok,
-    job::{create_job, limit, short}, js::{self, text, truthy}, json, savings::saved_effort, store::{Store, write_atomic}};
+use base::{Job, Value, agents::{SUBAGENT_ARG, name, valid_id}, conversation::append_message, extra::is_extra, fail, is_ok,
+    job::{create_job, limit, short}, js::{self, now, text, truthy}, json, savings::saved_effort, store::{Store, write_atomic}};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -89,11 +89,11 @@ pub trait Lead {
     /// Answers a permission request, as the user would in the window.
     fn answer(&self, id: &str, request: &Value, choice: &str) -> Value;
     fn suggest_note(&self, project: &str, args: &Value) -> Value;
-    fn save_plan(&self, job: &Job);
+    fn save(&self, job: &Job);
     fn combine(&self, id: &str, discard: bool) -> Pin<Box<dyn Future<Output = Value>>>;
     fn run(&self, job: Job) -> Pin<Box<dyn Future<Output = Value>>>;
-    /// Sends a message, as the user would in the window.
-    fn reply(&self, id: &str, text: &str) -> Pin<Box<dyn Future<Output = Value>>>;
+    /// Sends a message, as the user would in the window. `from` is the agent that wrote it.
+    fn reply(&self, id: &str, text: &str, from: Value) -> Pin<Box<dyn Future<Output = Value>>>;
     /// Passes a message from another agent on to a task that is working.
     fn tell(&self, id: &str, from: &str, text: &str) -> Pin<Box<dyn Future<Output = Value>>>;
 }
@@ -314,6 +314,10 @@ impl Broker {
             return Some(summary);
         }
         let record = self.store.full(id).unwrap_or_else(|| job.clone());
+        if let Some(lead) = self.lead.upgrade().filter(|_| !self.was_reported(id)) {
+            let (parent, said) = (text(&job.borrow(), "parentId").to_string(), limit(text(&record.borrow(), "result")).to_string());
+            self.record(&*lead, &parent, id, &parent, &said);
+        }
         self.reported.borrow_mut().insert(id.into(), Rc::downgrade(&job));
         let record = record.borrow();
         summary["result"] = json!(limit(text(&record, "result")));
@@ -345,7 +349,7 @@ impl Broker {
                     }
                     let Some(plan) = value.as_str().filter(|s| js::len(s) <= 20000 && !s.contains('\0')) else { return fail("Provide a plan of up to 20,000 characters.") };
                     main.borrow_mut()["plan"] = json!({ "text": plan, "at": js::now(), "by": parent_id });
-                    lead.save_plan(&main);
+                    lead.save(&main);
                 }
                 let job = main.borrow();
                 let plan = job.get("plan").cloned().unwrap_or_else(|| json!({ "text": "", "at": null, "by": null }));
@@ -428,6 +432,27 @@ impl Broker {
         id
     }
 
+    /// Who an agent is, as the conversation shows it. A main task has no title here.
+    fn party(&self, id: &str) -> Value {
+        self.store.get(id).map_or(Value::Null, |j| {
+            let j = j.borrow();
+            json!({ "id": id, "agent": j["agent"], "title": if truthy(&j["subagent"]) { text(&j, "title") } else { "" } })
+        })
+    }
+    /// Keeps what one agent sent another in the conversation of a working task.
+    fn record(&self, lead: &dyn Lead, holder: &str, from: &str, to: &str, said: &str) {
+        let Some(job) = self.store.get(holder).filter(|_| lead.is_active(holder) && !said.is_empty()) else { return };
+        let (from, to) = (self.party(from), self.party(to));
+        {
+            let mut job = job.borrow_mut();
+            append_message(&mut job, "agent", said, &now());
+            if let Some(last) = job["messages"].as_array_mut().and_then(|m| m.last_mut()) {
+                js::assign(last, json!({ "from": from, "to": to }));
+            }
+        }
+        lead.save(&job);
+    }
+
     /// A message between any two working agents of one main task. It never wakes a finished one: that would cost a turn nobody asked for.
     async fn send(&self, lead: &dyn Lead, from: &Value, args: &Value) -> Value {
         let (me, to, said) = (text(from, "id"), text(args, "to"), text(args, "text"));
@@ -456,6 +481,7 @@ impl Broker {
         if !is_ok(&result) {
             return result;
         }
+        for holder in [me, to] { self.record(lead, holder, me, to, said); }
         let mut sent = json!({ "to": to, "sent": true });
         if args["waitForReply"] == true {
             let reply = async {
@@ -578,6 +604,7 @@ impl Broker {
         if !is_ok(&result) {
             return result;
         }
+        self.record(lead, parent_id, parent_id, &id, task);
         let child = child.borrow();
         json!({ "ok": true, "result": { "id": id, "agent": agent, "model": child["model"], "effort": child["effort"], "title": child["title"],
             "role": role, "team": team, "status": child["status"], "readOnly": read_only } })
@@ -602,7 +629,9 @@ impl Broker {
         if said.trim().is_empty() || said.contains('\0') || js::len(said) > 100 * 1024 {
             return fail("Provide a message (up to 100 KB).");
         }
-        let result = lead.reply(id, said).await;
+        let me = text(parent, "id");
+        let result = lead.reply(id, said, self.party(me)).await;
+        if is_ok(&result) { self.record(lead, me, me, id, said); }
         if is_ok(&result) { json!({ "ok": true, "result": { "id": id, "status": "running" } }) } else { result }
     }
 

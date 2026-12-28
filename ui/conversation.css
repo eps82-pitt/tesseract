@@ -18,7 +18,7 @@
 #conversation li.found {animation:found 1.6s}
 @keyframes found {from {background:var(--tint)}}
 #conversation details>ol>li+li {border-top:1px solid var(--line)}
-#conversation time {margin-left:8px}
+#conversation time {margin-left:8px; white-space:nowrap}
 #conversation details>ol>li>div {margin-top:3px}
 #conversation details>ol>li>div:not(.markdown) {white-space:pre-wrap; overflow-wrap:anywhere}
 #conversation mark {background:var(--tint); color:var(--attention)}
