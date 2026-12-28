@@ -10,6 +10,7 @@ const settingsView = (() => {
 
   const SECTIONS = [
     { id: 'accounts', label: 'Accounts', icon: 'shield', keywords: 'account login sign in out profile claude codex gemini copilot grok perplexity kimi opencode github oauth key setup guide free models openrouter google ai studio nvidia z.ai kilo sambanova cohere cerebras' },
+    { id: 'library', label: 'Skills and plugins', icon: 'folder', keywords: 'skills plugins connections mcp servers marketplace github share keys tools' },
     { id: 'agents', label: 'Agents', icon: 'sliders', keywords: 'enable disable default model effort permissions read only plan automatic file edits allow everything claude codex copilot gemini grok perplexity kimi opencode subagents instructions usage limit warn warning threshold percent on limit wait ask stop reset save tokens' },
     { id: 'projects', label: 'Projects', icon: 'branch', keywords: 'folder project git branch worktree pattern run command check checks tests default instructions permissions other folders always allowed commands' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', keywords: 'notify alert finished failed needs you limit warning sound quiet hours' },
@@ -1102,6 +1103,7 @@ const settingsView = (() => {
     if (!data) return;
     const renderers = {
       accounts: accountsSection.render,
+      library: panel => libraryView.render(panel, { makeGroup, makeRow, makeButton, makeCheckbox, makeSelect }),
       agents: renderAgents,
       projects: renderProjects,
       notifications: renderNotifications,
@@ -1188,6 +1190,6 @@ const settingsView = (() => {
     open, close, flashSaved, filterPanel, parts: { makeRow, makeSelect, makeCheckbox, makeButton, buildChoiceControl, renderAppearance, save },
     isOpen: () => isOpen,
     isRecording: () => recordingKey != null,
-    refreshIfOpen: () => { if (isOpen && activeSection !== 'accounts' && recordingKey == null && !panelEl.contains(document.activeElement)) renderSection(); }
+    refreshIfOpen: () => { if (isOpen && activeSection !== 'library' && activeSection !== 'accounts' && recordingKey == null && !panelEl.contains(document.activeElement)) renderSection(); }
   };
 })();

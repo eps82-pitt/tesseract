@@ -1,0 +1,154 @@
+//! Skills, plugins and connections, from the page to the agent.
+mod common;
+use common::*;
+
+const SECRET: &str = "hidden-connection-123";
+const AGENTS: [(&str, &str); 5] = [("claude", "opus"), ("codex", "default"), ("gemini", "gemini-x"), ("copilot", "auto"), ("opencode", "maker/open-1")];
+
+/// Ends the turn, so that the next task can start.
+fn end(child: &Child, said: &str) {
+    if child.name != "claude" {
+        return child.finish(said);
+    }
+    child.send(json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": said }] } }));
+    child.send(json!({ "type": "result", "result": said }));
+    child.exit(0);
+}
+/// Whether any file below this folder holds the text.
+fn on_disk(folder: &std::path::Path, said: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).find_map(|path| {
+        if path.is_dir() { return on_disk(&path, said) }
+        std::fs::read(&path).is_ok_and(|data| data.windows(said.len()).any(|part| part == said.as_bytes())).then_some(path)
+    })
+}
+
+#[test]
+fn connections_reach_agents_that_can_write_and_their_keys_go_nowhere_else() {
+    run(|f| async move {
+        f.models();
+        let app = f.open();
+        app.save(json!({ "enabledAgents": ["claude", "codex", "gemini", "copilot", "opencode"] })).await;
+        for row in [json!({ "action": "save", "name": "files", "kind": "program", "command": "files.exe", "args": ["--all"], "env": { "KEY": SECRET } }),
+            json!({ "action": "save", "name": "docs", "kind": "web", "url": "https://example.org/mcp", "headers": { "Authorization": SECRET } })] {
+            let result = app.one("connectionAction", row).await;
+            assert_eq!(result["ok"], true, "{result}");
+            assert!(!result.to_string().contains(SECRET));
+        }
+        assert!(!app.call("library", &[]).await.to_string().contains(SECRET));
+        for (agent, model) in AGENTS {
+            for subagents in [false, true] {
+                let id = app.start(json!({ "agent": agent, "model": model, "subagents": subagents })).await;
+                let child = f.child(&id).await;
+                child.prompt().await;
+                assert!(!child.line().contains(SECRET), "{agent}");
+                // None of them may be used without asking.
+                assert!(!child.line().contains("files") || agent == "claude" && !child.line().contains("mcp__files"));
+                match agent {
+                    "claude" => {
+                        let at = child.args.iter().position(|a| a == "--mcp-config").unwrap();
+                        let servers: Value = serde_json::from_str(&std::fs::read_to_string(&child.args[at + 1]).unwrap()).unwrap();
+                        let servers = &servers["mcpServers"];
+                        assert_eq!(servers["files"], json!({ "command": "files.exe", "args": ["--all"], "env": { "KEY": "${MC_CONNECTION_1}" } }));
+                        assert_eq!(servers["docs"]["headers"], json!({ "Authorization": "${MC_CONNECTION_2}" }));
+                        assert_eq!(servers["tesseract"].is_object(), subagents);
+                        assert_eq!((child.env("MC_CONNECTION_1"), child.env("MC_CONNECTION_2")), (SECRET, SECRET));
+                    }
+                    "codex" => {
+                        let config = child.params("thread/start").await["config"].take();
+                        assert_eq!(config["mcp_servers.files"]["env"]["KEY"], SECRET);
+                        assert_eq!(config["mcp_servers.docs"]["env_http_headers"]["Authorization"], "MC_CONNECTION_2");
+                    }
+                    _ => {
+                        let servers = child.params("session/new").await["mcpServers"].take();
+                        let names: Vec<&str> = servers.as_array().unwrap().iter().map(|s| text(s, "name")).filter(|n| *n != "tesseract").collect();
+                        // This Copilot said that it cannot reach web addresses.
+                        assert_eq!(names, if agent == "copilot" { vec!["files"] } else { vec!["files", "docs"] });
+                        assert_eq!(servers.as_array().unwrap().iter().any(|s| s["name"] == "tesseract"), subagents);
+                    }
+                }
+                end(&child, &format!("It is {SECRET}"));
+                until!(app.status(&id).await == "needs-you" || app.status(&id).await == "done");
+                let job = app.job(&id).await.to_string();
+                assert!(!job.contains(SECRET) && job.contains("It is [redacted]"), "{agent}: {job}");
+            }
+        }
+        app.save(json!({ "claudeMode": "plan", "codexMode": "read-only", "geminiMode": "plan", "copilotEdits": false, "opencodeMode": "read-only" })).await;
+        for (agent, model) in AGENTS {
+            let id = app.start(json!({ "agent": agent, "model": model, "subagents": false })).await;
+            let child = f.child(&id).await;
+            child.prompt().await;
+            assert!(!json!(*child.rows.borrow()).to_string().contains("files.exe") && !child.line().contains("--mcp-config"), "{agent}");
+            assert_eq!((child.env("MC_CONNECTION_1"), child.env("MC_CONNECTION_2")), ("", ""));
+            end(&child, "Done");
+        }
+        assert_eq!(on_disk(&f.data, SECRET), None);
+        assert!(f.updates.borrow().iter().all(|u| !u.to_string().contains(SECRET)));
+    });
+}
+
+#[test]
+fn a_skill_is_asked_for_the_way_each_agent_expects() {
+    run(|f| async move {
+        f.models();
+        let file = path(&f.write(".agents/skills/review/SKILL.md", "Look closely."));
+        let app = f.open();
+        app.save(json!({ "enabledAgents": ["claude", "codex", "gemini", "copilot", "opencode"], "instructions": "Be brief" })).await;
+        let skills = app.one("skillAction", json!({ "action": "list" })).await["skills"].take();
+        assert_eq!((&skills[0]["name"], &skills[0]["on"]), (&json!("review"), &json!(true)));
+        for (agent, model) in AGENTS {
+            let id = app.start(json!({ "agent": agent, "model": model, "prompt": "/review the parser", "subagents": false })).await;
+            let child = f.child(&id).await;
+            let said = child.prompt().await;
+            assert!(said.contains("Be brief") && said.contains("the parser"), "{agent}: {said}");
+            match agent {
+                "claude" => assert!(said.starts_with("/review "), "{said}"),
+                "codex" => {
+                    assert!(said.contains("\n$review the parser"), "{said}");
+                    let input = child.params("turn/start").await["input"].take();
+                    assert_eq!(input[1], json!({ "type": "skill", "name": "review", "path": file }));
+                }
+                _ => assert!(said.contains(&format!("Use the skill in {file}\nthe parser")), "{said}"),
+            }
+            assert_eq!(app.job(&id).await["prompt"], "/review the parser", "The user sees their own words");
+            if agent != "gemini" {
+                end(&child, "Done");
+            }
+        }
+        // Gemini asks before it reads outside the project, but not for a skill.
+        let gemini = f.children.borrow().iter().find(|c| c.name == "agy" && !c.rows.borrow().is_empty()).cloned().unwrap();
+        let read = |file: &str| gemini.ask_tool(json!({ "kind": "read", "name": "read_file", "title": "Read", "rawInput": { "Path": file } }));
+        assert!(gemini.answer(read(&file)).await);
+        let other = read(&path(&f.write(".agents/secret.txt", "x")));
+        let escape = read(&file.replace("SKILL.md", r"..\..\secret.txt"));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!([other, escape].iter().all(|id| gemini.answered(*id).is_none_or(|a| a["outcome"]["optionId"] != "yes")));
+
+        // Off: the words stay what the user wrote.
+        let off = app.one("skillAction", json!({ "action": "off", "name": "review" })).await;
+        assert_eq!((&off["ok"], &off["skills"][0]["on"]), (&json!(true), &json!(false)), "{off}");
+        let id = app.start(json!({ "agent": "codex", "model": "default", "prompt": "/review the parser", "subagents": false })).await;
+        assert!(f.child(&id).await.prompt().await.contains("/review the parser"));
+    });
+}
+
+#[test]
+fn plugins_of_every_agent_are_listed_and_changed_by_their_own_tool() {
+    run(|f| async move {
+        let listed = json!([{ "id": "tools@team", "enabled": true }]).to_string();
+        for (tool, said) in [("claude", listed.clone()), ("codex", json!({ "installed": [{ "pluginId": "tools@team", "enabled": true }] }).to_string()), ("agy", "[]".into())] {
+            f.answers(tool, json!({ "plugin list": said, "plugin disable": "" }));
+        }
+        let app = f.open();
+        let plugins = app.call("library", &[]).await["plugins"].take();
+        let found: Vec<(&str, usize)> = plugins.as_array().unwrap().iter().map(|p| (text(p, "agent"), p["items"].as_array().map_or(9, Vec::len))).collect();
+        assert_eq!(found, [("claude", 1), ("codex", 1), ("gemini", 0), ("copilot", 9)]);
+        assert_eq!((&plugins[0]["items"][0]["switch"], &plugins[1]["items"][0]["switch"]), (&json!(true), &json!(false)));
+        assert_eq!(app.one("pluginAction", json!({ "action": "disable", "agent": "claude", "name": "tools@team" })).await["plugins"]["agent"], "claude");
+        assert!(f.asked().contains("claude plugin disable tools@team"));
+        for wrong in [json!({ "action": "disable", "agent": "codex", "name": "tools@team" }), json!({ "action": "remove", "agent": "claude", "name": "--all" }),
+            json!({ "action": "add", "agent": "claude", "source": "../x" }), json!({ "action": "add", "agent": "grok", "source": "a@b" })] {
+            assert_eq!(app.one("pluginAction", wrong).await["ok"], false);
+        }
+        assert!(!f.asked().contains("--all") && !f.asked().contains("install"));
+    });
+}

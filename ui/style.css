@@ -818,6 +818,25 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 .risk-note { color:var(--attention); font-weight:600 }
 .char-count { font-size:var(--sm); color:var(--subtle); justify-self:end; font-variant-numeric:tabular-nums }
 
+/* Skills, plugins and connections */
+.library-wait {padding:4px 0 12px}
+.library-item {display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap; justify-self:stretch}
+.library-item>strong {margin-right:auto; font-size:var(--mid)}
+.library-item>:is(small,details) {flex-basis:100%}
+.library-item>small:empty,.library-added:empty,.library-form>.error:empty {display:none}
+.library-text {white-space:pre-wrap; overflow-wrap:anywhere; max-height:280px; overflow:auto; font-size:var(--sm); margin:8px 0 0; padding:10px; border-radius:8px; background:var(--field)}
+.library-agent {display:flex; align-items:center; gap:4px; font-size:var(--mid)}
+.library-inside,.library-added {flex-basis:100%}
+.library-inside>.settings-row-ctrl {padding-top:8px}
+.library-form>:is(input,textarea,select),.library-key input {background:var(--field); border:1px solid var(--edge); border-radius:8px; padding:6px 10px; font-size:var(--mid); color:var(--text)}
+.library-form>:is(input,textarea),.library-keys {width:min(460px,100%)}
+.library-form>textarea {min-height:70px; resize:vertical}
+.library-form>[hidden] {display:none}
+.library-keys {display:grid; gap:6px}
+.library-keys:empty {display:none}
+.library-key {display:flex; gap:6px; align-items:center}
+.library-key input {flex:1; min-width:0}
+
 /* Account rows */
 .account-card {
   padding:14px 0; display:grid; gap:10px;

@@ -20,7 +20,7 @@ if (!job || job === 'usage') {
   const update = update => send({ method: 'session/update', params: { sessionId: thread, update } })
   const notify = (method, params) => send({ method, params: { threadId: thread, turnId: 'turn', ...params } })
   const replies = {
-    initialize: () => ({ authMethods: [{ id: 'cached_token' }], agentCapabilities: { sessionCapabilities: { resume: {} } } }),
+    initialize: () => ({ authMethods: [{ id: 'cached_token' }], agentCapabilities: { sessionCapabilities: { resume: {} }, mcpCapabilities: { http: name !== 'copilot' } } }),
     'thread/start': () => ({ thread: { id: thread } }),
     'thread/resume': params => ({ thread: { id: thread = params.threadId } }),
     'turn/start': () => ({ turn: { id: 'turn' } }),

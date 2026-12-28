@@ -44,7 +44,7 @@ pub fn fetch() -> Fetch {
     Rc::new(|request| Box::pin(async move { off_thread(move || get(request)).await? }))
 }
 
-fn get(request: Request) -> Result<Response, String> {
+pub(crate) fn get(request: Request) -> Result<Response, String> {
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     let mut config = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(request.timeout)).http_status_as_error(false);
     if request.private {

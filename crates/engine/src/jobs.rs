@@ -30,6 +30,7 @@ mod teams;
 mod notes;
 mod handoff;
 mod next;
+mod library;
 
 /// What the window offers the engine.
 pub struct Hooks {
@@ -62,7 +63,9 @@ pub struct Options {
 }
 
 /// Every bridge method with its number of arguments. `attach` travels apart, because it carries a file.
-const ARGUMENTS: [(&str, usize); 55] = [("notes", 1), ("saveNotes", 1), ("cancelNext", 1), ("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
+const ARGUMENTS: [(&str, usize); 59] = [
+    ("library", 0), ("skillAction", 1), ("pluginAction", 1), ("connectionAction", 1), ("notes", 1), ("saveNotes", 1), ("cancelNext", 1),
+    ("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
     ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
     ("termInput", 1), ("termResize", 1), ("termClose", 1), ("terminals", 0), ("files", 1), ("readFile", 2), ("writeFile", 1),
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
@@ -107,6 +110,8 @@ struct Waiting {
 }
 
 pub struct Engine {
+    /// One skill is changed at a time.
+    skill_busy: Cell<bool>,
     me: Weak<Engine>,
     home: PathBuf,
     data: PathBuf,
@@ -275,7 +280,7 @@ impl Engine {
             value: { let config = config.clone(); Rc::new(move |key| config.get(key)) } });
         let attachments = Attachments::new(&data, hooks.pick_files.clone());
         let engine = Rc::new_cyclic(|me| Engine {
-            me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
+            skill_busy: Cell::new(false), me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
             config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), copy_lock: Default::default(), checks: Default::default(), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
             active: Default::default(), queued: Default::default(), send_after: Default::default(), early: Default::default(), generations: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
@@ -907,9 +912,12 @@ impl Engine {
 
     /// What the agent is told, around the user's own words.
     fn full_prompt(&self, row: &Value, reply: Option<&str>, options: &Value, subagents: bool) -> String {
+        self.with_skill(text(row, "agent"), reply.unwrap_or(text(row, "prompt")), |said| self.wrap_prompt(row, said, reply, options, subagents))
+    }
+    fn wrap_prompt(&self, row: &Value, said: &str, reply: Option<&str>, options: &Value, subagents: bool) -> String {
         let (agent, own) = (text(row, "agent"), text(row, "prompt"));
         let first = reply.is_none();
-        let mut prompt = reply.unwrap_or(own).to_string();
+        let mut prompt = said.to_string();
         if first && let Some(command) = self.check_command(row) {
             prompt = format!("The app will run this check after your changes: {command}\nNever weaken the check or tests.\n\n{prompt}");
         }
@@ -1028,6 +1036,8 @@ impl Engine {
             options["claudeSettings"] = json!(rules.to_string_lossy());
         }
         let (model, effort) = if legacy { ("", "") } else { (text(&row, "model"), text(&row, "effort")) };
+        let mut talk_settings = agents::talk_settings(&agent, &options, model, effort);
+        let connection_secrets = self.add_connections(&row, &mut env, &mut tool, &mut talk_settings)?;
         let session = if fresh.is_some() { None } else { self.store.session(&id) };
         let mut folder = files.first().and_then(|f| f.path.parent()).map(|p| p.to_string_lossy().into_owned());
         if let Some(old) = &fresh {
@@ -1081,7 +1091,7 @@ impl Engine {
         self.persist(job);
         self.task_changed(job);
 
-        let secrets: Vec<String> = keyed.into_iter().map(|k| k.key).chain([token.clone()]).filter(|s| !s.is_empty()).collect();
+        let secrets: Vec<String> = keyed.into_iter().map(|k| k.key).chain(connection_secrets).chain([token.clone()]).filter(|s| !s.is_empty()).collect();
         let sanitize: Option<Rc<dyn Fn(&str) -> String>> = (!secrets.is_empty())
             .then(|| Rc::new(move |t: &str| secrets.iter().fold(t.to_string(), |t, s| t.replace(s.as_str(), "[redacted]"))) as _);
         let show: Rc<dyn Fn(Value)> = {
@@ -1112,7 +1122,7 @@ impl Engine {
             Approvals::new(ApprovalOptions { stdin: child.stdin.clone(), read_only, copy_of: if in_copy { project.clone() } else { String::new() }, show,
                 blocked: Rc::new(move |call| if let Some(parser) = parser.get().and_then(Weak::upgrade) { parser.blocked(call) }), wait: None, grace: None })
         } else {
-            self.talk(&row, &proc, &child, cwd, session, server, show, read_only, &options, agents::talk_settings(&agent, &options, model, effort))
+            self.talk(&row, &proc, &child, cwd, session, server, show, read_only, &options, talk_settings)
         };
         let _ = proc.host.set(host.clone());
         let stream = Parser::new(job.clone(), self.events(job, &id, &agent, host.clone(), sanitize.clone()));
@@ -1129,13 +1139,14 @@ impl Engine {
         show: Rc<dyn Fn(Value)>, read_only: bool, options: &Value, settings: Value) -> Rc<dyn Host> {
         let (agent, project) = (text(row, "agent").to_string(), text(row, "project").to_string());
         let (task, home) = ((truthy(&row["subagent"])).then(|| text(row, "prompt").to_string()), self.home.to_string_lossy().into_owned());
-        let (config, me) = (self.config.clone(), self.me.clone());
+        let (config, me, skills) = (self.config.clone(), self.me.clone(), self.me.clone());
         let (rules_for, save_for) = ((project.clone(), agent.clone()), (project, agent.clone()));
         let (pid, env) = (proc.pid.get(), self.env.clone());
         Talk::new(TalkOptions {
             name: agents::name(&agent).unwrap_or("").into(), agent, stdin: child.stdin.clone(), cwd, session, server: (!server.is_null()).then_some(server), read_only, show, settings,
             everything: truthy(&options["everything"]),
-            can_read_instruction: Some(Box::new(move |file| task.as_ref().is_some_and(|t| t.contains(file)) && imported_instruction(&home, file))),
+            can_read_instruction: Some(Box::new(move |file| task.as_ref().is_some_and(|t| t.contains(file)) && imported_instruction(&home, file)
+                || skills.upgrade().is_some_and(|e| e.is_skill_file(file)))),
             rules: Box::new(move || saved_commands(&config, &rules_for.0).iter().filter(|r| text(r, "agent") == rules_for.1).map(|r| text(r, "command").to_string()).collect()),
             save_rule: Box::new(move |command| me.upgrade().map_or_else(|| fail("Tesseract is closing."), |e| e.save_command(&save_for.0, &save_for.1, command))),
             stop: Box::new(move || { let env = env.clone(); spawn_local(async move { kill_tree(pid, &env).await }); }),
@@ -1332,7 +1343,8 @@ impl Engine {
         };
         let (send, receive) = tokio::sync::oneshot::channel();
         let remind = from.is_none() && !proc.subagent && proc.job.borrow()["subagents"] == true;
-        let body = if remind { format!("{REMINDER}\n\n{message}") } else { message.to_string() };
+        let agent = text(&proc.job.borrow(), "agent").to_string();
+        let body = self.with_skill(&agent, message, |said| if remind { format!("{REMINDER}\n\n{said}") } else { said.into() });
         host.say(&(body + &attached_files(&files)), &file_values(&files), Box::new(move |result| { let _ = send.send(result); }));
         self.broker().end_waits(&id_of(&proc.job));
         let result = receive.await.unwrap_or_else(|_| fail("The task ended before this message arrived."));
@@ -1846,7 +1858,12 @@ impl Engine {
             "newBranch" => self.git.new_branch(input).await,
             "closeNow" => (self.hooks.close_now)(),
             "accounts" => json!(self.services.accounts().await),
-            "accountAction" => self.services.account_action(input),
+            "accountAction" => {
+                let result = self.services.account_action(input);
+                if input["agent"] == "claude" && is_ok(&result) { self.skills().link_accounts().await; }
+                result
+            }
+            "library" | "skillAction" | "pluginAction" | "connectionAction" => Box::pin(self.library_call(method, input)).await,
             "freeModels" => self.services.free_models(input).await,
             "projectSettings" if !self.config.has_project(project) => fail(CHOOSE_PROJECT),
             "projectSettings" if !input["values"].is_object() => fail("Choose project settings."),
