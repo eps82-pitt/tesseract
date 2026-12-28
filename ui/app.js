@@ -19,6 +19,7 @@ function storage(key, value) {
 
 // Only fixed, local shapes enter the icons.
 const paths = {
+  clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3 2',
   sidebar:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16',
   plus:'M5 12h14M12 5v14',
   dots:'M5 12h.3M12 12h.3M19 12h.3',

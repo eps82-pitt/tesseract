@@ -1,0 +1,18 @@
+#planned-panel,#plan-editor,#compare-picker {max-height:85vh}
+#planned-panel header,#compare-panel header {display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0; border:0; max-height:none; overflow:visible}
+#planned-panel h2,#compare-panel h2 {margin:0}
+#planned-panel article,#compare-columns article {border:1px solid var(--edge); border-radius:8px; padding:12px; min-width:0}
+#planned-panel article + article {margin-top:8px}
+#plan-editor form,#compare-picker form {display:grid; gap:12px}
+#plan-editor label:has(input[type=checkbox]) {display:flex; align-items:center}
+#plan-editor textarea {width:100%; min-height:5em; border:1px solid var(--edge); border-radius:6px; padding:8px; background:var(--field); color:inherit}
+#plan-editor textarea:focus-visible {outline:none!important; border-color:var(--muted)}
+#compare-panel {width:min(880px,calc(100vw - 32px)); max-height:85vh}
+#compare-columns {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:12px}
+#compare-columns article {overflow-wrap:anywhere}
+#compare-columns h3 {margin-top:0}
+#compare-columns .compare-answer {white-space:pre-wrap}
+#compare-columns pre {white-space:pre-wrap; max-height:13em; overflow:auto}
+@media (max-width:560px) {#compare-columns {grid-template-columns:1fr}}
+.plan-model {display:flex; align-items:end; gap:12px}
+.plan-model label {flex:1}

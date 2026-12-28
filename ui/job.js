@@ -320,6 +320,7 @@ resolveButton.onclick = async () => {
   if (sent && selected === j.id) resolveButton.hidden = true;
 };
 async function updateWorktree(j) {
+  $('#compare-results').hidden = !j?.compare;
   const bar = $('#worktree-bar');
   if (!j?.worktree || !j.folder) {
     bar.hidden = true;
@@ -487,7 +488,8 @@ const isActive = j => j.status === 'running' || j.status === 'queued';
 const copyLabel = j => j.copy?.state !== 'open' ? '' : isActive(j) ? 'Own copy' : 'Not combined';
 let copyDone = null;
 function showCopy(j) {
-  const label = copyLabel(j);
+  // A comparison copy is kept or discarded in Compare results.
+  const label = j.compare ? j.copy?.state === 'open' ? 'Comparison copy' : '' : copyLabel(j);
   if (isActive(j)) copyDone = null;
   const state = label || {combined:'Combined',discarded:'Discarded'}[j.copy?.state] || '';
   $('#copy').hidden = !state;

@@ -325,7 +325,7 @@
     }, 9000));
   }
 
-  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach|settings(?:-accounts|-agents|-usage|-projects|-notifications|-appearance|-terminal|-shortcuts|-history)?|worktree|limit|team)\b/)?.[1];
+  const preview = variant.match(/-(usage|models|files|search|changes|terminal|attach|settings(?:-accounts|-agents|-usage|-projects|-notifications|-appearance|-terminal|-shortcuts|-history)?|worktree|limit|team|planned|compare)\b/)?.[1];
   if (preview && !empty) settings.modelByProject[well] = {agent:'claude',model:'sonnet',effort:'high'};
   const repositories = new Map(), shellsMap = new Map(), copies = new Map();
   const success = {ok:true};
@@ -406,6 +406,33 @@
   const projectNotes = new Map([[well,{text:'Run npm test before merging.',suggested:['Weather fixtures use UTC.']}]]);
   const sendAfter = new Set();
   let previewPage, previewTimer;
+  const plans = empty ? [] : [
+    {id:'plan-weekly',project:well,agent:'codex',model:'gpt-6.2-sol',effort:'',subagents:false,readOnly:false,
+      prompt:'Run the search tests and summarize any failures.',when:{kind:'weekly',day:0,time:'09:00'},
+      on:true,last:Date.now()-5*86400000,next:Date.now()+2*86400000},
+    {id:'plan-daily',project:town,agent:'claude',model:'sonnet',effort:'',subagents:false,readOnly:true,
+      prompt:'Review recent changes for slow scene loads.',when:{kind:'weekdays',time:'17:30'},on:false}
+  ];
+  const comparisonChanges = new Map();
+  function sampleCopy(j,peer,group) {
+    j.compare = group;
+    j.comparePeer = peer.id;
+    j.folder = 'demo-worktrees/' + j.id;
+    j.copy = {folder:j.project,path:j.folder,state:'open'};
+    comparisonChanges.set(j.folder,[]);
+  }
+  if (!empty && (!variant || variant.includes('-compare'))) {
+    const prompt = 'Keep Explore search filters on reload';
+    const a = job('compare-codex',well,'codex',prompt,18,12,'Saved filters in the URL and added a reload test.',
+      {usage:{input:10520,output:1240},check:{state:'passed',command:'npm test',output:'18 tests passed.'}});
+    const b = job('compare-claude',well,'claude',prompt,18,10,'Saved filters locally. Storage errors fall back to the default filters.',
+      {usage:{input:13290,output:1560},check:{state:'passed',command:'npm test',output:'17 tests passed.'}});
+    sampleCopy(a,b,'compare-demo');
+    sampleCopy(b,a,'compare-demo');
+    comparisonChanges.set(a.folder,[files[0],files[2]]);
+    comparisonChanges.set(b.folder,[files[0]]);
+    jobs.push(a,b);
+  }
   const sample = {
     async notes(project) {
       return {ok:true,text:'',suggested:[],...structuredClone(projectNotes.get(project))};
@@ -451,6 +478,8 @@
     selected: empty || preview || variant.includes('-home') ? null : lead.id,
     sampleView: preview,
     async showPreview() {
+      if (preview === 'planned') return $('#planned').click();
+      if (preview === 'compare') { openTask('compare-codex'); return comparison.open('compare-codex'); }
       if (preview === 'worktree') return openTask('wt-task');
       if (preview === 'limit') return openTask('limit-hit');
       if (preview === 'team') return switchView('team');
@@ -485,15 +514,81 @@
         packaged:false, usage:{today,limits}});
     },
     async job(id) { return structuredClone(find(id) || null); },
-    async start({project,agent,model,effort = '',prompt,files = [],subagents = false,confirmed = false}) {
+    async schedules() {
+      for (const plan of plans) {
+        if (!projects.some(p => p.path === plan.project)) {
+          Object.assign(plan,{on:false,next:null,reason:'The project was removed.'});
+        } else if (!settings.enabledAgents.includes(plan.agent)) {
+          Object.assign(plan,{on:false,next:null,reason:'The agent is disabled.'});
+        }
+      }
+      return {ok:true,schedules:structuredClone(plans)};
+    },
+    async scheduleAction(input) {
+      const index = plans.findIndex(plan => plan.id === input.id), plan = plans[index];
+      if (input.action === 'save') {
+        if (!input.prompt?.trim() || !input.when?.time) return fail('Enter a task and choose a time.');
+        const next = input.when.kind === 'once' ? new Date(input.when.date + 'T' + input.when.time).getTime() : Date.now()+86400000;
+        if (!Number.isFinite(next) || next <= Date.now()) return fail('Choose a time in the future.');
+        const saved = {...input,id:plan?.id || 'plan-' + ++serial,on:true,next,reason:null};
+        if (plan) plans[index] = saved;
+        else plans.push(saved);
+      } else if (!plan) return fail('This plan is gone.');
+      else if (input.action === 'remove') plans.splice(index,1);
+      else if (input.action === 'switch') {
+        plan.on = !plan.on;
+        plan.next = plan.on ? Date.now()+86400000 : null;
+      } else if (input.action === 'runNow') {
+        if (jobs.some(j => j.schedule === plan.id && ['running','queued'].includes(j.status))) return fail('This plan already has a task running.');
+        plan.last = Date.now();
+        const result = await sample.start({...plan,scheduleId:plan.id});
+        if (!result.ok) return result;
+      } else return fail('Choose a plan action.');
+      return sample.schedules();
+    },
+    async compareAction({id,action,confirmed}) {
+      const j = find(id), other = find(j?.comparePeer);
+      if (!other || j.copy?.state !== 'open') return fail('Choose an open comparison copy.');
+      if ([j,other].some(job => ['running','queued'].includes(job.status))) return fail('Wait for both tasks to finish.');
+      if (action === 'keep') {
+        if (other.copy.state === 'combined') return fail('You already kept the other result.');
+        j.copy.state = 'combined';
+        for (const change of comparisonChanges.get(j.folder) || []) {
+          const projectRepo = repo(j.project);
+          projectRepo.changes = [change,...projectRepo.changes.filter(f => f.path !== change.path)];
+        }
+      } else if (action === 'discard' && confirmed) j.copy.state = 'discarded';
+      else return fail('Confirm that you want to discard the copy.');
+      j.canReply = false;
+      emit(j);
+      return {ok:true,conflicts:[],ignored:[]};
+    },
+    async start({project,agent,model,effort = '',prompt,files = [],subagents = false,confirmed = false,compare,readOnly,scheduleId}) {
       if (!settings.enabledAgents.includes(agent)) return fail('That agent is disabled.');
       const item = agents.find(a => a.available && a.id === agent)?.models.find(m => m.id === model);
       if (!projects.some(p => p.path === project) || !item || (effort && !item.efforts.includes(effort)) || !prompt.trim()) return {ok:false,error:'Check the project, model, effort and task.'};
-      if ((settings.projects[project]?.branchPerTask ?? settings.branchPerTask) && !confirmed && repo(project).changes.length) {
+      const branch = settings.projects[project]?.branchPerTask ?? settings.branchPerTask;
+      if (compare && branch) return fail('Turn off Branch per task to compare two agents.');
+      if (compare && readOnly) return fail('Compare is unavailable for read-only tasks.');
+      if (branch && !confirmed && repo(project).changes.length) {
         return {ok:false,needsConfirm:true,error:'Uncommitted changes in the main folder will not be carried over.'};
       }
       const j = job(String(++serial),project,agent,prompt.split('\n')[0].slice(0,80),0,null,'',{prompt:attached(prompt,files),model,effort,subagents:!!subagents,steps:[]});
+      if (scheduleId) j.schedule = scheduleId;
       settings.subagentsByProject[project] = !!subagents;
+      if (compare) {
+        if (!agents.some(a => a.id === compare.agent && a.models.some(m => m.id === compare.model))) return fail('Choose a valid second model.');
+        const other = job(String(++serial),project,compare.agent,j.title,0,null,'',
+          {prompt:j.prompt,model:compare.model,effort:compare.effort,subagents:!!subagents,steps:[]});
+        const group = 'comparison-' + j.id;
+        sampleCopy(j,other,group);
+        sampleCopy(other,j,group);
+        jobs.unshift(j,other);
+        other.status = 'queued';
+        schedule(j);
+        schedule(other);
+        return {ok:true,id:j.id,compare:group,ids:[j.id,other.id]};
+      }
       jobs.unshift(j);
       return schedule(j);
     },
@@ -583,7 +678,7 @@
     },
     async changes(path) {
       const r = repo(path);
-      return {isGit:true,branch:r.branch,files:r.changes.map(({patch,...f}) => f)};
+      return {isGit:true,branch:r.branch,files:(comparisonChanges.get(path) || r.changes).map(({patch,...f}) => f)};
     },
     async gitState(project) {
       const {ahead,remote,branch,upstream} = repo(project);
@@ -657,7 +752,7 @@
       return success;
     },
     async diff(path,file) {
-      const f = repo(path).changes.find(f => f.path === file);
+      const f = (comparisonChanges.get(path) || repo(path).changes).find(f => f.path === file);
       return {text:f ? diffOf(file,f.patch) : ''};
     },
     async terminals() { return structuredClone([...shellsMap.values()]); },

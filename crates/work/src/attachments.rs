@@ -123,6 +123,18 @@ impl Attachments {
         }).collect()
     }
 
+    /// Give the second task its own copies, since sending consumes the attachment IDs.
+    pub async fn duplicate(&self, ids: &Value) -> Result<Value, String> {
+        let mut copies = Vec::new();
+        for file in self.resolve(ids)? {
+            let data = tokio::fs::read(&file.path).await.map_err(|_| "Could not read the attachment.")?;
+            let result = self.attach(&file.name, &data);
+            if !is_ok(&result) { return Err(string(&result["error"]).into()); }
+            copies.push(result["file"]["id"].clone());
+        }
+        Ok(json!(copies))
+    }
+
     /// Moves the copies to a folder of their message, so an agent sees only the files sent to it.
     pub fn move_to(&self, files: Vec<Attached>, message: &str) -> std::io::Result<Vec<Attached>> {
         if files.is_empty() {

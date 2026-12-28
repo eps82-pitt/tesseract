@@ -359,12 +359,16 @@ impl Store {
     fn ended(&self) -> Vec<(String, String)> {
         let all = self.all();
         let parents: HashMap<String, String> = all.iter().map(|j| j.borrow()).map(|j| (text(&j, "id").into(), text(&j, "parentId").into())).collect();
+        let comparisons: HashMap<String, String> = all.iter().filter_map(|job| {
+            let row = job.borrow();
+            Some((text(&row, "id").into(), row["compare"].as_str()?.into()))
+        }).collect();
         let top = |id: &str| {
             let (mut id, mut seen) = (id, HashSet::from([id]));
             while let Some((next, _)) = parents.get(id).and_then(|p| parents.get_key_value(p)).filter(|(next, _)| seen.insert(next.as_str())) {
                 id = next;
             }
-            id.to_string()
+            comparisons.get(id).cloned().unwrap_or_else(|| id.to_string())
         };
         let busy: HashSet<String> = all.iter().map(|j| j.borrow()).filter(|j| !ENDED.contains(&text(j, "status")) || pending_copy(j) || self.checking.borrow().contains(text(j, "id")))
             .map(|j| top(text(&j, "id"))).collect();
