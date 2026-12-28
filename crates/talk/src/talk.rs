@@ -8,7 +8,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-const OWN_TOOLS: [&str; 8] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan"];
+const OWN_TOOLS: [&str; 9] = ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan", "suggest_note"];
 const UNREADABLE: &str = "Could not read an attached image. Attach it again.";
 const NOT_READY: &str = "The agent is still starting. Send this again in a moment.";
 const BAD_KEY: &str = "Perplexity did not accept the API key. Check it under Settings > Accounts.";
@@ -111,6 +111,7 @@ struct Line {
     /// Commands the user always allowed that could not be saved.
     unsaved: RefCell<HashSet<String>>,
     waiting: RefCell<Vec<Once>>,
+    sent: Cell<bool>,
     last: Cell<i64>,
     rows: RefCell<Vec<Value>>,
     over: Cell<bool>,
@@ -126,6 +127,7 @@ impl Line {
         self.options.stdin.write(&format!("{whole}\n"));
     }
     fn call(&self, method: &str, params: Value, done: impl FnOnce(&Value, &Value) + 'static) {
+        if matches!(method, "turn/start" | "session/prompt") { self.sent.set(true); }
         let id = self.last.get() + 1;
         self.last.set(id);
         self.calls.borrow_mut().insert(id, Box::new(done));
@@ -305,6 +307,9 @@ impl Protocol for Codex {
                 self.line.emit(json!({ "type": "context", "used": params["tokenUsage"]["last"]["totalTokens"], "size": params["tokenUsage"]["modelContextWindow"] }));
             }
             "item/started" | "item/completed" => {
+                if method == "item/completed" && params["item"]["type"] == "contextCompaction" {
+                    return self.line.emit(json!({ "type": "compact_boundary" }));
+                }
                 let Some(item) = Self::item(&params["item"]) else { return };
                 if item["type"] == "file_change" {
                     self.changes.borrow_mut().insert(text(&item, "id").into(), item["changes"].as_array().cloned().unwrap_or_default());
@@ -784,7 +789,7 @@ impl Talk {
     pub fn new(options: TalkOptions) -> Rc<Self> {
         let codex = options.agent == "codex";
         let requests = Requests::new(options.show.clone(), options.wait);
-        let line = Rc::new(Line { options, requests, calls: Default::default(), unsaved: Default::default(), waiting: Default::default(),
+        let line = Rc::new(Line { options, requests, sent: Cell::new(false), calls: Default::default(), unsaved: Default::default(), waiting: Default::default(),
             last: Cell::new(0), rows: Default::default(), over: Cell::new(false), timer: Default::default() });
         let protocol: Rc<dyn Protocol> = if codex {
             Rc::new(Codex { line: line.clone(), changes: Default::default(), used: Default::default(), thread: Default::default(), turn: Default::default() })
@@ -797,6 +802,7 @@ impl Talk {
     }
 }
 impl Host for Talk {
+    fn sent_prompt(&self) -> bool { self.line.sent.get() }
     /// An agent that stops by itself has not finished its work, whatever its exit code says.
     fn over(&self) -> bool {
         self.line.over.get()

@@ -96,6 +96,19 @@ impl Attachments {
         json!({ "ok": true, "files": files })
     }
 
+    /// Reopen only unsent copies in our own folder after a restart.
+    pub fn restore(&self, files: &Value) {
+        for file in files.as_array().into_iter().flatten() {
+            let (id, name) = (string(&file["id"]), string(&file["name"]));
+            if !test(re!(r"^[a-f0-9-]{36}$"), id) || self.copies.borrow().contains_key(id) { continue }
+            let end = Some(extension(name)).filter(|e| test(re!(r"(?i)^\.[a-z0-9]{1,12}$"), e)).unwrap_or("");
+            let path = self.dir.join(format!("{id}{end}"));
+            if is_real_dir(&self.dir) && is_real_file(&path) {
+                self.copies.borrow_mut().insert(id.into(), Attached { id:id.into(), name:name.into(), image:image_type(name).is_some(), path });
+            }
+        }
+    }
+
     /// The copies for a list of ids; no list means no files.
     pub fn resolve(&self, ids: &Value) -> Result<Vec<Attached>, String> {
         let none = vec![];

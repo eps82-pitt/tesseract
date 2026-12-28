@@ -105,7 +105,7 @@ fn toml_path(value: &str) -> Result<String, String> {
     Ok(format!("'''{normal}'''"))
 }
 
-const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__message_subagent,mcp__tesseract__wait_for_subagents,mcp__tesseract__answer_subagent,mcp__tesseract__send_message,mcp__tesseract__combine_subagent,mcp__tesseract__plan";
+const CLAUDE_SUBAGENT_TOOLS: &str = "mcp__tesseract__list_subagents,mcp__tesseract__start_subagent,mcp__tesseract__message_subagent,mcp__tesseract__wait_for_subagents,mcp__tesseract__answer_subagent,mcp__tesseract__send_message,mcp__tesseract__combine_subagent,mcp__tesseract__plan,mcp__tesseract__suggest_note";
 /// Tests run often and only use the project's own code, so they do not ask each time.
 /// Some setups rewrite commands to start with rtk, which condenses their output.
 fn claude_test_tools() -> String {
@@ -152,6 +152,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
                 return Err("Invalid Claude permission mode".into());
             }
             // Permission requests arrive as rows on stdout and are answered on stdin, see approvals.rs.
+            if let Some(n @ (100000 | 150000 | 200000)) = options["shortenAt"].as_u64() { add(&["--autocompact", &format!("{}k", n / 1000)]); }
             add(&["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--permission-prompt-tool", "stdio",
                 "--verbose", "--permission-mode", if everything { "bypassPermissions" } else { mode }]);
             for (flag, value) in [("--settings", text(options, "claudeSettings")), ("--model", model), ("--effort", effort), ("--resume", session.unwrap_or(""))] {
@@ -178,6 +179,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
         "codex" => {
             // TOML literal strings keep their quotes through cmd.exe and npm's %* shim.
             add(&["app-server"]);
+            if let Some(n @ (100000 | 150000 | 200000)) = options["shortenAt"].as_u64() { add(&["-c", &format!("model_auto_compact_token_limit={n}")]); }
             if !folders.is_empty() && sandbox(options) == "workspace-write" {
                 let roots = folders.iter().map(|f| toml_path(f)).collect::<Result<Vec<_>, _>>()?.join(",");
                 add(&["-c", &format!("sandbox_workspace_write.writable_roots=[{roots}]")]);
@@ -209,7 +211,7 @@ pub fn command(agent: &str, options: &Value, session: Option<&str>, model: &str,
                 "--model", if model.is_empty() { "auto" } else { model }]);
             add(&directory);
             if subagent.enabled {
-                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(message_subagent)", "--allow-tool=tesseract(wait_for_subagents)", "--allow-tool=tesseract(answer_subagent)", "--allow-tool=tesseract(send_message)", "--allow-tool=tesseract(combine_subagent)", "--allow-tool=tesseract(plan)"]);
+                add(&["--allow-tool=tesseract(list_subagents)", "--allow-tool=tesseract(start_subagent)", "--allow-tool=tesseract(message_subagent)", "--allow-tool=tesseract(wait_for_subagents)", "--allow-tool=tesseract(answer_subagent)", "--allow-tool=tesseract(send_message)", "--allow-tool=tesseract(combine_subagent)", "--allow-tool=tesseract(plan)", "--allow-tool=tesseract(suggest_note)"]);
             }
         }
         "gemini" => {

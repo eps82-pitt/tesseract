@@ -27,6 +27,9 @@ use work::{Later, attachments::{Attached, Attachments}, copies::{Copies, CopiesO
 mod undo;
 mod checks;
 mod teams;
+mod notes;
+mod handoff;
+mod next;
 
 /// What the window offers the engine.
 pub struct Hooks {
@@ -59,7 +62,7 @@ pub struct Options {
 }
 
 /// Every bridge method with its number of arguments. `attach` travels apart, because it carries a file.
-const ARGUMENTS: [(&str, usize); 52] = [("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
+const ARGUMENTS: [(&str, usize); 55] = [("notes", 1), ("saveNotes", 1), ("cancelNext", 1), ("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
     ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
     ("termInput", 1), ("termResize", 1), ("termClose", 1), ("terminals", 0), ("files", 1), ("readFile", 2), ("writeFile", 1),
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
@@ -92,6 +95,7 @@ struct Proc {
     /// It has not been given its task yet.
     starting: Cell<bool>,
     subagent: bool,
+    fallback: RefCell<Option<handoff::Fallback>>,
     host: OnceCell<Rc<dyn Host>>,
     /// The result of ending the program, once someone asked for it.
     killing: RefCell<Option<watch::Receiver<Option<bool>>>>,
@@ -134,6 +138,7 @@ pub struct Engine {
     /// Tasks that ended before their subagents did. True: they are resumed once all of those have ended. False: that was done already.
     // Invalidate delayed copy work when the user stops or continues a task.
     generations: RefCell<HashMap<String, u64>>,
+    send_after: RefCell<HashSet<String>>,
     early: RefCell<HashMap<String, bool>>,
     /// When the running tasks were last looked after, and since when without a break.
     ticked: Cell<i64>,
@@ -272,7 +277,7 @@ impl Engine {
         let engine = Rc::new_cyclic(|me| Engine {
             me: me.clone(), home: home.clone(), data: data.clone(), workspace: Files::new(env.clone()), env, hooks, packaged, exec_path, agents, store: store.clone(), models,
             config, notices, desktop, services, limits, updater, undo: Undo::new(git.clone()), copy_lock: Default::default(), checks: Default::default(), turns: Default::default(), git, copies, attachments, broker: OnceCell::new(), watcher: OnceCell::new(),
-            active: Default::default(), queued: Default::default(), early: Default::default(), generations: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
+            active: Default::default(), queued: Default::default(), send_after: Default::default(), early: Default::default(), generations: Default::default(), ticked: Cell::new(0), awake: Cell::new(0), pending: Default::default(), open: Default::default(), checked: Cell::new(0),
             ready: Cell::new(false), closed: Cell::new(false), stopping: Cell::new(false), wake: Default::default(),
         });
         let _ = link.set(engine.me.clone());
@@ -489,7 +494,7 @@ impl Engine {
         let open = *self.open.borrow() == id;
         for (key, value) in job.as_object().into_iter().flatten() {
             match key.as_str() {
-                "checkRound" | "checkFrom" | "checkTree" => {}
+                "transcripts" | "switchTo" | "checkRound" | "checkFrom" | "checkTree" => {}
                 "check" if !open => {
                     out[key] = value.clone();
                     delete(&mut out[key], "output");
@@ -833,18 +838,17 @@ impl Engine {
         self.changed(&id_of(job));
         self.stop_team(&id_of(job));
     }
-    fn limit_choice(self: &Rc<Self>, input: &Value) -> Value {
+    async fn limit_choice(self: &Rc<Self>, input: &Value) -> Value {
         let job = self.store.full(text(input, "id")).filter(|j| is(j, "source", "app") && j.borrow()["need"]["kind"] == "limit");
         let Some(job) = job else { return fail("Choose a task waiting at a limit.") };
         match text(input, "choice") {
             "wait" => self.wait_for_reset(&job, false),
-            choice @ ("stop" | "another") => {
-                self.end_limit(&job);
-                let job = job.borrow();
-                if choice == "stop" { json!({ "ok": true }) } else {
-                    json!({ "ok": true, "project": job["project"], "prompt": text(&job, "prompt").to_string()
-                        + "\n\nSome changes may already be in the folder. Check the folder first." })
-                }
+            "stop" => { self.end_limit(&job); json!({"ok":true}) }
+            "another" => {
+                if !handoff::chosen(input) { return fail("Choose another model.") }
+                let mut request = input.clone();
+                request["text"] = json!(continuation(&self.store, text(input, "id")));
+                Box::pin(self.reply(&request)).await
             }
             _ => fail("Choose what to do about this limit."),
         }
@@ -865,17 +869,17 @@ impl Engine {
         if text(&job.borrow(), "profile").is_empty() {
             job.borrow_mut()["profile"] = json!("default");
         }
-        let row = job.borrow().clone();
+        let row = self.reply_options(&job.borrow())?;
         if let Some(denied) = self.denied(&row) {
             return Ok(denied);
         }
         let (id, subagent) = (text(&row, "id"), truthy(&row["subagent"]));
         self.services.profile_env(text(&row, "agent"), Some(text(&row, "profile")))?;
-        if reply.is_some() && self.store.session(id).is_none() {
+        if reply.is_some() && self.store.session(id).is_none() && !row["switchTo"].is_object() {
             return Ok(fail("There is no session to resume."));
         }
         // Free models ran in Codex until 0.3, and OpenCode does not know its sessions.
-        if text(&row, "agent") == "free" && reply.is_some() && self.store.session(id).is_some_and(|s| uuid::Uuid::parse_str(&s).is_ok()) {
+        if !row["switchTo"].is_object() && text(&row, "agent") == "free" && reply.is_some() && self.store.session(id).is_some_and(|s| uuid::Uuid::parse_str(&s).is_ok()) {
             return Ok(fail("This task is from before free models changed. Start a new task instead."));
         }
         let legacy = reply.is_some() && row.get("model").is_none() && row.get("effort").is_none();
@@ -945,6 +949,7 @@ impl Engine {
         if !first {
             return prompt;
         }
+        prompt = self.with_notes(text(row, "project"), prompt);
         let instructions = self.config.with(|v| [text(v, "instructions"), text(&v["projects"][text(row, "project")], "instructions")]
             .into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n"));
         if !instructions.is_empty() {
@@ -961,14 +966,14 @@ impl Engine {
                     prompt += HELPER_CONTEXT;
                 }
             }
-            if !truthy(&row["subagent"]) && agent != "gemini" {
+            if !truthy(&row["subagent"]) && !truthy(&row["fresh"]) && agent != "gemini" {
                 prompt += ASK_FOR_TITLE;
             }
         }
         prompt
     }
 
-    fn start_child(self: &Rc<Self>, job: &Job, reply: Option<String>, selected: Vec<Attached>, legacy: bool) -> Result<Value, String> {
+    fn launch_turn(self: &Rc<Self>, job: &Job, reply: Option<String>, selected: Vec<Attached>, legacy: bool, fresh: Option<handoff::Fallback>) -> Result<Value, String> {
         const FAILED: &str = "Could not launch this task.";
         if let Some(reply) = reply.as_deref().filter(|_| truthy(&job.borrow()["autoEffort"])) {
             let (levels, current) = { let j = job.borrow(); (self.efforts(text(&j, "agent"), text(&j, "model")), text(&j, "effort").to_string()) };
@@ -984,6 +989,7 @@ impl Engine {
         let keyed = self.services.keyed(&agent);
         let mut env = self.env.with(&self.services.profile_env(&agent, Some(text(&row, "profile")))?)
             .with(&extra::environment(&agent, text(&options, &mode_key(&agent)), &keyed));
+        if agent == "claude" && options["shortenAt"].is_number() { env.remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW"); }
         env.set("MISSION_CONTROL_JOB", id.as_str());
         env.set("MISSION_CONTROL_HANDOFF", "off");
         let mut tool = SubagentTool { exec_path: self.exec_path.clone(), ..Default::default() };
@@ -1000,7 +1006,13 @@ impl Engine {
                 { "name": "MC_SUBAGENT_PIPE", "value": pipe }, { "name": "MC_SUBAGENT_TOKEN", "value": secret }] });
             token = secret;
         }
-        let mut prompt = self.full_prompt(&row, reply.as_deref(), &options, subagents);
+        let mut prompt = if fresh.is_some() {
+            let mut current = row.clone();
+            current["prompt"] = json!(reply);
+            current["fresh"] = json!(true);
+            delete(&mut current, "plan");
+            self.full_prompt(&current, None, &options, subagents)
+        } else { self.full_prompt(&row, reply.as_deref(), &options, subagents) };
         if in_copy {
             for (key, value) in [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.longpaths"), ("GIT_CONFIG_VALUE_0", "true")] {
                 env.set(key, value);
@@ -1015,19 +1027,29 @@ impl Engine {
             options["claudeSettings"] = json!(rules.to_string_lossy());
         }
         let (model, effort) = if legacy { ("", "") } else { (text(&row, "model"), text(&row, "effort")) };
-        let session = self.store.session(&id);
-        let folder = files.first().and_then(|f| f.path.parent()).map(|p| p.to_string_lossy().into_owned());
-        let args = agents::command(&agent, &options, session.as_deref(), model, effort, folder.as_deref(), &tool)?;
+        let session = if fresh.is_some() { None } else { self.store.session(&id) };
+        let mut folder = files.first().and_then(|f| f.path.parent()).map(|p| p.to_string_lossy().into_owned());
+        if let Some(old) = &fresh {
+            let (dir, context) = self.history_prompt(&old.row, &message, !files.is_empty())?;
+            folder = Some(dir);
+            prompt = format!("{context}\n\nCurrent message:\n{prompt}");
+        } else if folder.is_none() {
+            // A session that began with the earlier conversation can still look things up in it.
+            folder = row["transcripts"].as_array().and_then(|t| t.last()).map(|t| self.data.join("attachments").join(js::string(t))).filter(|d| d.is_dir()).map(|d| d.to_string_lossy().into_owned());
+        }
         prompt += &attached_files(&files);
         let cwd = text(&row, if in_copy { "folder" } else { "project" }).to_string();
-        let child = launch(&file, &args, Path::new(&cwd), &env).map_err(|e| if e == "Invalid command argument" { e } else { FAILED.into() })?;
+        let child = agents::command(&agent, &options, session.as_deref(), model, effort, folder.as_deref(), &tool)
+            .and_then(|args| launch(&file, &args, Path::new(&cwd), &env).map_err(|e| if e == "Invalid command argument" { e } else { FAILED.into() }))
+            .inspect_err(|_| if fresh.is_some() { self.store.remove_transcript(&message) })?;
+        if fresh.is_some() { self.archive_session(job, &message); }
         self.attachments.sent(&files);
         self.store.set_process(&id, child.started.map(|at| (child.pid, at)));
 
         let read_only = self.read_only(&row);
         let proc = Rc::new(Proc { job: job.clone(), pid: Cell::new(child.pid), read_only: Cell::new(Some(read_only)), stopping: Cell::new(false), interrupted: Cell::new(false),
             starting: Cell::new(false), exited: Cell::new(false), dirty: Cell::new(false),
-            subagent, host: OnceCell::new(), killing: Default::default() });
+            subagent, fallback: RefCell::new(fresh.map(|mut old| { old.files = files.clone(); old })), host: OnceCell::new(), killing: Default::default() });
         self.advance(&id);
         self.active.borrow_mut().insert(id.clone(), proc.clone());
         if subagent { self.postpone_check(&self.broker().main_of(&id)); }
@@ -1236,6 +1258,7 @@ impl Engine {
         });
         self.broker().revoke(&id);
         let snapshot = self.end_turn(&id);
+        if self.resume_unsent(proc) { return }
         let errors = sanitize.map_or_else(|| errors.to_string(), |clean| clean(errors));
         let code = if agent == "claude" { code } else if over { 0 } else if code == 0 { 1 } else { code };
         stream.end(code, &errors, proc.stopping.get());
@@ -1252,6 +1275,7 @@ impl Engine {
             }
             text(&job, "status").to_string()
         };
+        self.next_status(&id, &status);
         let on_limit = self.config.get("onLimit");
         let at_limit = status == "failed" && !stream.usage_error().is_empty() && !proc.subagent;
         // At a limit the task only pauses, so its subagents go on.
@@ -1593,9 +1617,10 @@ impl Engine {
                 None => self.say_to(proc, host, text(input, "text"), &input["files"], None).await,
             };
         }
-        let can = proc.is_none() && self.store.session(id).is_some() && self.store.get(id).is_some_and(|j| {
+        let switching = handoff::chosen(input);
+        let can = proc.is_none() && (self.store.session(id).is_some() || switching) && self.store.get(id).is_some_and(|j| {
             let j = j.borrow();
-            truthy(&j["canReply"]) && text(&j, "source") == "app" && self.is_known(text(&j, "project"))
+            (truthy(&j["canReply"]) || switching && j["need"]["kind"] == "limit") && text(&j, "source") == "app" && self.is_known(text(&j, "project"))
         });
         if !can {
             return fail("This job cannot accept replies");
@@ -1605,7 +1630,10 @@ impl Engine {
         }
         if !is_own(text(input, "text")) { self.early.borrow_mut().remove(id); }
         match self.store.full(id) {
-            Some(job) => self.run(job, Some(text(input, "text").into()), input["files"].clone()).await,
+            Some(job) => {
+                if switching && let Err(e) = self.choose_reply(&job, input) { return fail(e) }
+                self.run(job, Some(text(input, "text").into()), input["files"].clone()).await
+            }
             None => fail("Could not load job"),
         }
     }
@@ -1773,6 +1801,9 @@ impl Engine {
             return Ok(fail(CHOOSE_PROJECT));
         }
         Ok(match method {
+            "notes" => self.notes(id),
+            "saveNotes" => self.save_notes(input),
+            "cancelNext" => self.cancel_next(id),
             "state" => self.state(),
             "job" => self.open_job(id),
             "start" => self.start_task(input).await,
@@ -1817,7 +1848,7 @@ impl Engine {
             "projectSettings" if !self.config.has_project(project) => fail(CHOOSE_PROJECT),
             "projectSettings" if !input["values"].is_object() => fail("Choose project settings."),
             "projectSettings" => json!({ "ok": true, "settings": self.save_settings(&json!({ "projects": { project: input["values"] } }))? }),
-            "limitChoice" => self.limit_choice(input),
+            "limitChoice" => self.limit_choice(input).await,
             "worktree" if input["action"] != "status" && self.store.get(text(input, "id")).is_some_and(|j| self.has_inner_copy(&j.borrow())) =>
                 fail("Combine or discard the subagent copies first."),
             "worktree" => {
@@ -2009,6 +2040,9 @@ impl Lead for Engine {
     fn answer(&self, id: &str, request: &Value, choice: &str) -> Value {
         let host = self.active.borrow().get(id).and_then(|p| p.host.get().cloned());
         host.map_or_else(|| fail("This request was already answered."), |h| h.answer(request, choice))
+    }
+    fn suggest_note(&self, project: &str, args: &Value) -> Value {
+        self.suggest(project, args)
     }
     fn save_plan(&self, job: &Job) {
         self.persist(job);

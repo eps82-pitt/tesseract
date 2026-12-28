@@ -421,7 +421,11 @@ const settingsView = (() => {
     const warnSel = makeSelect(warnOpts, String(s.warnAt ?? 80), 'Limit warning threshold', nextId('warn'));
     const warnRow = makeRow('Warn at limit', 'Notify once per agent, window and reset period.', warnSel, { forId: warnSel.id });
     warnSel.onchange = () => save({ warnAt: warnSel.value === 'off' ? 'off' : Number(warnSel.value) }, warnRow.errorBox);
-    group.append(warnRow);
+    const shorten = makeSelect(['off',100000,150000,200000].map(n => ({value:String(n),
+      label:n === 'off' ? 'Off' : n.toLocaleString() + ' tokens'})),String(s.shortenAt ?? 150000),'Shorten long chats',nextId('shorten'));
+    const shortenRow = makeRow('Shorten long chats','Continue in a fresh session when a chat reaches this size.',shorten,{forId:shorten.id});
+    shorten.onchange = () => save({shortenAt:shorten.value === 'off' ? 'off' : Number(shorten.value)},shortenRow.errorBox);
+    group.append(shortenRow,warnRow);
 
     const limitSel = makeSelect([
       { value: 'ask', label: 'Ask me what to do' },
@@ -544,7 +548,7 @@ const settingsView = (() => {
     };
     checkInput.onblur = commitCheck;
     checkInput.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); commitCheck(); } };
-    target.append(checkRow);
+    target.append(checkRow,chatOptions.notes(project,makeRow,nextId("notes")));
     if (!checkInput.value) bridge.checkHint(project).then(hint => {
       if (!hint?.ok || !hint.command || !checkRow.isConnected || checkInput.value) return;
       const use = makeButton('Use ' + hint.command, '', () => {

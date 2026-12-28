@@ -772,7 +772,7 @@ fn the_tool_speaks_mcp_over_the_real_pipe() {
         assert_eq!(ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await, None);
         assert_eq!(ask(request("ping", json!({}))).await.unwrap()["result"], json!({}));
         let tools = ask(request("tools/list", json!({}))).await.unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "plan"]);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().iter().map(|t| text(t, "name")).collect::<Vec<_>>(), ["list_subagents", "start_subagent", "message_subagent", "wait_for_subagents", "answer_subagent", "send_message", "combine_subagent", "suggest_note", "plan"]);
         for (message, code) in [(json!([]), -32600), (request("other", json!({})), -32601), (request("tools/call", json!({ "name": "rm" })), -32602)] {
             assert_eq!(ask(message).await.unwrap()["error"]["code"], code);
         }
@@ -1013,5 +1013,23 @@ fn own_copy_combines_reopens_and_keeps_uncombined_work_for_the_user() {
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "second");
         until!(!path.exists());
+    });
+}
+
+#[test]
+fn only_accepted_notes_reach_future_helpers() {
+    run(|f| async move {
+        let app = f.open();
+        let l = lead(&f, &app, claude()).await;
+        let fact = "Use the test database";
+        assert_eq!(l.call("suggest_note", json!({"text":fact})).await["ok"], true);
+        assert_eq!(l.call("suggest_note", json!({"text":"x".repeat(301)})).await["ok"], false);
+        assert_eq!(app.one("notes", json!(f.project)).await, json!({"ok":true,"text":"","suggested":[fact]}));
+        let first = l.sub("claude").await;
+        assert!(!f.child(&first).await.prompt().await.contains(fact));
+        assert_eq!(app.one("saveNotes", json!({"project":f.project,"text":"","accept":fact})).await["text"], fact);
+        let second = l.sub("claude").await;
+        assert!(f.child(&second).await.prompt().await.contains("Project notes:\nUse the test database"));
+        assert_eq!(app.one("saveNotes", json!({"project":f.project,"text":"x".repeat(8001)})).await["ok"], false);
     });
 }

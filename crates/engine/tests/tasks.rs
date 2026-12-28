@@ -226,7 +226,7 @@ fn a_task_can_go_on_after_a_restart_and_only_the_chosen_one_is_stopped() {
         let app = f.open();
         let id = app.start(codex()).await;
         let child = f.child(&id).await;
-        assert_eq!(child.line(), "app-server -c agents.enabled=false");
+        assert_eq!(child.line(), "app-server -c model_auto_compact_token_limit=150000 -c agents.enabled=false");
         assert_eq!(child.params("thread/start").await, json!({ "cwd": f.project, "sandbox": "workspace-write", "approvalPolicy": "on-request" }));
         until!(read_json(&f.data.join("jobs").join(format!("{id}.json"))).is_some_and(|j| j["sessionId"] == "thread"));
         let next = f.open();
@@ -753,6 +753,7 @@ fn wait_only(data: &Path, id: &str, ms: i64) {
 #[test]
 fn a_limit_is_waited_out_across_restarts_at_most_three_times() {
     run(|f| async move {
+        f.answers("codex", json!({"login status":"Logged in using ChatGPT"}));
         let mut app = f.open();
         let action = async |app: &App, action: &str, profile: &Value| app.one("accountAction", json!({ "agent": "claude", "action": action, "name": "Work", "profile": profile })).await;
         let profile = action(&app, "add", &Value::Null).await["profile"]["id"].clone();
@@ -795,9 +796,15 @@ fn a_limit_is_waited_out_across_restarts_at_most_three_times() {
         let job = app.job(&id).await;
         assert_eq!((text(&job, "status"), text(&job["need"], "kind")), ("needs-you", "limit"));
         assert_eq!(app.one("limitChoice", json!({ "id": id, "choice": "later" })).await["error"], "Choose what to do about this limit.");
-        assert_eq!(app.one("limitChoice", json!({ "id": id, "choice": "another" })).await, json!({ "ok": true, "project": f.project,
-            "prompt": "Task title\n\nSome changes may already be in the folder. Check the folder first." }));
-        assert_eq!(app.status(&id).await, "stopped");
+        assert_eq!(app.one("limitChoice", json!({ "id":id, "choice":"another" })).await["ok"], false);
+        assert_eq!(app.status(&id).await, "needs-you");
+        assert_eq!(app.one("limitChoice", json!({ "id":id, "choice":"another", "agent":"codex", "model":"default" })).await,
+            json!({"ok":true,"id":id}));
+        let next = f.turn(&id, 4).await;
+        let prompt = next.prompt().await;
+        assert!(prompt.contains("Task title") && prompt.contains("Claude reached its usage limit") && prompt.contains("Continue the previous task"), "{prompt}");
+        assert_eq!(app.job(&id).await["sessions"][0]["sessionId"], "same-session");
+        assert_eq!(app.status(&id).await, "running");
         assert_eq!(app.one("limitChoice", json!({ "id": id, "choice": "wait" })).await["error"], "Choose a task waiting at a limit.");
     });
 }
@@ -1203,5 +1210,205 @@ fn a_result_the_disk_refused_is_saved_later() {
         std::fs::remove_dir(&block).unwrap();
         app.engine.tick(js::now_ms()).await;
         assert_eq!(read_json(&f.data.join("jobs").join(format!("{id}.json"))).unwrap()["result"], answer);
+    });
+}
+
+#[test]
+fn long_chat_changes_session_and_keeps_history() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.prompt().await;
+        assert!(child.line().contains("model_auto_compact_token_limit=150000"));
+        child.notify("item/completed", json!({"item":{"type":"contextCompaction"}}));
+        child.notify("thread/tokenUsage/updated", json!({"tokenUsage":{"last":{"totalTokens":150000},"modelContextWindow":200000}}));
+        child.finish("Found the bug");
+        until!(app.status(&id).await == "done");
+        let job = app.job(&id).await;
+        assert_eq!(job["context"]["used"], 150000);
+        assert!(job["steps"].as_array().unwrap().iter().any(|s| s["text"] == "Context shortened"));
+        assert_eq!(app.reply(&id, "Fix this now").await["ok"], true);
+        let next = f.turn(&id, 1).await;
+        next.params("thread/start").await;
+        let prompt = next.prompt().await;
+        assert!(prompt.contains("Found the bug") && prompt.matches("Fix this now").count() == 1, "{prompt}");
+        let path = Path::new(prompt.split("Full conversation: ").nth(1).unwrap().lines().next().unwrap());
+        let history = std::fs::read_to_string(path).unwrap();
+        assert!(history.contains("Found the bug") && !history.contains("Fix this now"));
+        next.finish("Fixed");
+        until!(app.status(&id).await == "done");
+        let job = app.job(&id).await;
+        assert_eq!(job["sessions"][0]["agent"], "codex");
+        assert_eq!(job["canReply"], true);
+        assert_eq!(app.one("remove", json!(id)).await["ok"], true);
+        assert!(!path.exists());
+    });
+}
+
+#[test]
+fn send_after_success_once_and_keep_after_stop() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(claude()).await;
+        let child = f.child(&id).await;
+        assert!(child.line().contains("--autocompact 150k"));
+        child.prompt().await;
+        child.send(json!({"type":"system","session_id":"original","subtype":"compact_boundary"}));
+        let input = json!({"id":id,"after":true,"text":"Next task"});
+        assert_eq!(app.one("reply", input.clone()).await["ok"], true);
+        assert_eq!(app.one("reply", input.clone()).await["ok"], false);
+        child.send(json!({"type":"result","result":"Done","is_error":false}));
+        child.exit(0);
+        let next = f.turn(&id, 1).await;
+        assert_eq!(next.prompt().await, "Next task");
+        assert!(next.line().contains("--resume original"));
+        assert_eq!(app.job(&id).await["next"], Value::Null);
+        assert_eq!(app.one("reply", input).await["ok"], true);
+        app.one("stop", json!(id)).await;
+        until!(app.status(&id).await == "stopped");
+        let again = f.open();
+        assert_eq!(again.job(&id).await["next"]["text"], "Next task");
+        assert_eq!(again.one("cancelNext", json!(id)).await, json!({"ok":true,"text":"Next task","files":[]}));
+        assert_eq!(again.one("cancelNext", json!(id)).await["ok"], false);
+    });
+}
+
+#[test]
+fn failed_handshake_resumes_once_with_the_original_attachment() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(claude()).await;
+        let first = f.child(&id).await;
+        first.prompt().await;
+        first.send(json!({"type":"result","session_id":"original","result":"Done"}));
+        first.exit(0);
+        until!(app.status(&id).await == "done");
+        std::fs::write(f.bin.join("codex.cmd"), "@exit /b 1\r\n").unwrap();
+        let file = app.engine.attach("sample.txt", b"example")["file"]["id"].clone();
+        let result = app.one("reply", json!({"id":id,"agent":"codex","model":"default","text":"Review this","files":[file]})).await;
+        assert_eq!(result["ok"], true, "{result}");
+        let next = f.turn(&id, 1).await;
+        assert!(next.line().contains("--resume original"));
+        let prompt = next.prompt().await;
+        assert!(prompt.starts_with("Review this\n\nAttached files:\nsample.txt:"), "{prompt}");
+        next.send(json!({"type":"result","result":"Reviewed"}));
+        next.exit(0);
+        until!(app.status(&id).await == "done");
+        let row = app.job(&id).await;
+        assert_eq!(row["agent"], "claude");
+        assert_eq!(row["messages"].as_array().unwrap().iter().filter(|m| m["text"] == "Review this").count(), 1);
+        assert_eq!(row["canReply"], true);
+    });
+}
+
+#[test]
+fn a_model_switch_keeps_read_only_and_the_same_chat() {
+    run(|f| async move {
+        let app = f.open();
+        app.save(json!({"claudeMode":"plan","shortenAt":"off"})).await;
+        let id = app.start(claude()).await;
+        let first = f.child(&id).await;
+        assert!(!first.line().contains("--autocompact"));
+        first.prompt().await;
+        let request = json!({"id":id,"agent":"codex","model":"default","text":"Continue"});
+        assert_eq!(app.one("reply", request.clone()).await["ok"], false);
+        first.send(json!({"type":"result","session_id":"original","result":"Read the file"}));
+        first.exit(0);
+        until!(app.status(&id).await == "done");
+        assert_eq!(app.one("reply", json!({"id":id,"agent":"codex","model":"unknown","text":"Continue"})).await["ok"], false);
+        assert_eq!(app.one("reply", request).await["ok"], true);
+        let next = f.turn(&id, 1).await;
+        assert!(!next.line().contains("model_auto_compact_token_limit"));
+        assert_eq!(next.params("thread/start").await["sandbox"], "read-only");
+        assert!(next.prompt().await.contains("Read the file"));
+        next.finish("Checked");
+        until!(app.status(&id).await == "done");
+        let row = app.job(&id).await;
+        assert_eq!(row["sessions"][0]["sessionId"], "original");
+        assert_eq!(row["agent"], "codex");
+        assert_eq!(app.reply(&id, "Again").await["ok"], true);
+        let last = f.turn(&id, 2).await;
+        assert_eq!(last.params("thread/resume").await["sandbox"], "read-only");
+        assert_eq!(last.prompt().await, "Again");
+    });
+}
+
+#[test]
+fn an_agent_that_never_starts_gives_the_chat_back() {
+    run(|f| async move {
+        let app = f.open();
+        let mut input = codex();
+        input["prompt"] = json!("p".repeat(13000));
+        let id = app.start(input).await;
+        let first = f.child(&id).await;
+        first.prompt().await;
+        first.finish("Done");
+        until!(app.status(&id).await == "done");
+        let switch = |said: &str| json!({"id":id,"agent":"claude","model":"opus","text":said});
+        // It reads the message but ends before it has a session.
+        assert_eq!(app.one("reply", switch("Newest wish")).await["ok"], true);
+        f.turn(&id, 1).await.exit(1);
+        let back = f.turn(&id, 2).await;
+        assert_eq!(back.params("thread/resume").await["threadId"], "thread");
+        assert_eq!(back.prompt().await, "Newest wish");
+        back.finish("Went on");
+        until!(app.status(&id).await == "done");
+        let row = app.job(&id).await;
+        let said = |role: &str| row["messages"].as_array().unwrap().iter().filter(|m| m["role"] == role).map(|m| text(m, "text").to_string()).collect::<Vec<_>>();
+        assert_eq!(said("user"), ["Newest wish"]);
+        assert_eq!(said("system"), ["Could not start Claude. Continued with Codex."]);
+        assert!(row["sessions"].is_null());
+        // Stopping it that early also leaves the old session in place.
+        assert_eq!(app.one("reply", switch("Once more")).await["ok"], true);
+        f.turn(&id, 3).await.prompt().await;
+        app.one("stop", json!(id)).await;
+        until!(app.status(&id).await == "stopped");
+        let row = app.job(&id).await;
+        assert_eq!((text(&row, "agent"), &row["canReply"]), ("codex", &json!(true)));
+        // A long first request leaves room for later ones, and the earlier chat stays readable.
+        assert_eq!(app.one("reply", switch("Last try")).await["ok"], true);
+        let next = f.turn(&id, 4).await;
+        let prompt = next.prompt().await;
+        assert!(prompt.contains("Newest wish") && prompt.contains("Once more") && !prompt.contains(&"p".repeat(4001)));
+        assert!(prompt.contains(SAVE_CONTEXT) && !prompt.contains(ASK_FOR_TITLE));
+        next.send(json!({"type":"result","session_id":"new","result":"Good"}));
+        next.exit(0);
+        until!(app.status(&id).await == "done");
+        assert_eq!(app.reply(&id, "And now").await["ok"], true);
+        let last = f.turn(&id, 5).await;
+        assert!(last.line().contains("--resume new") && last.line().contains("--add-dir"), "{}", last.line());
+        assert_eq!(last.prompt().await, "And now");
+    });
+}
+
+#[test]
+fn a_waiting_message_survives_a_permission_request_and_keeps_its_file() {
+    run(|f| async move {
+        let app = f.open();
+        let id = app.start(codex()).await;
+        let child = f.child(&id).await;
+        child.prompt().await;
+        let file = app.engine.attach("sample.txt", b"example")["file"]["id"].clone();
+        let input = json!({"id":id,"after":true,"text":"Then this","files":[file]});
+        assert_eq!(app.one("reply", input).await["ok"], true);
+        assert_eq!(app.one("cancelNext", json!("nope")).await["ok"], false);
+        let asked = child.ask_command("npm run build");
+        until!(truthy(&app.job(&id).await["need"]));
+        app.answer(&id, &app.job(&id).await["need"]["id"], "once").await;
+        assert!(child.answer(asked).await);
+        child.finish("Done");
+        let next = f.turn(&id, 1).await;
+        assert!(next.prompt().await.starts_with("Then this\n\nAttached files:\nsample.txt:"));
+        // One that failed waits for the user, and so does its file after a restart.
+        let file = app.engine.attach("other.txt", b"example")["file"]["id"].clone();
+        assert_eq!(app.one("reply", json!({"id":id,"after":true,"text":"Later","files":[file]})).await["ok"], true);
+        next.exit(1);
+        until!(app.status(&id).await == "failed");
+        let again = f.open();
+        let back = again.one("cancelNext", json!(id)).await;
+        assert_eq!((text(&back, "text"), text(&back["files"][0], "name")), ("Later", "other.txt"));
+        assert_eq!(again.one("reply", json!({"id":id,"text":back["text"],"files":[back["files"][0]["id"]]})).await["ok"], true);
+        assert!(f.turn(&id, 2).await.prompt().await.contains("other.txt:"));
     });
 }

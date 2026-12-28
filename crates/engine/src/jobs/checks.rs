@@ -154,6 +154,8 @@ impl Engine {
     // A user reply replaces an automatic fix, even if it already took a slot.
     pub(super) async fn user_reply(self: &Rc<Self>, input: &Value) -> Value {
         let id = text(input, "id");
+        if input["after"] == true { return self.after(input) }
+        if handoff::chosen(input) && self.active.borrow().contains_key(id) { return fail("Wait for this turn to finish.") }
         let queued = self.queued.borrow().get(id).and_then(|w| w.reply.as_deref()).is_some_and(|r| r.starts_with(FIX));
         let fixing = self.active.borrow().get(id).is_some_and(|p| p.job.borrow()["checkRound"].is_number());
         if (queued || fixing) && is_message(&input["text"]) {
@@ -184,6 +186,7 @@ impl Engine {
         self.checks.borrow_mut().remove(id)
     }
     pub(super) fn cancel_check(&self, id: &str) -> bool {
+        if self.checks.borrow().contains_key(id) { self.next_status(id, "stopped"); }
         let Some(check) = self.take_check(id) else { return false };
         check.cancelled.set(true);
         check.stop();
@@ -207,6 +210,7 @@ impl Engine {
         self.expect_check(main, check.command.clone());
     }
     fn still_fails(self: &Rc<Self>, id: &str) {
+        self.next_status(id, "failed");
         let Some(job) = self.store.full(id) else { return };
         let answer = format!("{}\n\nChecks still fail. See the check output for details.", text(&job.borrow(), "result"));
         job.borrow_mut()["result"] = json!(answer);
@@ -220,7 +224,18 @@ impl Engine {
     }
     pub(super) fn check_family(self: &Rc<Self>, id: &str, snapshot: Option<JoinHandle<Option<usize>>>, copies: Option<JoinHandle<()>>) {
         let main = self.broker().main_of(id);
-        let Some(check) = self.checks.borrow().get(&main).cloned() else { return };
+        let Some(check) = self.checks.borrow().get(&main).cloned() else {
+            if self.send_after.borrow().contains(&main) {
+                let this = self.clone();
+                let generation = self.generation(&main);
+                spawn_local(async move {
+                    if let Some(task) = snapshot { let _ = task.await; }
+                    if let Some(task) = copies { let _ = task.await; }
+                    if generation == this.generation(&main) { this.send_next(&main); }
+                });
+            }
+            return
+        };
         if self.team_works(&main) || self.active.borrow().contains_key(&main) { return }
         let this = self.clone();
         let generation = self.generation(&main);
@@ -254,6 +269,7 @@ impl Engine {
                 || !this.is_available(&folder) || this.is_early(&main) || this.queued.borrow().contains_key(&main) {
                 this.take_check(&main);
                 this.completed(&job);
+                this.send_next(&main);
                 return
             }
             Box::pin(this.run_check(&main, &folder, check, paths)).await;
@@ -308,6 +324,7 @@ impl Engine {
             return self.still_fails(id);
         }
         self.completed(&job);
+        self.send_next(id);
     }
 }
 

@@ -120,6 +120,7 @@ pub fn describe(name: &str, input: &Value) -> Described {
             shown("handoff", format!("Started subagent {}", or(text(input, "title"), text(input, "agent"))), input.to_string()),
         "message_subagent" | "mcp__tesseract__message_subagent" => shown("handoff", "Sent a message to a subagent".into(), input.to_string()),
         "combine_subagent" | "mcp__tesseract__combine_subagent" => shown("handoff", "Handled a subagent copy".into(), input.to_string()),
+        "suggest_note" | "mcp__tesseract__suggest_note" => shown("handoff", "Suggested a project note".into(), text(input, "text").into()),
         "plan" | "mcp__tesseract__plan" => shown("handoff", "Shared plan".into(), input.to_string()),
         "wait_for_subagents" | "mcp__tesseract__wait_for_subagents" => shown("handoff", "Waited for subagents".into(), input.to_string()),
         "answer_subagent" | "mcp__tesseract__answer_subagent" =>
@@ -430,6 +431,9 @@ impl Parser {
                 }
             }
         }
+        if kind == "compact_boundary" || kind == "system" && row["subtype"] == "compact_boundary" {
+            self.shortened();
+        }
         self.claude_context(row);
         if kind == "assistant" || kind == "result" {
             self.unchecked.set(false);
@@ -489,10 +493,15 @@ impl Parser {
         });
     }
 
+    fn shortened(&self) {
+        delete(&mut self.job.borrow_mut(), "context");
+        self.step("session", "Context shortened", "", Some(true));
+    }
     /// The rows of `codex exec`, which the app server's are turned into.
     fn codex(&self, row: &Value) {
         let kind = text(row, "type");
         match kind {
+            "compact_boundary" => self.shortened(),
             "thread.started" => self.session(text(row, "thread_id")),
             "turn.completed" => self.usage(&row["usage"], &Value::Null),
             "context" => self.context(&row["used"], &row["size"]),

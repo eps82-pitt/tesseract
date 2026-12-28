@@ -140,7 +140,7 @@ impl Settings {
             "projectsFolder": home.join("dev").to_string_lossy(), "projects": {}, "modelByProject": {}, "subagentsByProject": {},
             "defaultChoice": null, "models": {}, "enabledAgents": NAMES.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             "instructions": "", "handoffs": { "enabled": true, "first": "codex" },
-            "warnAt": 80, "branchName": "{agent}/{title}", "shell": first(shells), "editor": first(editors),
+            "shortenAt": 150000, "warnAt": 80, "branchName": "{agent}/{title}", "shell": first(shells), "editor": first(editors),
             "terminalFontSize": 14, "shortcuts": shortcuts(),
             "notifications": { "finished": true, "failed": true, "needsYou": true, "limitWarning": true, "sound": true },
             "quietHours": { "enabled": false, "from": "22:00", "to": "08:00" }
@@ -345,6 +345,9 @@ impl Settings {
         }
         if branch_pattern(&input["branchName"]) {
             values["branchName"] = input["branchName"].clone();
+        }
+        if matches!(input["shortenAt"].as_u64(), Some(100000 | 150000 | 200000)) || input["shortenAt"] == "off" {
+            values["shortenAt"] = input["shortenAt"].clone();
         }
         if let Some(n) = integer(&input["warnAt"], 50.0, 95.0) {
             values["warnAt"] = n;
