@@ -1017,3 +1017,8 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .pending-message span {flex:1; max-height:5em; overflow:auto; overflow-wrap:anywhere}
 :is(#chat-options,#limit-actions) .settings-row-ctrl>div {max-width:100%}
 :is(#chat-options,#limit-actions) select.settings-select {max-width:100%; min-width:0; font-size:12px; padding-block:4px}
+.phone-actions { display: flex; align-items: center; gap: 12px; }
+.phone-code { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 4px 0 16px; }
+.phone-code svg { flex: none; width: 220px; height: 220px; border-radius: 8px; }
+.phone-code output { display: block; margin-bottom: 6px; font: 600 22px "Cascadia Mono", Consolas, monospace; letter-spacing: .12em; user-select: text; }
+.phone-code .muted { user-select: text; overflow-wrap: anywhere; }

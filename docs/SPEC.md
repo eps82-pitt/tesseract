@@ -339,3 +339,14 @@ Facts every agent should know, per project, at most 8,000 characters, kept in `<
 ### Preview
 A Preview button opens the project's local page in a window of its own, beside the app. It has no bridge and no access to Tesseract. Only `localhost`, `127.0.0.1` and `[::1]`; other links open in the user's browser. Point at something, click it, and write a note: the note goes to the reply box with the page address, a short selector, the text and the size of the element. Text from the page is marked as page content, not instructions, and is limited to 1,000 characters.
 - Bridge: `preview({project, url})`, `previewPick(on)`; picks arrive through `onUpdate` as `{type:'pick', ...}`.
+
+### Phone access
+Settings > General > Phone access, off by default. A web page served by the app shows the tasks on the user's phone: list, conversation, live progress, start, reply, stop, allow once, deny, and planned tasks with run now, on, off and remove. It works while the computer is awake and Tesseract runs.
+- Way in: the server listens only on `127.0.0.1:47821`. `tailscale serve` makes it reachable at `https://NAME.ts.net:8443` for devices in the user's own Tailscale network. Never Funnel; a port 8443 that something else uses is left alone. The app never signs in, installs or changes the network without a click. It takes back only its own `serve` entry: when access is turned off and when the app ends; the next start makes it again. After a crash or a Windows shutdown the entry stays until then.
+- Pairing: a code of 8 characters, shown as text and QR. Works once, for 10 minutes, and ends after 5 wrong tries. The phone gets a cookie and a key for its page; the computer keeps only their hashes in `phone.json`, with the Tailscale login it was paired from. Removing a phone ends its access at once.
+- Every request needs the exact host, the paired cookie, the page's key and the same Tailscale login; changes also need the page's own origin. Requests marked as Funnel are refused.
+- The phone gets only what its page shows, never settings, accounts, files or keys. It can never choose "Always allow"; an approval too long to show in full can only be denied on the phone, and allowed on the computer. An answer counts only for the request that was shown.
+- Every start, reply, stop and answer has a key of its own, so a repeated request does it once. After a restart of the app, a request from before it is refused.
+- Notifications: Web Push to pages on the Home Screen, when the window is not in front or the computer was not used for a minute. The key is protected by Windows. The text is encrypted for the phone.
+- Page: `crates/app/phone`, plain files packed into the app. Server: `crates/app/src/phone.rs`.
+- Bridge: `phone({action, id})`, actions `status`, `check`, `on`, `signin`, `off`, `code`, `forget`.

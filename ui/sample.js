@@ -999,6 +999,21 @@
         ]
       };
     },
+    async phone({action,id}) {
+      const demo = sample.phoneDemo ||= {on:false,phones:[],code:null};
+      if (action === 'on') demo.on = true;
+      if (action === 'off') Object.assign(demo,{on:false,code:null});
+      if (action === 'forget') demo.phones = demo.phones.filter(p => p.id !== id);
+      if (action === 'code') {
+        // Drawn by the app; the demo shows a pattern that no camera reads.
+        let path = '';
+        for (let i = 0; i < 29 * 29; i++) if ((i * 7919) % 13 < 6) path += `M${i % 29} ${Math.floor(i / 29)}h1v1h-1z`;
+        demo.code = {text:'K7M2QX4R',link:'',qr:{size:29,path}};
+        demo.phones = [{id:'phone-1',name:'iPhone',added:new Date().toISOString(),push:true}];
+      }
+      return structuredClone({ok:true,on:demo.on,state:demo.on ? 'ready' : 'off',error:'',link:'',address:'https://computer.example.ts.net:8443',
+        phones:demo.phones,...(demo.code && {code:demo.code})});
+    },
     onUpdate(cb) { listeners.add(cb); return () => listeners.delete(cb); }
   };
   // The app exposes the real bridge as a read-only property.

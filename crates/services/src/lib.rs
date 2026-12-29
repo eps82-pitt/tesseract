@@ -6,6 +6,7 @@ pub mod keys;
 pub mod library;
 pub mod plugins;
 pub mod connections;
+pub mod push;
 pub mod services;
 pub mod switches;
 pub mod update;

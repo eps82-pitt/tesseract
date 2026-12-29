@@ -15,7 +15,7 @@ const settingsView = (() => {
     { id: 'projects', label: 'Projects', icon: 'branch', keywords: 'folder project git branch worktree pattern run command check checks tests default instructions permissions other folders always allowed commands' },
     { id: 'notifications', label: 'Notifications', icon: 'bell', keywords: 'notify alert finished failed needs you limit warning sound quiet hours' },
     { id: 'appearance', label: 'Appearance', icon: 'palette', keywords: 'theme dark light system windows accent color colour density compact comfortable text size terminal shell powershell cmd bash font editor vscode cursor visual studio explorer open files in' },
-    { id: 'general', label: 'General', icon: 'settings', keywords: 'startup start tray login close keyboard shortcuts hotkey binding keybind reset new task go to file search history tasks retention clear export import backup json about version updates reset all start hidden in tray open with windows save open file toggle terminal' }
+    { id: 'general', label: 'General', icon: 'settings', keywords: 'phone iphone mobile tailscale qr code pair startup start tray login close keyboard shortcuts hotkey binding keybind reset new task go to file search history tasks retention clear export import backup json about version updates reset all start hidden in tray open with windows save open file toggle terminal' }
   ];
 
   const DEFAULT_SHORTCUTS = {
@@ -869,6 +869,86 @@ const settingsView = (() => {
     return group;
   }
 
+  function qrImage({ size, path }) {
+    const make = (tag, values) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [name, value] of Object.entries(values)) el.setAttribute(name, value);
+      return el;
+    };
+    // Cameras need the white edge around the code.
+    const svg = make('svg', { viewBox: `-4 -4 ${size + 8} ${size + 8}`, width: 220, height: 220, role: 'img', 'aria-label': 'Code for the camera of your phone', 'shape-rendering': 'crispEdges' });
+    svg.append(make('rect', { x: -4, y: -4, width: size + 8, height: size + 8, fill: '#fff' }), make('path', { d: path, fill: '#000' }));
+    return svg;
+  }
+
+  function phoneGroup() {
+    const group = makeGroup('Phone access', 'phone');
+    const toggle = makeToggle('Use Tesseract on your phone', 'Only over your own Tailscale network, while this computer is awake.', false,
+      on => run({ action: on ? 'on' : 'off' }));
+    const rest = create('div');
+    group.append(toggle, rest);
+    let shown = '', timer;
+
+    async function run(input, quiet) {
+      clearTimeout(timer);
+      const busy = !quiet && [toggle.input, ...rest.querySelectorAll('button')];
+      for (const el of busy || []) el.disabled = true;
+      const status = await attempt(() => bridge.phone(input), false, toggle.errorBox);
+      for (const el of busy || []) el.disabled = false;
+      if (status) show(status);
+      else if (!quiet) toggle.input.checked = !!JSON.parse(shown || '{}').on;
+      return status;
+    }
+    function show(status) {
+      toggle.input.checked = status.on;
+      // A phone can connect or a code can end at any time.
+      if (status.code) timer = setTimeout(() => { if (isOpen && group.isConnected) run({ action: 'status' }, true); }, 2000);
+      const next = JSON.stringify(status);
+      if (next === shown) return;
+      shown = next;
+      rest.replaceChildren();
+      if (!status.on) return;
+
+      const problem = {
+        install: ['Install Tailscale on this computer and your phone', 'Sign in to both with the same account. It is free.', 'Try again', { action: 'on' }, 'Download'],
+        signin: ['Connect Tailscale', 'Use the same account on this computer and your phone.', status.link ? 'Try again' : 'Connect', { action: status.link ? 'on' : 'signin' }, 'Sign in'],
+        https: ['Allow a secure page in Tailscale', 'Tailscale asks once for your network.', 'Try again', { action: 'on' }, 'Open Tailscale'],
+        error: ['Phone access does not work yet', status.error, 'Try again', { action: 'on' }]
+      }[status.state];
+      if (problem) {
+        const [label, help, button, input, open] = problem;
+        const ctrl = create('div', 'phone-actions');
+        if (open && status.link) ctrl.append(external(status.link, open));
+        ctrl.append(makeButton(button, '', () => run(input)));
+        rest.append(makeRow(label, help, ctrl));
+      }
+      if (status.state === 'ready') {
+        const add = makeRow('Connect a phone', status.code ? 'Scan this with the phone’s camera. The code works once, for 10 minutes.' : '',
+          makeButton(status.code ? 'New code' : 'Show code', '', () => run({ action: 'code' })));
+        rest.append(add);
+        if (status.code) {
+          const box = create('div', 'phone-code');
+          const text = create('div');
+          const address = create('span', 'muted', status.address);
+          text.append(create('output', '', status.code.text), address);
+          if (status.code.qr) box.append(qrImage(status.code.qr));
+          box.append(text);
+          rest.append(box);
+        }
+      }
+      for (const phone of status.phones) {
+        const row = makeRow(phone.name, 'Connected ' + new Date(phone.added).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' }) + (phone.push ? ' · Notifications on' : ''),
+          makeButton('Remove', 'danger', async () => {
+            if (await decide('Remove ' + phone.name + '?', 'It can no longer see or start tasks.', 'Remove')) run({ action: 'forget', id: phone.id });
+          }));
+        rest.append(row);
+      }
+    }
+    // Shows what is known at once, then looks at Tailscale.
+    run({ action: 'status' }, true).then(status => { if (status?.on) run({ action: 'check' }, true); });
+    return group;
+  }
+
   function shortcutsGroup() {
     const s = data.settings;
     const current = { ...DEFAULT_SHORTCUTS, ...(s.shortcuts || {}) };
@@ -950,7 +1030,7 @@ const settingsView = (() => {
   function renderGeneral(container) {
     const s = data.settings;
     const section = create('div', 'settings-section');
-    section.append(create('h2', '', 'General'), startupGroup(), shortcutsGroup());
+    section.append(create('h2', '', 'General'), startupGroup(), phoneGroup(), shortcutsGroup());
 
     const histGroup = makeGroup('History', 'history');
     const sizeSel = makeSelect([

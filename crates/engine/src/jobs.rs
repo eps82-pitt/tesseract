@@ -73,7 +73,7 @@ const ARGUMENTS: &[(&str, usize)] = &[
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
     ("accountAction", 1), ("freeModels", 1), ("projectSettings", 1), ("limitChoice", 1), ("worktree", 1), ("clearHistory", 0),
     ("searchJobs", 1), ("exportSettings", 1), ("importSettings", 0), ("versions", 0), ("restartToUpdate", 0), ("answerPermission", 1),
-    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1), ("turnChanges", 1), ("undoChanges", 1), ("combine", 1), ("pull", 1), ("setIdentity", 1), ("preview", 1), ("previewPick", 1)];
+    ("pickFolder", 0), ("refreshModels", 0), ("rules", 1), ("removeRule", 1), ("turnChanges", 1), ("undoChanges", 1), ("combine", 1), ("pull", 1), ("setIdentity", 1), ("preview", 1), ("previewPick", 1), ("phone", 1)];
 pub const METHODS: &[&str] = &{
     let mut names = [""; ARGUMENTS.len()];
     let mut i = 0;
@@ -1634,6 +1634,10 @@ impl Engine {
         json!({ "projects": self.config.list(), "jobs": jobs, "settings": self.config.values(), "usage": used, "appUpdate": update,
             "shells": shells, "editors": editors, "packaged": self.packaged, "agents": agents })
     }
+    /// A whole task for the phone. The window keeps getting the details of the one it shows.
+    pub fn peek(&self, id: &str) -> Value {
+        self.store.full(id).map_or(Value::Null, |job| job.borrow().clone())
+    }
     fn open_job(&self, id: &str) -> Value {
         *self.open.borrow_mut() = id.into();
         self.store.full(id).map_or(Value::Null, |job| job.borrow().clone())
@@ -1874,6 +1878,8 @@ impl Engine {
                 _ => fail("Enter a preview address."),
             },
             "previewPick" => if input.is_boolean() { json!({ "ok": true }) } else { fail("Choose whether to pick an element.") },
+            // The app around the engine carries this out.
+            "phone" => if input.is_object() { json!({ "ok": true }) } else { fail("Choose what to do.") },
             "files" => self.workspace.files(id).await,
             "readFile" => self.workspace.read_file(id, second),
             "writeFile" => self.workspace.write_file(input),

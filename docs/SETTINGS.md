@@ -3,7 +3,7 @@
 Builds on SPEC.md (same owners, style, safety and design rules). Build this only after the Workspace features exist.
 
 ## Shape
-Settings becomes a full view, not a small dialog: section list on the left, one section at a time on the right, a search box on top. Ctrl+, opens it, Escape returns. Every change saves at once (no Save button) and shows "Saved" briefly; anything destructive or account-related asks first with an in-page dialog. Sections: Accounts, Agents (with limits), Projects, Notifications, Appearance (with terminal and editor), General (startup and closing, shortcuts, history, backup, updates). `settingsView.open` still takes the older names `usage`, `terminal`, `shortcuts` and `history`. Rarely used settings sit in closed parts that the search opens. Only connected services and installed agents are listed; the rest is under "Add a service".
+Settings becomes a full view, not a small dialog: section list on the left, one section at a time on the right, a search box on top. Ctrl+, opens it, Escape returns. Every change saves at once (no Save button) and shows "Saved" briefly; anything destructive or account-related asks first with an in-page dialog. Sections: Accounts, Agents (with limits), Projects, Notifications, Appearance (with terminal and editor), General (startup and closing, phone access, shortcuts, history, backup, updates). `settingsView.open` still takes the older names `usage`, `terminal`, `shortcuts` and `history`. Rarely used settings sit in closed parts that the search opens. Only connected services and installed agents are listed; the rest is under "Add a service".
 All values are validated in `settings.rs`; unknown or bad saved values fall back to defaults; old settings files keep working.
 
 ## Accounts

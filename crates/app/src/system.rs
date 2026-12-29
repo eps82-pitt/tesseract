@@ -42,6 +42,14 @@ pub fn voice_typing() -> bool {
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
 }
 
+/// For how many seconds nobody has touched the keyboard or mouse.
+pub fn idle_seconds() -> u32 {
+    use windows::Win32::{System::SystemInformation::GetTickCount, UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO}};
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: `last` is ours and says its own size, as the call expects.
+    unsafe { if GetLastInputInfo(&mut last).as_bool() { GetTickCount().wrapping_sub(last.dwTime) / 1000 } else { 0 } }
+}
+
 /// The same entry the Electron version used, so updating never leaves two.
 pub fn open_at_login(on: bool, program: &Path) {
     let (key, name) = (w!(r"Software\Microsoft\Windows\CurrentVersion\Run"), HSTRING::from(APP_ID));

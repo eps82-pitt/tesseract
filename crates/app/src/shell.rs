@@ -1,6 +1,6 @@
 //! Everything around the window runs on the engine's own thread, in the order it happened.
 //! The main thread only passes events on; Tauri carries out window calls from here.
-use crate::{preview, system};
+use crate::{phone::{self, Phone}, preview, system};
 use base::{Env, Value, agents::Agents, fail, js::{test, text, truthy}, json, re};
 use engine::{Engine, Hooks, Options};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -29,6 +29,7 @@ struct Shell {
     app: AppHandle,
     to: Sender,
     engine: OnceCell<Rc<Engine>>,
+    phone: OnceCell<Rc<Phone>>,
     data: PathBuf,
     action: Cell<Action>,
     /// The page refused to close and may still allow it with `closeNow`.
@@ -91,7 +92,7 @@ impl Shell {
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let packaged = !cfg!(debug_assertions) && !cfg!(feature = "checks");
         let installed = packaged && program.with_file_name("uninstall.exe").exists();
-        let shell = Rc::new(Shell { app, to, engine: OnceCell::new(), data: data.clone(), action: Cell::new(Action::None), blocked: Cell::new(false),
+        let shell = Rc::new(Shell { app, to, engine: OnceCell::new(), phone: OnceCell::new(), data: data.clone(), action: Cell::new(Action::None), blocked: Cell::new(false),
             asking: Cell::new(false), exiting: Cell::new(false), page: RefCell::new(None), theme: RefCell::new(String::new()),
             preview_project: RefCell::new(String::new()), preview_opening: Cell::new(false), pick_generation: Cell::new(0) });
         let engine = Engine::new(Options {
@@ -104,6 +105,14 @@ impl Shell {
         if packaged {
             system::open_at_login(truthy(&settings["openAtLogin"]), &program);
         }
+        let (caller, looker) = (engine.clone(), engine.clone());
+        // The checks run beside the installed app, so they bring their own port and never touch Tailscale.
+        let port = if cfg!(feature = "checks") { std::env::var("TESS_TEST_PHONE").ok().and_then(|p| p.parse().ok()).unwrap_or(0) } else { phone::PORT };
+        let _ = shell.phone.set(Phone::new(phone::Options {
+            file: shell.data.join("phone.json"), port, tailscale: Rc::new(|| if cfg!(feature = "checks") { None } else { phone::tailscale(&Env::current()) }),
+            call: Rc::new(move |method, args| { let engine = caller.clone(); Box::pin(async move { engine.call(&method, &args).await }) }),
+            peek: Rc::new(move |id| looker.peek(id)),
+        }));
         shell.tray().map_err(|e| e.to_string())?;
         if !truthy(&settings["startHidden"]) {
             shell.show().await;
@@ -175,6 +184,10 @@ impl Shell {
                 let result = match result {
                     Ok(valid) if valid["ok"] == true && method == "preview" => Ok(self.preview(&args[0], valid).await),
                     Ok(valid) if valid["ok"] == true && method == "previewPick" => Ok(self.preview_pick(args[0] == true)),
+                    Ok(valid) if valid["ok"] == true && method == "phone" => match self.phone.get() {
+                        Some(phone) => Ok(phone.action(&args[0]).await),
+                        None => Ok(fail("Tesseract is still starting. Try again.")),
+                    },
                     other => other,
                 };
                 let _ = reply.send(result);
@@ -267,6 +280,9 @@ impl Shell {
         if text(&event, "type") == "state" {
             self.apply_theme();
         }
+        if let Some(phone) = self.phone.get() {
+            phone.update(&event);
+        }
         if let Some(window) = self.window() {
             let _ = window.eval(format!("window.__mcUpdate?.({event})"));
         }
@@ -288,9 +304,6 @@ impl Shell {
         }
     }
     fn notify(&self, job: Value) {
-        if self.window().is_some_and(|w| w.is_focused().unwrap_or(false)) {
-            return;
-        }
         let title = match text(&job, "status") {
             "done" => "Task finished",
             "failed" => "Task failed",
@@ -298,6 +311,14 @@ impl Shell {
             "warning" => "Usage limit warning",
             _ => return,
         };
+        let looking = self.window().is_some_and(|w| w.is_focused().unwrap_or(false));
+        // An open window nobody sits at has not told anyone.
+        if let Some(phone) = self.phone.get().filter(|_| !looking || system::idle_seconds() >= 60) {
+            phone.notify(title, &job);
+        }
+        if looking {
+            return;
+        }
         let to = self.to.clone();
         system::notify(&format!("Tesseract · {title}"), text(&job, "title"), truthy(&job["silent"]), move || { let _ = to.send(Msg::Show); });
     }
@@ -463,7 +484,7 @@ impl Shell {
                 .set_description("Could not stop all tasks. Try again before quitting.").show().await;
             return self.show().await;
         }
-        self.exit(choice == Action::Restart);
+        self.exit(choice == Action::Restart).await;
     }
     async fn quit(&self) {
         if self.exiting.get() {
@@ -472,7 +493,7 @@ impl Shell {
         let (running, open) = (self.engine().running() > 0, self.window().is_some());
         let choice = text(&self.engine().settings(), "closeAction").to_string();
         if !open && !running {
-            return self.exit(false);
+            return self.exit(false).await;
         }
         if !open && ["tray", "quit"].contains(&choice.as_str()) {
             self.action.set(Action::Stop);
@@ -485,11 +506,14 @@ impl Shell {
         }
         self.close().await;
     }
-    fn exit(&self, relaunch: bool) {
+    async fn exit(&self, relaunch: bool) {
         if self.exiting.replace(true) {
             return;
         }
         self.close_preview();
+        if let Some(phone) = self.phone.get() {
+            phone.close().await;
+        }
         let update = self.engine().update_file();
         self.engine().close();
         // Windows does not send this while shutting down, so an install is never cut off by that.
