@@ -927,14 +927,27 @@ const settingsView = (() => {
         rest.append(makeRow(label, help || '', ctrl));
       }
       if (status.state === 'ready') {
-        const add = makeRow('Connect a phone', status.code ? 'Scan this with the phone’s camera. The code works once, for 10 minutes.' : 'First install Tailscale on the phone and sign in with the same account.',
+        const add = makeRow(status.phones.length ? 'Connect another phone' : 'Connect a phone', '',
           makeButton(status.code ? 'New code' : 'Show code', '', () => run({ action: 'code' })));
         rest.append(add);
+        if (status.code || !status.phones.length) {
+          const steps = create('ol', 'phone-steps');
+          const device = status.address.replace(/^https?:\/\//, '').split(/[.:]/)[0];
+          for (const step of [
+            'On the phone, install Tailscale from the App Store or Google Play.',
+            'Open Tailscale, sign in with the same account as on this computer, and allow the VPN. Keep it on: “' + device + '” must be in its list.',
+            (status.code ? 'Scan the code below' : 'Click Show code, scan it') + ' with the phone’s camera and open the link.',
+            'iPhone: in Safari, tap Share, then Add to Home Screen, and open Tesseract from there. Android: it connects by itself.'
+          ]) steps.append(create('li', '', step));
+          rest.append(steps);
+        }
         if (status.code) {
           const box = create('div', 'phone-code');
           const text = create('div');
           const address = create('span', 'muted', status.address);
-          text.append(create('output', '', status.code.text), address);
+          text.append(create('output', '', status.code.text), address,
+            create('p', '', 'The code works once, for 10 minutes. When the phone is connected, it appears here.'),
+            create('p', '', 'Page does not open? Tailscale is off on the phone, or signed in with another account. Turn it on and scan again.'));
           if (status.code.qr) box.append(qrImage(status.code.qr));
           box.append(text);
           rest.append(box);

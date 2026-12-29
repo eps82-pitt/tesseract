@@ -1023,6 +1023,10 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .phone-code { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 4px 0 16px; }
 .phone-code svg { flex: none; width: 220px; height: 220px; border-radius: 8px; }
 .phone-code output { display: block; margin-bottom: 6px; font: 600 22px "Cascadia Mono", Consolas, monospace; letter-spacing: .12em; user-select: text; }
+.phone-code > div { flex: 1 1 240px; }
+.phone-code p { margin: 10px 0 0; }
+.phone-steps { margin: 0; padding: 4px 0 16px 20px; line-height: 1.5; }
+.phone-steps li + li { margin-top: 6px; }
 .phone-code .muted { user-select: text; overflow-wrap: anywhere; }
 .mic[aria-pressed="true"] {background:#b42337; color:white}
 .mic[data-voice]:not([data-voice=""])::after {content:attr(data-voice); font-size:12px}
