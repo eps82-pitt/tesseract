@@ -99,13 +99,14 @@ nav button span,.meta span,.context,.preview,.picker span {overflow:hidden; text
 nav button .glyph {color:var(--muted)}
 nav h2 {font-size:var(--sm); color:var(--muted); padding:0 10px; margin-bottom:10px}
 #new {background:var(--active); font-weight:600; border:1px solid var(--edge); margin-bottom:9px}
-#new .glyph,#needs .glyph {color:inherit}
+#new .glyph,#needs .glyph,#finished .glyph {color:inherit}
 kbd {font-family:inherit; font-weight:400; margin-left:auto}
-#needs:not(:disabled) {background:var(--yellow); color:#2a210b; font-weight:600}
-#needs:hover:not(:disabled) {background:#ffcf60}
-#needs:disabled {color:var(--muted)}
-#waiting {margin-left:auto; font-size:var(--sm); min-width:22px; text-align:center; line-height:22px; border-radius:7px}
-#needs:not(:disabled) #waiting {background:#392b0d; color:#fff}
+#needs {background:var(--yellow); color:#2a210b; font-weight:600}
+#needs:hover {background:#ffcf60}
+#finished {color:var(--green); font-weight:600}
+#waiting,#finished-count {margin-left:auto; font-size:var(--sm); min-width:22px; text-align:center; line-height:22px; border-radius:7px}
+#needs #waiting {background:#392b0d; color:#fff}
+#finished-count {background:var(--active)}
 .project-list {margin-top:28px; flex:1 1 auto; min-height:130px; overflow-y:auto}
 nav button[aria-pressed=true] {background:var(--active); font-weight:600}
 nav button[aria-pressed=true] .glyph {color:var(--text)}
@@ -141,8 +142,7 @@ body.collapsed {--rail:68px}
 .collapsed .brand {padding:0}
 .collapsed #collapse {margin:0}
 .collapsed .live {position:absolute; top:7px; right:2px}
-.collapsed #waiting {position:absolute; top:-5px; right:0; min-width:17px; line-height:17px}
-.collapsed #needs:disabled #waiting {display:none}
+.collapsed :is(#waiting,#finished-count) {position:absolute; top:-5px; right:0; min-width:17px; line-height:17px}
 
 /* Floating details stay outside the scrolling sidebar. */
 #usage-card,#models,#actions-menu,.attachment-menu,select::picker(select) {
@@ -248,6 +248,9 @@ option:not(:checked)::checkmark {display:none}
 #feed {--pad:22px; --inset:12px; --indent:38px; overflow:auto; flex:1; padding:0 var(--pad) 42px; margin-top:6px}
 #feed section h2 {margin:22px 4px 10px}
 #feed section h2::after {content:""; flex:1; height:1px; background:var(--line); margin-left:5px}
+#earlier-toggle {font:inherit; padding:2px 6px 2px 0; gap:7px}
+#earlier-toggle .glyph {width:16px; height:16px; color:var(--muted)}
+#earlier-toggle[aria-expanded=true] .glyph {transform:rotate(90deg)}
 #attention h2,#attention h2 span,.waiting,#question h2,#approval h2 {color:var(--attention)}
 .task {
   position:relative; width:100%; padding:11px var(--inset);
@@ -438,8 +441,7 @@ footer {border-top:1px solid var(--line); padding-block:14px}
   .brand {padding:0}
   #collapse {margin:0}
   .live {position:absolute; top:7px; right:2px}
-  #waiting {position:absolute; top:-5px; right:0; min-width:17px; line-height:17px}
-  #needs:disabled #waiting {display:none}
+  #waiting,#finished-count {position:absolute; top:-5px; right:0; min-width:17px; line-height:17px}
   aside {--gutter:16px}
 }
 dialog,#notice {background:var(--pane); color:var(--text); border:1px solid var(--edge); border-radius:15px; box-shadow:0 20px 70px #0004}
@@ -1022,3 +1024,5 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .phone-code svg { flex: none; width: 220px; height: 220px; border-radius: 8px; }
 .phone-code output { display: block; margin-bottom: 6px; font: 600 22px "Cascadia Mono", Consolas, monospace; letter-spacing: .12em; user-select: text; }
 .phone-code .muted { user-select: text; overflow-wrap: anywhere; }
+.mic[aria-pressed="true"] {background:#b42337; color:white}
+.mic[data-voice]:not([data-voice=""])::after {content:attr(data-voice); font-size:12px}

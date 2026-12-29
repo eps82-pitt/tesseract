@@ -156,7 +156,7 @@ fn a_token_works_only_for_its_running_task() {
 fn any_number_run_at_once_without_taking_slots() {
     run(|f| async move {
         let app = f.open();
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         let l = lead(&f, &app, claude()).await;
         for _ in 0..12 {
             l.sub("codex").await;

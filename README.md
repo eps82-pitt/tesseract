@@ -15,7 +15,7 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 - **Long chats that stay cheap.** When a chat gets long, it goes on in a fresh session with the important parts. You still see one chat, and you can switch to another agent in it.
 - **Plan.** Start a task at a set time while Tesseract is open.
 - **Preview.** Open your project's local page, click something on it and leave a note for the agent.
-- **Voice typing.** Click the microphone and speak. It uses the voice typing built into Windows.
+- **Voice typing.** Click the microphone and speak. Or press Ctrl+Alt+D to dictate into any app while Tesseract runs. The first use downloads Whisper (about 195 MB); your voice stays on your computer.
 - **You stay in charge.** An agent that needs permission asks you: allow once, always allow, or deny. You can also send it a message while it works.
 - **Usage at a glance.** See how much of your 5-hour and weekly limits is left, and how many free OpenRouter requests are left today.
 - **Review and commit.** Read the changes of the last turn or all of them, click a line to leave a note for the agent, then choose files, commit, pull and push.

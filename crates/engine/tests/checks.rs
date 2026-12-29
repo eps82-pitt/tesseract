@@ -213,7 +213,7 @@ fn without_a_snapshot_prior_edits_do_not_start_a_second_fix() {
 fn user_replaces_a_queued_or_running_fix() {
     run(|f| async move {
         let app = setup(&f, "exit 1").await;
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         let id = app.start(claude()).await;
         finish(&f, &id, 0).await;
         let other = app.start(claude()).await;

@@ -149,7 +149,7 @@ fn a_waiting_task_is_checked_again_and_a_reply_keeps_its_model() {
             "supported_reasoning_levels": [{ "effort": "high" }] }] }).to_string());
         list("gpt-5.4");
         let app = f.open();
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         let input = json!({ "agent": "codex", "model": "gpt-5.4", "effort": "high" });
         let id = app.start(input.clone()).await;
         let child = f.child(&id).await;
@@ -259,7 +259,7 @@ fn attachments_survive_waiting_and_replies() {
         for bad in [json!("text"), json!(["../file"]), json!(vec![&files[0]; 2]), json!(vec!["x"; 11])] {
             assert_eq!(app.try_start(json!({ "agent": "codex", "model": "default", "files": bad })).await["error"], "Check the attachments and try again.");
         }
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         let first = app.start(json!({ "agent": "claude", "model": "sonnet", "files": fresh() })).await;
         let id = app.start(json!({ "agent": "codex", "model": "default", "prompt": "read these", "files": files })).await;
         let folder = |id: &str| f.data.join("attachments").join(id);
@@ -356,7 +356,7 @@ fn history_loads_as_summaries_and_is_pruned_and_cleared() {
         assert_eq!(ids(&next.one("searchJobs", json!("prefix304")).await), ["record-304"]);
         next.save(json!({ "historySize": 100 })).await;
         assert_eq!(next.state().await["jobs"].as_array().unwrap().len(), 100);
-        next.save(json!({ "maxRunning": 1 })).await;
+        next.save(json!({ "runLimit": 1 })).await;
         next.start(claude()).await;
         next.start(claude()).await;
         assert_eq!(next.call("clearHistory", &[]).await, json!({ "ok": true, "count": 100 }));
@@ -367,16 +367,28 @@ fn history_loads_as_summaries_and_is_pruned_and_cleared() {
 }
 
 #[test]
+fn any_number_of_tasks_run_at_once_even_with_an_older_saved_limit() {
+    run(|f| async move {
+        f.write("data/settings.json", json!({ "projects": [f.project], "settings": { "maxRunning": 3 } }).to_string());
+        let app = f.open();
+        for _ in 0..12 {
+            app.start(claude()).await;
+        }
+        assert_eq!(app.engine.running(), 12);
+    });
+}
+
+#[test]
 fn chats_and_helpers_take_no_slots_and_the_queue_keeps_its_order() {
     run(|f| async move {
         f.write(".claude/projects/dir/external.jsonl", json!({ "type": "user", "cwd": f.project, "timestamp": js::now(), "message": { "content": "hello" } }).to_string());
         let helper = json!({ "id": "helper", "helper": "claude", "folder": f.project, "title": "hello", "started": js::now(), "status": "running", "parent": "main-job" });
         f.write(".claude/mission-control/jobs/helper.json", helper.to_string());
         let app = f.open();
-        for wrong in [json!(0), json!(1.5), json!("2"), json!(9), json!(true)] {
-            assert_eq!(app.save(json!({ "maxRunning": wrong })).await["maxRunning"], 3);
+        for wrong in [json!(-1), json!(1.5), json!("2"), json!(9), json!(true)] {
+            assert_eq!(app.save(json!({ "runLimit": wrong })).await["runLimit"], 0);
         }
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         app.engine.start().await;
         assert_eq!(app.state().await["jobs"].as_array().unwrap().iter().filter(|j| j["status"] == "running").count(), 2);
         assert_eq!(app.job("helper").await["parentId"], "main-job");
@@ -393,16 +405,16 @@ fn chats_and_helpers_take_no_slots_and_the_queue_keeps_its_order() {
         assert_eq!(app.one("remove", json!(all[1])).await["ok"], false);
         assert_eq!(app.one("stop", json!(all[2])).await["ok"], true);
         assert_eq!(app.status(&all[2]).await, "stopped");
-        app.save(json!({ "maxRunning": 2 })).await;
+        app.save(json!({ "runLimit": 2 })).await;
         assert!(f.child(&all[1]).await.prompt().await.starts_with(&long));
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         f.child(&all[0]).await.exit(0);
         until!(app.status(&all[0]).await != "running");
         assert_eq!(app.status(&all[3]).await, "queued");
         f.child(&all[1]).await.exit(1);
         f.child(&all[3]).await;
         assert_eq!(app.status(&all[4]).await, "queued");
-        app.save(json!({ "maxRunning": 8 })).await;
+        app.save(json!({ "runLimit": 8 })).await;
         f.child(&all[4]).await;
 
         // The finished helper is announced, and once removed it stays away.
@@ -440,7 +452,7 @@ fn an_app_task_replaces_the_chat_row_of_its_own_session_and_disabled_helpers_sta
 fn a_waiting_reply_keeps_the_history_and_waiting_tasks_stop_with_a_restart() {
     run(|f| async move {
         let app = f.open();
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         let id = app.start(codex()).await;
         let child = f.child(&id).await;
         child.params("turn/start").await;
@@ -467,7 +479,7 @@ fn a_waiting_reply_keeps_the_history_and_waiting_tasks_stop_with_a_restart() {
 fn a_cancelled_follow_up_leaves_the_task_as_it_was() {
     run(|f| async move {
         let app = f.open();
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         let id = app.start(codex()).await;
         let child = f.child(&id).await;
         child.params("turn/start").await;
@@ -546,6 +558,7 @@ fn a_task_ends_with_its_program_whatever_that_leaves_behind() {
 fn quitting_stops_everything_and_starts_nothing() {
     run(|f| async move {
         let app = f.open();
+        app.save(json!({ "runLimit": 3 })).await;
         let mut all = vec![];
         for _ in 0..5 {
             all.push(app.start(json!({ "agent": "claude", "model": "sonnet" })).await);
@@ -966,7 +979,7 @@ fn free_models_run_in_any_project_and_their_key_stays_hidden() {
         assert!(!std::fs::read_to_string(f.data.join("jobs").join(format!("{id}.json"))).unwrap().contains("simulated-key"));
 
         // A waiting task starts by itself, but not without its key.
-        app.save(json!({ "maxRunning": 1 })).await;
+        app.save(json!({ "runLimit": 1 })).await;
         let blocking = app.start(claude()).await;
         let (first, second) = (app.start(choice.clone()).await, app.start(choice.clone()).await);
         f.child(&blocking).await.exit(0);
@@ -1024,10 +1037,10 @@ fn a_branch_copy_starts_after_a_warning_and_is_merged_back() {
         assert_eq!(app.call("clearHistory", &[]).await["count"], 0);
         // A task whose turn comes during a branch operation starts after it.
         Box::pin(app.project(json!({ "branchPerTask": false }))).await;
-        Box::pin(app.save(json!({ "maxRunning": 1 }))).await;
+        Box::pin(app.save(json!({ "runLimit": 1 }))).await;
         f.child(&Box::pin(app.start(claude())).await).await;
         let waiting = Box::pin(app.start(claude())).await;
-        let (merge, _) = tokio::join!(Box::pin(action("merge")), Box::pin(app.save(json!({ "maxRunning": 2 }))));
+        let (merge, _) = tokio::join!(Box::pin(action("merge")), Box::pin(app.save(json!({ "runLimit": 2 }))));
         assert_eq!(merge["needsCommit"], true);
         f.child(&waiting).await;
         assert_eq!(app.status(&waiting).await, "running");

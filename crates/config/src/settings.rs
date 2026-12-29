@@ -36,7 +36,7 @@ fn choices() -> Vec<(String, Vec<Value>)> {
         "theme": ["dark", "light", "system"], "accent": ["blue", "purple", "green", "orange", "pink", "teal"],
         "density": ["comfortable", "compact"], "textSize": ["normal", "small", "large"], "notify": [true, false],
         "defaultAgent": NAMES.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-        "maxRunning": [3, 1, 2, 4, 5, 6, 7, 8], "onLimit": ["ask", "wait", "stop"], "branchPerTask": [false, true],
+        "runLimit": [0, 1, 2, 3, 4, 5, 6, 7, 8], "onLimit": ["ask", "wait", "stop"], "branchPerTask": [false, true],
         "openAtLogin": [false, true], "startHidden": [false, true], "closeAction": ["ask", "tray", "quit"],
         "historySize": [300, 100, 1000], "saveUsage": [true, false], "runCooler": [true, false], "welcomed": [false, true]
     });

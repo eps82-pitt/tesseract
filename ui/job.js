@@ -806,6 +806,7 @@ function openTask(id) {
     rows.get(selected)?.setAttribute('aria-pressed',false);
     clearPanel();
     selected = id;
+    finishedButton();
     rows.get(id)?.setAttribute('aria-pressed',true);
     $('aside').hidden = false;
     teamView.refresh();

@@ -124,9 +124,11 @@ The app itself (with its WebView2 processes, not the agents) stays under 250 MB 
 - Keep only running jobs in full. For finished jobs hold a summary; `state()` and updates send `steps` as `[]` and `prompt`/`result` cut to 300 characters unless the job is running. Running jobs carry steps without `detail`, and only for the job last opened with `job(id)`; the interface fetches output when a step is opened. `job(id) -> Job` on the bridge returns the full record from disk when one is opened.
 - Never keep raw agent output. Read log files as streams, never whole. At most 500 steps per job: keep the first 50 and the latest 450.
 - The interface shows 40 "Earlier" rows and a "Show more" button, and drops a job's details when its panel closes.
+- "Earlier" can be collapsed (remembered); a search always shows its matches there.
+- "Needs you" in the sidebar shows only while a task needs the user. "Finished" below it counts main tasks that ended (done or failed) and were not opened since; a click opens the newest one.
 
 ## Running at once
-Setting `maxRunning` (1-8, default 3) limits jobs the app starts. Extra ones wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it. A follow-up that waits is saved as `job.followUp: {text, files, before}`; when it is cancelled or the app restarts, its text joins the conversation and the task is as it was before. Tasks whose project has a branch operation running wait for its end.
+No limit (user, 2026-12-29). The setting `runLimit` (0-8, default 0: none) has no control in the interface; the older `maxRunning` is ignored, so saved limits end. With a limit, extra jobs wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it. A follow-up that waits is saved as `job.followUp: {text, files, before}`; when it is cancelled or the app restarts, its text joins the conversation and the task is as it was before. Tasks whose project has a branch operation running wait for its end.
 
 ## Choosing a model
 The composer's agent picker is one menu grouped by agent: Claude, Codex, Gemini, Copilot, each a heading with its mark and its models beneath (names only, no descriptions). The user picks the model; the app never picks for them. The button shows mark and model name. The last choice is remembered per project (`settings.modelByProject`). A second small control sets effort when the model supports it, default "Auto": `autoEffort` in `savings.rs` picks Low, Medium or High from the text of the task, without asking a model. A harder reply can raise it, never lower it. The job keeps the level as `effort` and `autoEffort: true`, and the task shows it.
@@ -228,7 +230,7 @@ Calls: `list_subagents()` gives each enabled, installed agent with its models, o
 **Rules enforced by the app, not only by the prompt.**
 - Any main agent may start any agent and model that is on, its own included. Which one is its choice, by what suits the part and what usage is left.
 - Any level: a subagent gets the same tool, see Teams. App jobs always get `MISSION_CONTROL_HANDOFF=off`, so the older delegate script can't be used around the switch.
-- No limit on how many subagents a task starts or runs at once; the prompt asks for as many as the task needs without wasting tokens. They don't count towards `maxRunning`, otherwise parents waiting for children could block each other for ever.
+- No limit on how many subagents a task starts or runs at once; the prompt asks for as many as the task needs without wasting tokens. They don't count towards `runLimit`, otherwise parents waiting for children could block each other for ever.
 - A subagent works in its parent's folder (`job.folder` for a branch copy) and uses its own agent's permission setting, not its parent's. A read-only or plan parent only gets read-only subagents.
 - A main agent may allow or deny a permission request of its own subagents, once; "Always allow" stays with the user. The user sees the same request and may answer first. Requests from read-only subagents, and ones over 20 KB, are only for the user (`waitingForUser`).
 - Disabled agents, signed-out agents and agents at 100% of a limit are refused with a sentence the main agent can act on.
@@ -289,7 +291,7 @@ With Save usage on, workers get at most medium effort and managers and reviewers
 - Clicking a line of a diff opens a note field under it. Notes collect above the reply box, each removable, and go out with the next reply as `path:line`, the quoted line and the note. They are kept per task until sent.
 
 ## Voice typing
-A microphone button in the composer and in the reply box puts the cursor in the text field and opens Windows' own voice typing (Win+H), so nothing is installed and no key is needed. Bridge: `dictate() -> {ok, error?}`, handled in `crates/app`.
+The composer and reply microphones toggle native dictation. Ctrl+Alt+D also toggles it in Windows while Tesseract is running, including minimized or in the tray. First use asks to download whisper.cpp and Whisper small (about 195 MB). Audio is transcribed locally. Recording stops after two minutes. The app inserts at the saved selection without sending. External typing requires the original foreground window. Bridge: dictate() toggles recording and voiceUpdate reports progress.
 
 ## Skills, plugins, long chats and planned work (asked for by the user on 2026-12-28; wins over earlier sections where they differ)
 Every bridge method answers `{ok:false, error}` in plain English on failure, is listed in `ARGUMENTS`, `bridge.js` and the demo (`sample.js`), and is checked in the engine. New engine code goes in its own file; `jobs.rs` only gets the calls. New interface parts get their own file in `ui/`. Settings are never taken from an imported file when they run or connect to something.
