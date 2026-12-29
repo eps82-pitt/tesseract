@@ -18,7 +18,6 @@ const lineNotes = (() => {
   const where = note => note.path + ':' + note.line;
   // The minus sign tells the agent that the line and its number are from before the change.
   const text = note => where(note) + '\n> ' + (note.removed ? '-' : '') + note.quote + '\n' + note.text;
-  const needText = () => { message.required = !list(selected).length && !field.value.trim(); };
   // The open note is saved with the others while it is typed, so it is one of them after a restart.
   function withDraft() {
     const {id,...note} = draft || {}, typed = field.value.trim();
@@ -38,7 +37,6 @@ const lineNotes = (() => {
     if (id === selected) render();
   }
   function render() {
-    needText();
     chips.replaceChildren(...list(selected).map(note => {
       const chip = create('span','chip'), remove = iconButton('close','Remove note on ' + where(note));
       chip.title = text(note);
@@ -85,7 +83,7 @@ const lineNotes = (() => {
     if (field.value.trim()) done();
   };
   cancel.onclick = () => { field.value = ''; done(); };
-  field.oninput = () => { grow(field); needText(); save(); };
+  field.oninput = () => { grow(field); save(); };
   form.onkeydown = e => {
     if (e.isComposing) return;
     if (e.key === 'Escape') cancel.onclick();

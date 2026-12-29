@@ -896,11 +896,10 @@ $('#reply').onsubmit = async event => {
   if (sending.has(id) || attachments.reply.pending() || !canSend(jobs.get(id))) return;
   // A note that is still being typed goes along.
   lineNotes.close();
-  const notes = lineNotes.list(id);
-  if (!text && !notes.length) return;
+  const notes = lineNotes.list(id), files = attachments.reply.ids();
+  if (!text && !notes.length && !files.length) return message.focus();
   sending.add(id);
-  const files = attachments.reply.ids();
-  const result = await attemptFor(id,attachments.reply.error,() => bridge.reply({id,...chatOptions.values(id),text:[text,...notes.map(lineNotes.text)].filter(Boolean).join('\n\n'),files}));
+  const result = await attemptFor(id,attachments.reply.error,() => bridge.reply({id,...chatOptions.values(id),text:[text,...notes.map(lineNotes.text)].filter(Boolean).join('\n\n') || attachments.alone,files}));
   sending.delete(id);
   if (result?.ok) {
     attachments.reply.sent(files,id);

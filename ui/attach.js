@@ -1,5 +1,7 @@
 'use strict';
 const attachments = (() => {
+  // Agents and the task list need some text, so files sent alone get this.
+  const alone = 'See attached.';
   function setup(box,key,project) {
     const form = box.form, clip = iconButton('clip','Attach files');
     const chips = create('div','chips'), error = create('p','error');
@@ -218,6 +220,7 @@ const attachments = (() => {
       projectChanged:() => { if (folder !== project()) dismiss(); }};
   }
   return {
+    alone,
     composer:setup(promptBox,() => 'composer',() => currentProject),
     reply:setup(message,() => selected,() => jobs.get(selected)?.project)
   };

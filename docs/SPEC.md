@@ -190,7 +190,7 @@ In the Files view, a box above the tree: typing filters file names; Enter or Ctr
 - `search({project, text, matchCase}) -> {ok, results:[{path, line, text}], truncated}`: `git grep -n -I -z --fixed-strings --untracked` (`--no-index --exclude-standard` without git), text passed with `-e`. At most 1,000 results, each line cut to 300 characters.
 
 ### Images and files in prompts
-In the composer and the reply box: paste an image, drop files, or press the paperclip. Each shows as a small chip with thumbnail or name and a remove button. Typing `@` lists the project's files to pick from and inserts `@path`.
+In the composer and the reply box: paste an image, drop files, or press the paperclip. Each shows as a small chip with thumbnail or name and a remove button. Typing `@` lists the project's files to pick from and inserts `@path`. Attachments can be sent without text; the message then reads "See attached."
 - `attach({name, data:Uint8Array}) -> {ok, file?}` for pasted or dropped content; `pickFiles() -> {ok, files}` native picker. Both copy into `<userData>/attachments/<uuid><safe ext>`, at most 20 MB each and 10 per message, and return `{id, name, image:boolean}`. Copies older than 30 days are removed at start.
 - `start` and `reply` accept `files:[id]`. The prompt gets a closing "Attached files:" list of `original name: full path`. claude: `--add-dir <attachments>`. codex: images as `localImage` input. gemini and copilot: `--add-dir <attachments>` and images inside the message. When launching a `.cmd`, pass such paths through environment variables like `MC_LAUNCHER`, never as raw text on the command line. Queued jobs keep their files.
 

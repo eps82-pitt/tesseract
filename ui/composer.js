@@ -300,14 +300,14 @@ $('#creation').onsubmit = async e => {
 composer.onsubmit = async event => {
   event.preventDefault();
   const prompt = promptBox.value.trim(), project = projectSelect.value, picked = choice();
-  if (busy || attachments.composer.pending() || !project || !prompt) return promptBox.focus();
+  if (busy || attachments.composer.pending() || !project || !prompt && !attachments.composer.ids().length) return promptBox.focus();
   if (!picked) return openModels();
   busy = true;
   if (!await switchView('tasks')) { busy = false; return; }
   const files = attachments.composer.ids(), shown = filter;
   const subagents = subagentsEnabled(project);
   showPicks();
-  const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt,files,subagents};
+  const payload = {project,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,prompt:prompt || attachments.alone,files,subagents};
   let result;
   try {
     result = await bridge.start(payload);
