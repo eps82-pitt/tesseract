@@ -19,6 +19,7 @@ fn options(folder: &tempfile::TempDir, calls: &Rc<RefCell<Vec<(String, Value)>>>
             })
         }),
         peek: Rc::new(move |id| if id == "a" { job.borrow().clone() } else { Value::Null }),
+        hear: Rc::new(|pcm| Box::pin(async move { if pcm.is_empty() { Err("No speech".into()) } else { Ok(format!("{} bytes", pcm.len())) } })),
     }
 }
 async fn started() -> Fake {
@@ -111,6 +112,25 @@ fn another_website_cannot_use_the_page() {
     });
 }
 #[test]
+fn only_a_paired_phone_can_send_a_recording() {
+    run(async {
+        let fake = started().await;
+        let (both, host) = (fake.pair().await, fake.host());
+        let (token, key) = both.split_once(' ').unwrap();
+        let ask = |path: &str, key: &str, kind: &str, length: usize, body: String| fake.raw(format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: {kind}\r\nCookie: {COOKIE}={token}\r\nX-Tess-Key: {key}\r\nContent-Length: {length}\r\n\r\n{body}"));
+        let two_minutes = 3_840_000;
+        let (status, out) = ask("/voice", key, "audio/pcm", two_minutes, "a".repeat(two_minutes)).await;
+        assert!(status == 200 && out.contains("3840000 bytes"), "{out}");
+        assert!(ask("/voice", key, "audio/pcm", 0, String::new()).await.1.contains("No speech"));
+        // Refused from the head alone, before the recording is taken.
+        assert_eq!(ask("/voice", "guess", "audio/pcm", two_minutes, String::new()).await.0, 413);
+        assert_eq!(ask("/voice", "guess", "audio/pcm", 2, "aa".into()).await.0, 401);
+        assert_eq!(ask("/voice", key, "audio/pcm", 5_000_000, String::new()).await.0, 413);
+        assert_eq!(ask("/call", key, "application/json", two_minutes, String::new()).await.0, 413);
+        assert_eq!(ask("/voice", key, "text/plain", 2, "aa".into()).await.0, 403);
+    });
+}
+#[test]
 fn five_wrong_codes_end_the_code() {
     run(async {
         let fake = started().await;
@@ -182,6 +202,42 @@ fn an_unreadable_push_key_keeps_the_phones_notifications() {
         fake.phone.set_push(&id, Value::Null);
         assert!(fake.phone.push_key().is_some());
     });
+}
+#[test]
+fn a_paired_phone_gets_the_pictures_of_a_task_and_no_other_file() {
+    run(async {
+        let fake = started().await;
+        let both = fake.pair().await;
+        let (token, key) = both.split_once(' ').unwrap();
+        std::fs::write(fake.folder.path().join("shot.png"), "0123456789").unwrap();
+        *fake.job.borrow_mut() = json!({ "id": "a", "title": "T", "status": "done", "project": fake.folder.path(), "result": "Done: shot.png and phone.json" });
+        let seen = fake.call(&both, json!({ "method": "job", "id": "a" })).await["job"]["media"].clone();
+        assert!(seen.as_array().unwrap().len() == 1 && seen[0]["name"] == "shot.png" && seen[0]["video"] == false, "{seen}");
+        let id = text(&seen[0], "id").to_string();
+        let get = |path: String, more: String| fake.raw(format!("GET {path} HTTP/1.1\r\nHost: {}\r\n{more}\r\n", fake.host()));
+        let cookie = format!("Cookie: {COOKIE}={token}\r\n");
+        let whole = get(format!("/media/a/{id}?key={key}"), cookie.clone()).await;
+        assert!(whole.0 == 200 && whole.1.contains("Content-Type: image/png") && whole.1.ends_with("\r\n\r\n0123456789"), "{}", whole.1);
+        let part = get(format!("/media/a/{id}?key={key}"), format!("{cookie}Range: bytes=2-4\r\n")).await;
+        assert!(part.0 == 206 && part.1.contains("Content-Range: bytes 2-4/10") && part.1.ends_with("\r\n\r\n234"), "{}", part.1);
+        assert_eq!(get(format!("/media/a/{id}?key={key}"), format!("{cookie}Range: bytes=10-\r\n")).await.0, 416);
+        assert_eq!(get(format!("/media/a/{id}"), cookie.clone()).await.0, 401);
+        assert_eq!(get(format!("/media/a/{id}?key={key}"), String::new()).await.0, 401);
+        assert_eq!(get(format!("/media/b/{id}?key={key}"), cookie.clone()).await.0, 404);
+        assert_eq!(get(format!("/media/a/..%2Fphone.json?key={key}"), cookie).await.0, 404);
+    });
+}
+#[test]
+fn a_notification_names_the_project_and_what_happened() {
+    let note = |status: &str, result: &str| push_text("Task finished", &json!({ "title": "Fix login", "project": "C:\\dev\\shop", "status": status, "result": result }));
+    let done = |result: &str| { let (title, body) = note("done", result); assert_eq!(title, "shop"); body };
+    assert_eq!(done("## What I did today\n\nDone. **Fixed** the login in [`app.js`](C:/dev/shop/app.js). All tests pass."), "Fixed the login in app.js");
+    assert_eq!(done("One two three four five six seven eight nine ten eleven"), "One two three four five six seven eight nine ten…");
+    assert_eq!(done("Done.\n```\nsome code goes here\n```"), "Fix login");
+    assert_eq!(done(""), "Fix login");
+    assert_eq!(note("failed", "Some long error text").1, "Failed: Fix login");
+    assert_eq!(note("needs-you", "").1, "Needs you: Fix login");
+    assert_eq!(push_text("Usage limit warning", &json!({ "title": "Claude: 90% used", "status": "warning" })), ("Usage limit warning".into(), "Claude: 90% used".into()));
 }
 #[test]
 fn updates_reach_the_phone_until_access_ends() {

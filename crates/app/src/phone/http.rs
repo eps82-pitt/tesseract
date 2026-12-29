@@ -1,12 +1,14 @@
 //! Just enough HTTP for one page and its calls: one request per connection, behind Tailscale's proxy.
 use std::borrow::Cow;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 const HEAD: usize = 16 * 1024;
 const BODY: usize = 512 * 1024;
+/// Two minutes of voice.
+const LARGE: usize = 4 * 1024 * 1024;
 /// A second copy of one of these could mean something else to the proxy than to us.
 const SINGLE: [&str; 6] = ["host", "origin", "cookie", "content-length", "content-type", "tailscale-user-login"];
 
@@ -63,7 +65,8 @@ fn head(data: &[u8]) -> Result<Option<(Request, usize)>, u16> {
 }
 
 /// None when the other side left without asking anything. The error is the status to answer with.
-pub async fn read(stream: &mut TcpStream) -> Result<Option<Request>, u16> {
+/// `large` says from the head alone whether a request may bring more than usual.
+pub async fn read(stream: &mut TcpStream, large: &dyn Fn(&Request) -> bool) -> Result<Option<Request>, u16> {
     let mut data = Vec::with_capacity(2048);
     let whole_head = async {
         loop {
@@ -81,7 +84,8 @@ pub async fn read(stream: &mut TcpStream) -> Result<Option<Request>, u16> {
         text if text.bytes().all(|b| b.is_ascii_digit()) => text.parse::<usize>().map_err(|_| 413u16)?,
         _ => return Err(400),
     };
-    if length > BODY {
+    let long = length > BODY;
+    if length > LARGE || (long && !large(&request)) {
         return Err(413);
     }
     let mut body = data.split_off(used);
@@ -93,7 +97,7 @@ pub async fn read(stream: &mut TcpStream) -> Result<Option<Request>, u16> {
         }
         Ok(())
     };
-    timeout(Duration::from_secs(30), rest).await.map_err(|_| 408u16)??;
+    timeout(Duration::from_secs(if long { 120 } else { 30 }), rest).await.map_err(|_| 408u16)??;
     body.truncate(length);
     request.body = body;
     Ok(Some(request))
@@ -115,13 +119,16 @@ impl Response {
 }
 
 /// `length` is None for a stream that goes on until one side closes.
-fn start_of(response: &Response, length: Option<usize>) -> String {
-    let reason = if response.status == 200 { "OK" } else { "Error" };
-    let mut out = format!("HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
-        Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; \
+fn start_of(response: &Response, length: Option<u64>) -> String {
+    let reason = if response.status < 300 { "OK" } else { "Error" };
+    let mut out = format!("HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nConnection: close\r\n\
+        Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; manifest-src 'self'; \
         worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Opener-Policy: same-origin\r\n\
         Cross-Origin-Resource-Policy: same-origin\r\n", response.status, response.kind);
+    if !response.headers.iter().any(|(name, _)| *name == "Cache-Control") {
+        out += "Cache-Control: no-store\r\n";
+    }
     if let Some(length) = length {
         out += &format!("Content-Length: {length}\r\n");
     }
@@ -139,11 +146,57 @@ pub async fn write(stream: &mut (impl AsyncWriteExt + Unpin), data: &[u8]) -> bo
     timeout(Duration::from_secs(30), send).await.is_ok_and(|sent| sent.is_ok())
 }
 pub async fn send(stream: &mut TcpStream, response: &Response) {
-    let mut out = start_of(response, Some(response.body.len())).into_bytes();
+    let mut out = start_of(response, Some(response.body.len() as u64)).into_bytes();
     out.extend_from_slice(&response.body);
     if write(stream, &out).await {
         let _ = stream.shutdown().await;
     }
+}
+/// The part of a file that was asked for, with its end excluded. None is all of it, also for forms nobody uses here.
+fn range(asked: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some((from, to)) = asked.strip_prefix("bytes=").and_then(|r| r.split_once('-')) else { return Ok(None) };
+    let (from, to) = match (from.parse::<u64>(), to.parse::<u64>()) {
+        (Ok(from), Ok(to)) if to >= from => (from, to.saturating_add(1).min(size)),
+        (Ok(from), Err(_)) if to.is_empty() => (from, size),
+        (Err(_), Ok(last)) if from.is_empty() => (size.saturating_sub(last), size),
+        _ => return Ok(None),
+    };
+    if from < to { Ok(Some((from, to))) } else { Err(()) }
+}
+/// Sends a file in pieces. An iPhone plays a video only when it can ask for parts of it.
+pub async fn send_file(stream: &mut TcpStream, path: &std::path::Path, kind: &'static str, asked: &str) {
+    let open = async {
+        let file = tokio::fs::File::open(path).await?;
+        let size = file.metadata().await?.len();
+        Ok::<_, std::io::Error>((file, size))
+    };
+    let Ok((mut file, size)) = open.await else { return send(stream, &Response::json(404, &base::fail("This file is gone."))).await };
+    let mut response = Response::new(200, kind, &b""[..]);
+    response.headers = vec![("Accept-Ranges", "bytes".into()), ("Cache-Control", "private, max-age=3600".into())];
+    let (from, to) = match range(asked, size) {
+        Ok(None) => (0, size),
+        Ok(Some((from, to))) => {
+            response.status = 206;
+            response.headers.push(("Content-Range", format!("bytes {from}-{}/{size}", to - 1)));
+            (from, to)
+        }
+        Err(()) => {
+            response.status = 416;
+            response.headers = vec![("Content-Range", format!("bytes */{size}"))];
+            return send(stream, &response).await;
+        }
+    };
+    if file.seek(std::io::SeekFrom::Start(from)).await.is_err() || !write(stream, start_of(&response, Some(to - from)).as_bytes()).await {
+        return;
+    }
+    let mut left = file.take(to - from);
+    let mut piece = vec![0; 64 * 1024];
+    while let Ok(n @ 1..) = left.read(&mut piece).await {
+        if !write(stream, &piece[..n]).await {
+            return;
+        }
+    }
+    let _ = stream.shutdown().await;
 }
 pub fn stream_start() -> String {
     start_of(&Response::new(200, "text/event-stream", &b""[..]), None)
@@ -153,6 +206,12 @@ pub fn stream_start() -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_part_of_a_file_is_never_more_than_the_file() {
+        assert_eq!([range("", 10), range("bytes=0-1", 10), range("bytes=4-", 10), range("bytes=-3", 10), range("bytes=8-99", 10), range("bytes=0-1,4-5", 10)],
+            [Ok(None), Ok(Some((0, 2))), Ok(Some((4, 10))), Ok(Some((7, 10))), Ok(Some((8, 10))), Ok(None)]);
+        assert!([range("bytes=10-", 10), range("bytes=-0", 10), range("bytes=0-", 0)].iter().all(Result::is_err));
+    }
     #[test]
     fn a_request_is_read_only_when_it_is_clear() {
         let start = "POST /call?a=1 HTTP/1.1\r\nHost: a\r\nCookie: x=1; __Host-tess=abc\r\nContent-Length: 2\r\n\r\n";

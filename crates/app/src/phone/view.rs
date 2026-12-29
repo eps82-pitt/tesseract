@@ -4,6 +4,7 @@ use base::{Value, js::{head, len, text, truthy}, json};
 const JOBS: usize = 150;
 const MESSAGES: usize = 60;
 const LONG: usize = 40_000;
+const ACTIVITY: usize = 300;
 /// Somebody who cannot read a whole command on the phone answers it on the computer.
 pub const COMMAND: usize = 8_000;
 
@@ -133,6 +134,19 @@ pub fn detail(job: &Value) -> Value {
             s
         }).collect();
     }
+    // What was done, without what the tools answered.
+    let done: Value = job["steps"].as_array().into_iter().flatten()
+        .filter(|s| ["read", "edit", "run", "search", "handoff", "error"].contains(&text(s, "kind"))).cloned().collect();
+    out["activity"] = last(&done, ACTIVITY).iter().map(|step| {
+        let mut s = pick(step, &["id", "at", "kind", "ok", "blocked"]);
+        s["text"] = cut(&step["text"], 200);
+        match text(step, "kind") {
+            "run" => s["detail"] = cut(&json!(text(step, "detail").lines().next()), 300),
+            "error" => s["detail"] = cut(&step["detail"], 2_000),
+            _ => {}
+        }
+        s
+    }).collect();
     out["files"] = job["filesChanged"].as_array().into_iter().flatten().take(200).cloned().collect();
     out
 }
@@ -169,5 +183,13 @@ mod tests {
         let old = detail(&json!({ "id": "a", "steps": steps }));
         assert!(old["steps"].as_array().unwrap().len() == 1 && old["steps"][0]["detail"] == "Hi there");
         assert!(detail(&json!({ "id": "a", "steps": steps, "messages": [] })).get("steps").is_none());
+    }
+    #[test]
+    fn activity_tells_what_was_done_but_not_what_tools_answered() {
+        let steps = json!([{ "id": "1", "kind": "tool", "text": "SECRET" }, { "id": "2", "kind": "run", "text": "Run tests", "detail": "npm test\nSECRET", "ok": false },
+            { "id": "3", "kind": "read", "text": "Read a.env", "detail": "a.env\nSECRET" }, { "id": "4", "kind": "error", "text": "Broken", "detail": "Broken: why" }]);
+        let seen = detail(&json!({ "id": "a", "steps": steps, "messages": [] }));
+        assert!(!seen.to_string().contains("SECRET"), "{seen}");
+        assert_eq!((seen["activity"].as_array().unwrap().len(), &seen["activity"][0]["detail"], &seen["activity"][2]["detail"]), (3, &json!("npm test"), &json!("Broken: why")));
     }
 }

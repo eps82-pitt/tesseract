@@ -21,6 +21,8 @@ enum Phase {
     #[default]
     Idle,
     Busy,
+    /// Busy with a recording from the phone.
+    Phone,
     Listening(mpsc::Sender<Result<(), String>>),
 }
 
@@ -82,6 +84,27 @@ fn status(app: &AppHandle, phase: &str, text: &str, external: bool) {
     }
 }
 
+const IN_USE: &str = "Voice typing is in use. Try again in a moment.";
+
+/// What the phone recorded, as 16 kHz mono samples of 16 bits. Takes as long as Whisper does.
+pub fn hear(app: &AppHandle, pcm: &[u8]) -> Result<String, String> {
+    let engine = engine(app)?;
+    if !engine.is_dir() {
+        return Err("Click the microphone in Tesseract on your computer once to set up voice typing.".into());
+    }
+    let state = app.state::<Voice>();
+    {
+        let mut phase = state.0.lock().unwrap();
+        if !matches!(*phase, Phase::Idle) {
+            return Err(IN_USE.into());
+        }
+        *phase = Phase::Phone;
+    }
+    let text = transcribe(&engine, pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect());
+    *state.0.lock().unwrap() = Phase::Idle;
+    text
+}
+
 fn toggle(app: AppHandle, target: Option<Target>) {
     let state = app.state::<Voice>();
     let mut phase = state.0.lock().unwrap();
@@ -91,6 +114,10 @@ fn toggle(app: AppHandle, target: Option<Target>) {
             return;
         }
         Phase::Busy => return,
+        Phase::Phone => {
+            drop(phase);
+            return status(&app, "Dictation stopped", IN_USE, target.is_some());
+        }
         Phase::Idle => *phase = Phase::Busy,
     }
     drop(phase);
@@ -223,9 +250,13 @@ fn system_tool(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn engine(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("whisper-1.8.2-small-q5"))
+}
+
 fn install(app: &AppHandle, external: bool) -> Result<Option<PathBuf>, String> {
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    let engine = root.join("whisper-1.8.2-small-q5");
+    let engine = engine(app)?;
     if engine.is_dir() {
         return Ok(Some(engine));
     }
@@ -299,9 +330,13 @@ fn run(app: &AppHandle, external: bool, engine: PathBuf) -> Result<String, Strin
         "Keep the same window active.",
         external,
     );
-    let samples = samples.lock().unwrap();
-    let rate = config.sample_rate().0;
-    if samples.len() < rate as usize / 4 || !samples.iter().any(|v| v.abs() > 0.005) {
+    let samples = resample(&samples.lock().unwrap(), config.sample_rate().0 as usize).collect();
+    transcribe(&engine, samples)
+}
+
+/// 16 kHz mono samples to text.
+fn transcribe(engine: &Path, samples: Vec<i16>) -> Result<String, String> {
+    if samples.len() < 4000 || !samples.iter().any(|v| v.unsigned_abs() > 160) {
         return Err("No speech detected. Check your microphone.".into());
     }
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -313,7 +348,7 @@ fn run(app: &AppHandle, external: bool, engine: PathBuf) -> Result<String, Strin
     };
     let mut wav =
         hound::WavWriter::create(tmp.path().join("audio.wav"), spec).map_err(|e| e.to_string())?;
-    for v in resample(&samples, rate as usize) {
+    for v in samples {
         wav.write_sample(v).map_err(|e| e.to_string())?;
     }
     wav.finalize().map_err(|e| e.to_string())?;
@@ -383,6 +418,13 @@ mod tests {
                 vec![16383; 16000]
             );
         }
+    }
+    #[test]
+    fn silence_is_not_transcribed() {
+        for samples in [vec![], vec![9000; 100], vec![20; 16000]] {
+            assert!(transcribe(Path::new("missing"), samples).unwrap_err().starts_with("No speech"));
+        }
+        assert!(!transcribe(Path::new("missing"), vec![9000; 16000]).unwrap_err().starts_with("No speech"));
     }
     #[test]
     fn ends_a_program_that_hangs() {

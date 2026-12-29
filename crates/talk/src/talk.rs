@@ -533,7 +533,8 @@ impl Acp {
         let file = if ok == Some(true) && kind == "edit" { Self::file(&tool["rawInput"], &["Path", "path"], &tool) } else { "" };
         let mut state = self.state.borrow_mut();
         self.line.emit(json!({ "type": "step", "key": id, "kind": kind, "text": title, "detail": detail, "ok": ok, "done": done,
-            "blocked": done && state.refused.contains(&id), "file": file }));
+            "blocked": done && state.refused.contains(&id), "file": file,
+            "pictures": list(&tool["content"]).map(|block| &block["content"]).filter(|c| done && c["type"] == "image").collect::<Vec<_>>() }));
         if done {
             state.tools.remove(&id);
         } else {

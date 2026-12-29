@@ -105,13 +105,17 @@ impl Shell {
         if packaged {
             system::open_at_login(truthy(&settings["openAtLogin"]), &program);
         }
-        let (caller, looker) = (engine.clone(), engine.clone());
+        let (caller, looker, speaker) = (engine.clone(), engine.clone(), shell.app.clone());
         // The checks run beside the installed app, so they bring their own port and never go online.
         let port = if cfg!(feature = "checks") { std::env::var("TESS_TEST_PHONE").ok().and_then(|p| p.parse().ok()).unwrap_or(0) } else { phone::PORT };
         let _ = shell.phone.set(Phone::new(phone::Options {
             file: shell.data.join("phone.json"), port, add_on: (!cfg!(feature = "checks")).then(|| phone::AddOn::new(&shell.data)),
             call: Rc::new(move |method, args| { let engine = caller.clone(); Box::pin(async move { engine.call(&method, &args).await }) }),
             peek: Rc::new(move |id| looker.peek(id)),
+            hear: Rc::new(move |pcm| {
+                let app = speaker.clone();
+                Box::pin(async move { tokio::task::spawn_blocking(move || crate::voice::hear(&app, &pcm)).await.unwrap_or_else(|e| Err(e.to_string())) })
+            }),
         }));
         shell.tray().map_err(|e| e.to_string())?;
         if !truthy(&settings["startHidden"]) {

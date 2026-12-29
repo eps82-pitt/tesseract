@@ -1,5 +1,6 @@
 //! Reads what an agent prints, one JSON row per line, and keeps its task up to date.
 use crate::{Host, gemini};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use base::{Job, agents::valid_id, conversation::{append_message, keep_answer}, job::{add_step, finish, limit, says_limit_reached, short, usage_message},
     js::{self, delete, iso, map_text, now, number, parse_date, replace, string, test, text, truthy}, proc::Utf8, re,
     titles::{answer_text, set_title}};
@@ -191,6 +192,8 @@ pub struct Events {
     /// Claude's `unifiedWindows`, or null.
     pub limits: Option<Box<dyn Fn(&Value)>>,
     pub model: Option<Box<dyn Fn(&str)>>,
+    /// Keeps a picture a tool returned and says where: its file name and content.
+    pub picture: Option<Box<dyn Fn(&str, &[u8]) -> Option<String>>>,
     /// Applied to every text, to remove secrets.
     pub sanitize: Option<Rc<dyn Fn(&str) -> String>>,
 }
@@ -315,6 +318,23 @@ impl Parser {
         let mut job = self.job.borrow_mut();
         if let Some(step) = job["steps"].as_array_mut().and_then(|steps| steps.iter_mut().rev().find(|s| text(s, "id") == id)) {
             change(step)
+        }
+    }
+    /// Keeps what a browser or another tool showed the agent. A picture it only read is a file already.
+    fn pictures<'a>(&self, step: &str, blocks: impl Iterator<Item = &'a Value>) {
+        let Some(keep) = &self.events.picture else { return };
+        let read = self.job.borrow()["steps"].as_array().is_some_and(|steps| steps.iter().rev().any(|s| text(s, "id") == step && text(s, "kind") == "read"));
+        if read {
+            return;
+        }
+        let kept: Vec<String> = blocks.filter(|b| text(b, "type") == "image").take(10).filter_map(|block| {
+            // Claude's own form, and the one of MCP and ACP.
+            let (kind, data) = if truthy(&block["source"]) { (text(&block["source"], "media_type"), text(&block["source"], "data")) } else { (text(block, "mimeType"), text(block, "data")) };
+            let name = match kind { "image/png" => "picture.png", "image/jpeg" => "picture.jpg", "image/webp" => "picture.webp", "image/gif" => "picture.gif", _ => return None };
+            keep(name, &STANDARD.decode(data).ok()?)
+        }).collect();
+        if !kept.is_empty() {
+            self.edit(step, |step| step["pictures"] = json!(kept));
         }
     }
     fn say(&self, said: &str) {
@@ -491,6 +511,7 @@ impl Parser {
                 block(step);
             }
         });
+        self.pictures(&step, result["content"].as_array().into_iter().flatten());
     }
 
     fn shortened(&self) {
@@ -577,13 +598,14 @@ impl Parser {
                             block(step);
                         }
                     });
+                    self.pictures(&call, item["result"]["content"].as_array().into_iter().flatten());
                 }
             }
             _ => {}
         }
     }
 
-    /// A step that is sent again while it goes on: `{key, kind, text, detail, ok, done, blocked, file}`.
+    /// A step that is sent again while it goes on: `{key, kind, text, detail, ok, done, blocked, file, pictures}`.
     fn live(&self, row: &Value) {
         let (kind, key, ok, done) = (text(row, "kind"), id_of(&row["key"]), row["ok"].as_bool(), truthy(&row["done"]));
         let blocked = truthy(&row["blocked"]);
@@ -608,6 +630,7 @@ impl Parser {
                 step["blocked"] = json!(true);
             }
         });
+        self.pictures(&step, row["pictures"].as_array().into_iter().flatten());
         let mut job = self.job.borrow_mut();
         if kind == "say" && done && ok == Some(true) {
             append_message(&mut job, "assistant", &detail, &at);

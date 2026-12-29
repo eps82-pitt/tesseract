@@ -56,7 +56,7 @@ impl Notifications {
     pub fn deliver(&self, job: &Job) {
         let copy = {
             let job = job.borrow();
-            json!({ "id": job["id"], "title": job["title"], "status": state_of(&job) })
+            json!({ "id": job["id"], "title": job["title"], "project": job["project"], "result": job["result"], "status": state_of(&job) })
         };
         self.send(copy);
     }

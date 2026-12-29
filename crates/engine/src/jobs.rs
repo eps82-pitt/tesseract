@@ -1211,9 +1211,11 @@ impl Engine {
         let (limits, profile) = (self.limits.clone(), text(&job.borrow(), "profile").to_string());
         let (models, task) = (self.models.clone(), job.clone());
         let claude = agent == "claude";
+        let attachments = self.attachments.clone();
         Events { host: Some(host), changed: Some(Box::new(changed)), session: Some(Box::new(session)), sanitize,
             limits: Some(Box::new(move |info| limits.claude(info, Some(&profile)))),
-            model: claude.then(|| Box::new(move |id: &str| models.reported(&task, id)) as Box<dyn Fn(&str)>) }
+            model: claude.then(|| Box::new(move |id: &str| models.reported(&task, id)) as Box<dyn Fn(&str)>),
+            picture: Some(Box::new(move |name, data| attachments.keep(name, data).map(|path| path.to_string_lossy().into_owned()))) }
     }
 
     /// Reads what the agent prints until it has ended.

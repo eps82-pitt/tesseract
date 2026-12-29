@@ -1,6 +1,7 @@
 //! The page for the user's phone. It listens on this computer only; the add-on brings the user's own devices to it.
 mod connector;
 mod http;
+mod media;
 mod view;
 
 use base::{Value, fail, js::{self, head, text, truthy}, json, store::{read_json, write_json}};
@@ -26,6 +27,8 @@ const PHONES: usize = 10;
 /// Reaching the page without Tailscale is only for tests and for trying the page on this computer.
 const LOCAL: bool = cfg!(test) || cfg!(debug_assertions) || cfg!(feature = "checks");
 const NOT_SAVED: &str = "Could not save phone access. Check the disk and try again.";
+/// Takes a recording, so more than the others, but only from a connected phone.
+const VOICE: &str = "/voice";
 /// Seconds between tries, then always the last one.
 const WAITS: [u64; 6] = [5, 10, 20, 40, 60, 300];
 
@@ -38,6 +41,8 @@ pub struct Options {
     pub call: Rc<dyn Fn(String, Vec<Value>) -> Later<Result<Value, String>>>,
     /// A whole task, without marking it as open in the window.
     pub peek: Rc<dyn Fn(&str) -> Value>,
+    /// A recording to text: 16 kHz mono samples of 16 bits.
+    pub hear: Rc<dyn Fn(Vec<u8>) -> Later<Result<String, String>>>,
 }
 struct Code {
     text: String,
@@ -64,6 +69,51 @@ pub struct Phone {
     busy: tokio::sync::Mutex<()>,
 }
 
+/// The first sentence of an answer that says something, in at most ten words.
+fn few_words(answer: &str) -> Option<String> {
+    let mut code = false;
+    for line in answer.lines().map(str::trim) {
+        let fence = line.starts_with("```");
+        code ^= fence;
+        if fence || code || line.starts_with(['|', '#', '!']) {
+            continue;
+        }
+        let mut plain = line.replace(['*', '`'], "");
+        while let Some(at) = plain.find("](") {
+            let end = plain[at..].find(')').map_or(plain.len(), |n| at + n + 1);
+            plain.replace_range(at..end, "");
+        }
+        let plain = plain.replace('[', "");
+        for sentence in plain.trim_start_matches(['-', '>', ' ']).split_inclusive(['.', '!', '?', ':', ';']).fold(Vec::<String>::new(), |mut all, part| {
+            // A dot inside a word, such as in a file name, ends nothing.
+            match all.last_mut().filter(|_| !part.starts_with(' ')) {
+                Some(last) => last.push_str(part),
+                None => all.push(part.into()),
+            }
+            all
+        }) {
+            let words: Vec<&str> = sentence.split_whitespace().collect();
+            if words.len() > 2 {
+                let short = words[..words.len().min(10)].join(" ");
+                let more = words.len() > 10 || short.len() > head(&short, 100).len();
+                return Some(format!("{}{}", head(&short, 100).trim_end_matches(['.', ':', ';', ',']), if more { "…" } else { "" }));
+            }
+        }
+    }
+    None
+}
+/// A notification: the project, which phones show in bold, then what happened.
+fn push_text(what: &str, job: &Value) -> (String, String) {
+    let project = head(js::string(&job["project"]).trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(""), 80);
+    let title = head(text(job, "title"), 100);
+    let happened = match text(job, "status") {
+        "done" => few_words(text(job, "result")).unwrap_or_else(|| if title.is_empty() { what.into() } else { title.into() }),
+        "failed" => format!("Failed: {title}"),
+        "needs-you" => format!("Needs you: {title}"),
+        _ => title.into(),
+    };
+    (if project.is_empty() { what } else { project }.into(), happened)
+}
 fn random_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
@@ -311,7 +361,7 @@ impl Phone {
     }
 
     async fn answer(self: &Rc<Self>, mut stream: TcpStream) {
-        let request = match http::read(&mut stream).await {
+        let request = match http::read(&mut stream, &|r| r.post && r.path == VOICE && self.allowed(r).is_ok()).await {
             Ok(Some(request)) => request,
             Ok(None) => return,
             Err(status) => return http::send(&mut stream, &Response::json(status, &fail("Invalid request"))).await,
@@ -321,6 +371,15 @@ impl Phone {
                 Ok(id) => return self.stream(stream, id).await,
                 Err(refused) => return http::send(&mut stream, &refused).await,
             }
+        }
+        if let Some((job, id)) = request.path.strip_prefix("/media/").and_then(|p| p.split_once('/')).filter(|_| !request.post) {
+            if let Err(refused) = self.allowed(&request) {
+                return http::send(&mut stream, &refused).await;
+            }
+            return match self.media(job).await.into_iter().find(|m| m.id == id) {
+                Some(found) => http::send_file(&mut stream, &found.path, found.kind, request.header("range")).await,
+                None => http::send(&mut stream, &Response::json(404, &fail("This file is gone."))).await,
+            };
         }
         let response = self.route(&request).await;
         http::send(&mut stream, &response).await;
@@ -332,7 +391,7 @@ impl Phone {
         let scheme = if local { "http" } else { "https" };
         self.is_on() && known && !request.has("tailscale-funnel-request")
             && (!request.post || (request.header("origin") == format!("{scheme}://{}", request.header("host"))
-                && request.header("content-type").split(';').next() == Some("application/json")))
+                && request.header("content-type").split(';').next() == Some(if request.path == VOICE { "audio/pcm" } else { "application/json" })))
     }
     /// Who Tailscale says is asking. The add-on removes this header from what others send.
     fn login<'a>(&self, request: &'a Request) -> &'a str {
@@ -347,7 +406,7 @@ impl Phone {
             return refuse(403, "This address is not allowed.");
         }
         // Other services on this computer's name get the cookie too, but only our own page can read the key.
-        // A stream cannot send headers, so its address has the key.
+        // A stream, picture or video cannot send headers, so its address has the key.
         let key = match request.header("x-tess-key") { "" if !request.post => request.query.strip_prefix("key=").unwrap_or_default(), key => key };
         let (token, login) = (request.cookie(COOKIE), self.login(request));
         if token.is_empty() || key.is_empty() || login.is_empty() {
@@ -359,12 +418,22 @@ impl Phone {
             None => refuse(401, "Connect this phone first."),
         }
     }
+    async fn media(&self, job: &str) -> Vec<media::Media> {
+        let job = (self.o.peek)(job);
+        tokio::task::spawn_blocking(move || media::of(&job)).await.unwrap_or_default()
+    }
     async fn route(self: &Rc<Self>, request: &Request) -> Response {
         if !self.is_ours(request) {
             return Response::json(403, &fail("This address is not allowed."));
         }
         if !request.post {
             return file(request).unwrap_or_else(|| Response::json(404, &fail("Not found")));
+        }
+        if request.path == VOICE {
+            return match self.allowed(request) {
+                Ok(_) => Response::json(200, &(self.o.hear)(request.body.clone()).await.map_or_else(fail, |text| json!({ "ok": true, "text": text }))),
+                Err(refused) => refused,
+            };
         }
         let Some(input) = serde_json::from_slice::<Value>(&request.body).ok().filter(Value::is_object) else {
             return Response::json(400, &fail("Invalid request"));
@@ -414,7 +483,7 @@ impl Phone {
         response
     }
 
-    /// Everything a phone can ask for. Files, terminals, settings and accounts are not among it.
+    /// Everything a phone can ask for, besides the pictures and videos of a task. Other files, terminals, settings and accounts are not among it.
     async fn call(self: &Rc<Self>, phone: &str, input: Value) -> Value {
         let id = text(&input, "id");
         match text(&input, "method") {
@@ -428,7 +497,10 @@ impl Phone {
             }
             "job" => match view::detail(&(self.o.peek)(id)) {
                 Value::Null => fail("This task no longer exists."),
-                job => json!({ "ok": true, "job": job }),
+                mut job => {
+                    job["media"] = self.media(id).await.iter().map(media::Media::shown).collect();
+                    json!({ "ok": true, "job": job })
+                }
             },
             "subscribe" => {
                 let part = |key| text(&input, key);
@@ -596,7 +668,8 @@ impl Phone {
         }
         let phones: Vec<Value> = self.phones().into_iter().filter(|p| truthy(&p["push"])).collect();
         let Some(key) = (!phones.is_empty()).then(|| self.push_key()).flatten() else { return };
-        let body = json!({ "title": title, "body": head(text(job, "title"), 200), "id": text(job, "id"), "silent": truthy(&job["silent"]) }).to_string();
+        let (title, body) = push_text(title, job);
+        let body = json!({ "title": title, "body": body, "id": text(job, "id"), "silent": truthy(&job["silent"]) }).to_string();
         for phone in phones {
             let part = |name| text(&phone["push"], name);
             let Some(to) = push::Subscription::new(part("endpoint"), part("p256dh"), part("auth")) else { continue };

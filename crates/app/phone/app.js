@@ -26,7 +26,8 @@ class Refused extends Error {}
 /** Proves that this page is asking: other pages on the computer's name can send the cookie, but not this. */
 let secret = store('key') || '';
 async function post(path,body,seconds = 20) {
-  const answer = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Tess-Key':secret},body:JSON.stringify(body),signal:AbortSignal.timeout(seconds * 1000)});
+  const raw = body instanceof Blob;
+  const answer = await fetch(path,{method:'POST',headers:{'Content-Type':raw ? body.type : 'application/json','X-Tess-Key':secret},body:raw ? body : JSON.stringify(body),signal:AbortSignal.timeout(seconds * 1000)});
   if (answer.status === 401) throw new Refused();
   return answer.json();
 }
@@ -153,6 +154,7 @@ async function refresh() {
 }
 const soon = calm(refresh);
 document.addEventListener('visibilitychange',() => {
+  if (document.hidden) endRecording();
   // An iPhone cuts the connection in the background without saying so.
   if (document.hidden || !$('#connect').hidden) return;
   hangUp();
@@ -173,6 +175,10 @@ function route() {
   const before = page, was = opened;
   opened = name === 'job' && id ? decodeURIComponent(id) : '';
   show(opened ? 'task' : name === 'new' ? 'create' : name === 'settings' ? 'options' : 'list');
+  if (page !== before || opened !== was) {
+    endRecording();
+    drawVoice();
+  }
   if (opened && (opened !== was || before !== 'task')) openTask();
   if (page === 'create' && before !== 'create') openCreate();
   if (page === 'options') drawPush();
@@ -424,6 +430,9 @@ const fetchTask = calm(async () => {
     const scroll = $('#task .scroll'), end = first || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
     drawTask();
     if (end) scroll.scrollTop = scroll.scrollHeight;
+    // A finished task opens where its answer starts, with the pictures just above it.
+    const start = first && task && !active(task) && [...$('#talk').children].findLast(el => el.matches('.assistant'));
+    if (start) scroll.scrollTop += (start.previousElementSibling?.matches('.strip') ? start.previousElementSibling : start).getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
   } catch (err) {
     if (err instanceof Refused) connect();
     else offline(true);
@@ -448,6 +457,128 @@ function conversation(j) {
   if (result && !messages.some(m => m.role === 'assistant' && m.text.trim() === result)) add('assistant',j.result,j.ended);
   return messages;
 }
+const clock = t => new Date(t).toLocaleString([],{...(Date.now() - t > 86400000 && {month:'short',day:'numeric'}),hour:'numeric',minute:'2-digit'});
+/** What happened, in order: every message, then what was done until the next one, then the pictures and videos from that time. */
+function story(j) {
+  let last = 0;
+  const parts = conversation(j).map((m,i) => {
+    last = Math.max(last,date(m.at) || 0);
+    return {...m,i,t:last,steps:[],own:[],pictures:[]};
+  });
+  if (!parts.length) parts.push({i:0,t:0,steps:[],own:[],pictures:[]});
+  const at = t => parts.findLast(p => p.t <= t) || parts[0];
+  // Older work belongs to messages that are not here.
+  const from = j.more && date((j.messages || j.steps)?.[0]?.at) || 0;
+  for (const step of j.activity || []) if (!(date(step.at) < from)) at(date(step.at)).steps.push(step);
+  for (const m of [...(j.media || [])].reverse()) {
+    const teller = parts.findLast(p => names(p.text,m.name));
+    if (teller) teller.own.push(m);
+    else if (!(date(m.at) < from)) at(date(m.at)).pictures.push(m);
+  }
+  return parts.flatMap(p => [
+    p.text && {...p,key:p.i + p.role,build:buildMessage,update:drawMessage},
+    p.own.length && {key:'own' + p.i,list:p.own,build:() => create('div','strip'),update:drawStrip},
+    ...p.steps.filter(s => s.kind === 'error' || s.kind === 'handoff').map(s => ({...s,key:'step' + s.id,build:() => create('p','note ' + s.kind),update:(el,s) => write(el,s.detail || s.text)})),
+    p.steps.some(s => WORK[s.kind]) && {key:'work' + p.i,steps:p.steps.filter(s => WORK[s.kind]),build:buildWork,update:drawWork},
+    p.pictures.length && {key:'pictures' + p.i,list:p.pictures,build:() => create('div','strip'),update:drawStrip}
+  ].filter(Boolean));
+}
+function names(text = '',file) {
+  text = text.toLowerCase();
+  return [file,encodeURI(file)].some(name => {
+    const i = text.indexOf(name.toLowerCase());
+    return i === 0 || (i > 0 && !/[\w-]/.test(text[i - 1]));
+  });
+}
+function buildMessage(m) {
+  const el = create('article','message ' + m.role);
+  if (m.role === 'agent') el.append(create('p','muted'));
+  el.append(create('div'));
+  return el;
+}
+function drawMessage(el,m) {
+  if (m.role === 'agent') write(el.firstChild,[m.from?.agent && agentName(m.from.agent),m.from?.title].filter(Boolean).join(' · ') || 'Agent');
+  markdown(el.lastChild,m.text);
+}
+const WORK = {edit:['Edited','file'],run:['Ran','command'],read:['Read','file'],search:['Searched','time']};
+function buildWork() {
+  const el = create('details','work');
+  el.append(create('summary'),create('div'));
+  el.firstChild.append(create('span'),create('span','bad'),create('time'));
+  return el;
+}
+function drawWork(el,{steps}) {
+  const said = Object.entries(WORK).map(([kind,[verb,noun]]) => {
+    const some = steps.filter(s => s.kind === kind), n = ['edit','read'].includes(kind) ? new Set(some.map(s => s.text)).size : some.length;
+    return n && verb + ' ' + n + ' ' + noun + (n === 1 ? '' : 's');
+  }).filter(Boolean).join(', ');
+  const failed = steps.filter(s => s.ok === false && !s.blocked).length, blocked = steps.filter(s => s.blocked).length;
+  const [text,bad,time] = el.firstChild.children;
+  write(text,said[0] + said.slice(1).toLowerCase());
+  write(bad,[failed && failed + ' failed',blocked && blocked + ' blocked'].filter(Boolean).join(', '));
+  write(time,clock(date(steps.at(-1).at)));
+  rows(el.lastChild,steps,s => s.id,() => {
+    const row = create('div','step');
+    row.append(create('time'),create('span'),create('span','bad'),create('code'));
+    return row;
+  },(row,s) => {
+    const [time,text,bad,command] = row.children;
+    write(time,clock(date(s.at)));
+    write(text,s.text || '');
+    write(bad,s.blocked ? 'Blocked' : s.ok === false ? 'Failed' : '');
+    command.hidden = !s.detail || s.detail === s.text;
+    write(command,s.detail || '');
+  });
+}
+
+// Pictures and videos. The browser asks for them itself, so the key is in the address.
+
+const source = m => '/media/' + encodeURIComponent(task.id) + '/' + m.id + '?key=' + secret;
+function drawStrip(el,{list}) {
+  el.classList.toggle('one',list.length === 1);
+  rows(el,list,m => m.id,m => {
+    const tile = create('button','tile'), seen = create(m.video ? 'video' : 'img');
+    tile.type = 'button';
+    tile.ariaLabel = (m.video ? 'Video ' : 'Picture ') + m.name;
+    if (m.video) {
+      seen.muted = seen.playsInline = true;
+      seen.preload = 'metadata';
+    } else {
+      seen.loading = 'lazy';
+      seen.alt = m.name;
+    }
+    // An iPhone shows a video's first picture only when it is asked for a time.
+    seen.src = source(m) + (m.video ? '#t=0.001' : '');
+    tile.append(seen);
+    if (m.video) tile.append(create('span','play','▶'));
+    tile.onclick = () => view(m.id);
+    return tile;
+  },() => {});
+}
+const viewer = $('#viewer');
+let viewed = [];
+function view(id) {
+  viewed = [...(task?.media || [])].reverse();
+  const i = viewed.findIndex(m => m.id === id), m = viewed[i];
+  if (!m) return;
+  const seen = create(m.video ? 'video' : 'img');
+  if (m.video) seen.controls = seen.playsInline = seen.autoplay = true;
+  else seen.alt = m.name;
+  seen.src = source(m);
+  $('.stage',viewer).replaceChildren(seen);
+  write($('h2',viewer),m.name);
+  write($('p',viewer),clock(date(m.at)) + (viewed.length > 1 ? ' · ' + (i + 1) + ' of ' + viewed.length : ''));
+  const [before,after] = viewer.querySelectorAll('.turn');
+  before.hidden = after.hidden = viewed.length < 2;
+  before.disabled = !i;
+  after.disabled = i === viewed.length - 1;
+  before.onclick = () => view(viewed[i - 1].id);
+  after.onclick = () => view(viewed[i + 1].id);
+  if (!viewer.open) viewer.showModal();
+}
+$('.close',viewer).onclick = () => viewer.close();
+viewer.onclose = () => $('.stage',viewer).replaceChildren();
+
 function part(el,name,fill) {
   if (!el.firstChild) el.append(create('summary'),create('div'));
   write(el.firstChild,name);
@@ -473,21 +604,14 @@ function drawTask() {
   reply.hidden = !(j.source === 'app' && j.status === 'running' ? !j.need : j.canReply);
   // A hidden box has no height to measure.
   if (hidden && !reply.hidden) grow($('textarea',reply));
-  const below = children(j.id), files = task?.files || [];
+  const below = children(j.id), files = task?.files || [], media = task?.media || [];
   rows($('#parts'),[
     below.length && {name:'Subagents (' + below.length + ')',fill:el => rows(el,below,b => b.id,jobRow,fillRow)},
+    media.length && {name:'Screenshots and videos (' + media.length + ')',fill:el => { el.classList.add('gallery'); drawStrip(el,{list:media}); }},
     task?.plan && {name:'Plan',fill:el => { el.classList.add('message'); markdown(el,task.plan); }},
     files.length && {name:'Changed files (' + files.length + ')',fill:el => rows(el,files.map(f => typeof f === 'string' ? f : f.path || ''),f => f,() => create('div','file'),write)}
   ].filter(Boolean),p => p.name.split(' (')[0],() => create('details'),(el,p) => part(el,p.name,p.fill));
-  if (task) rows($('#talk'),conversation(task).map((m,i) => ({...m,i})),m => m.i + m.role,m => {
-    const el = create('article','message ' + m.role);
-    if (m.role === 'agent') el.append(create('p','muted'));
-    el.append(create('div'));
-    return el;
-  },(el,m) => {
-    if (m.role === 'agent') write(el.firstChild,[m.from?.agent && agentName(m.from.agent),m.from?.title].filter(Boolean).join(' · ') || 'Agent');
-    markdown(el.lastChild,m.text);
-  });
+  if (task) rows($('#talk'),story(task),p => p.key,p => p.build(p),(el,p) => p.update(el,p));
   write($('#now'),j.need || !task ? '' : doing(j));
   drawNeed(j);
 }
@@ -537,7 +661,7 @@ $('#reply').onsubmit = async e => {
   e.preventDefault();
   const box = $('#reply textarea'), text = box.value.trim(), id = opened;
   if (!text) return;
-  const answer = await press({method:'reply',id,text},$('#task>.error'),[$('#reply button')]);
+  const answer = await press({method:'reply',id,text},$('#task>.error'),[$('#reply .primary')]);
   if (!answer.ok) return;
   if (store('draft:' + id)?.trim() === text) store('draft:' + id,'');
   if (opened === id && box.value.trim() === text) {
@@ -603,6 +727,134 @@ $('#create form').onsubmit = async e => {
   location.replace(answer.id ? '#job=' + encodeURIComponent(answer.id) : '#');
   soon(true);
 };
+
+// Voice typing
+
+// The recording under way: where it began, its state, and whether its text is sent at once.
+let take = null, heard = Promise.resolve();
+const takeHere = () => !!take && take.state !== 'waiting' && page === take.page && opened === take.id;
+/** What was said until now is still typed. */
+function endRecording() {
+  if (take?.recorder?.state === 'recording') take.recorder.stop();
+}
+function drawVoice() {
+  const state = take?.state;
+  document.body.classList.toggle('dictating',takeHere());
+  document.body.classList.toggle('hearing',state === 'typing');
+  for (const mic of document.querySelectorAll('.mic')) {
+    mic.disabled = state === 'waiting' || state === 'typing';
+    mic.setAttribute('aria-pressed',state === 'recording');
+    mic.setAttribute('aria-busy',state === 'typing');
+    mic.setAttribute('aria-label',state === 'recording' ? 'Done' : 'Voice typing');
+  }
+}
+/** Moving bars for how loud it is, and the time. */
+function drawSound(sound) {
+  const audio = new AudioContext(), meter = audio.createAnalyser(), now = new Uint8Array(meter.fftSize), levels = [], began = Date.now();
+  audio.createMediaStreamSource(sound).connect(meter);
+  const timer = setInterval(() => {
+    meter.getByteTimeDomainData(now);
+    levels.unshift(Math.sqrt(Math.max(...now.map(v => Math.abs(v - 128))) / 128));
+    const bar = document.querySelector('#' + page + ' .sound');
+    if (!bar || !takeHere()) return;
+    const seconds = Math.floor((Date.now() - began) / 1000), canvas = bar.querySelector('canvas'), scale = devicePixelRatio;
+    bar.querySelector('span').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2,'0');
+    const width = canvas.width = canvas.clientWidth * scale, height = canvas.height = canvas.clientHeight * scale, pen = canvas.getContext('2d');
+    pen.fillStyle = getComputedStyle(canvas).color;
+    levels.length = Math.min(levels.length,Math.ceil(width / (5 * scale)));
+    levels.forEach((level,i) => {
+      const tall = Math.max(3 * scale,level * height);
+      pen.fillRect(width - (i * 5 + 3) * scale,(height - tall) / 2,3 * scale,tall);
+    });
+  },80);
+  return () => { clearInterval(timer); audio.close(); };
+}
+/** 16 kHz mono samples of 16 bits, at most two minutes. */
+async function samplesOf(blob) {
+  const audio = await new OfflineAudioContext(1,1,16000).decodeAudioData(await blob.arrayBuffer());
+  const samples = audio.getChannelData(0).subarray(0,120 * 16000);
+  return new Blob([Int16Array.from(samples,v => Math.max(-1,Math.min(1,v)) * 32767)],{type:'audio/pcm'});
+}
+function typeInto(id,text) {
+  const box = id ? $('#reply textarea') : $('#prompt');
+  if (id ? page !== 'task' || opened !== id : page !== 'create') {
+    // Another page is open: it waits in the draft.
+    const draft = id ? 'draft:' + id : 'draft', old = store(draft) || '';
+    store(draft,old + (/\S$/.test(old) ? ' ' : '') + text);
+    return;
+  }
+  const {value,selectionStart:start,selectionEnd:end} = box;
+  box.setRangeText((/\S$/.test(value.slice(0,start)) ? ' ' : '') + text + (/^[\p{L}\p{N}]/u.test(value.slice(end)) ? ' ' : ''),start,end,'end');
+  box.dispatchEvent(new Event('input'));
+}
+async function dictate(error) {
+  const mine = take = {page,id:opened,state:'waiting',send:false};
+  let sound, timer, stopDrawing;
+  showError(error,'');
+  drawVoice();
+  try {
+    try {
+      sound = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}});
+    } catch {
+      return showError(error,'Allow the microphone for this page on your phone.');
+    }
+    // The question can stay open while the user goes elsewhere.
+    if (page !== mine.page || opened !== mine.id || document.hidden) return;
+    const parts = [], recorder = mine.recorder = new MediaRecorder(sound);
+    recorder.ondataavailable = e => parts.push(e.data);
+    const ended = new Promise(done => { recorder.onstop = done; });
+    recorder.start();
+    mine.state = 'recording';
+    drawVoice();
+    stopDrawing = drawSound(sound);
+    timer = setTimeout(endRecording,120000);
+    await ended;
+    stopDrawing();
+    stopDrawing = null;
+    for (const track of sound.getTracks()) track.stop();
+    if (take !== mine) return;
+    mine.state = 'typing';
+    drawVoice();
+    const samples = await samplesOf(new Blob(parts,{type:recorder.mimeType}));
+    // The computer hears one at a time, and a cancelled one can still be under way.
+    const answer = await (heard = heard.catch(() => {}).then(() => post('/voice',samples,300)));
+    if (take !== mine) return;
+    const send = mine.send && takeHere();
+    // The box has to be visible again to get its height.
+    take = null;
+    drawVoice();
+    if (!answer.ok) return showError(error,answer.error);
+    typeInto(mine.id,answer.text);
+    if (send) (mine.id ? $('#reply') : $('#start')).requestSubmit();
+  } catch (err) {
+    if (err instanceof Refused) connect();
+    else if (take === mine) showError(error,'Voice typing did not work. Try again.');
+  } finally {
+    clearTimeout(timer);
+    stopDrawing?.();
+    for (const track of sound?.getTracks() || []) track.stop();
+    if (take === mine) take = null;
+    drawVoice();
+  }
+}
+for (const mic of document.querySelectorAll('.mic')) {
+  // Keeps the keyboard and the place in the text.
+  mic.onpointerdown = e => e.preventDefault();
+  mic.onclick = () => take ? endRecording() : dictate(mic.closest('main').querySelector(':scope>.error,footer .error'));
+}
+for (const cancel of document.querySelectorAll('.sound button')) cancel.onclick = () => {
+  const old = take;
+  take = null;
+  if (old?.recorder?.state === 'recording') old.recorder.stop();
+  drawVoice();
+};
+// Send and Start work while recording too: they go off once the text is there.
+for (const button of document.querySelectorAll('#reply .primary,#create .primary')) button.addEventListener('click',e => {
+  if (!takeHere()) return;
+  e.preventDefault();
+  take.send = true;
+  endRecording();
+});
 
 // Notifications
 
@@ -697,14 +949,14 @@ function external(url,label) {
   return link;
 }
 function inline(el,text) {
-  const tokens = /(\x60[^\x60\n]+\x60|\*\*.+?\*\*|\[[^\]\n]+\]\(https:\/\/[^\s)]+\)|\[[^\]\n]+\]\([^)\n]+\)|https:\/\/[^\s<>]+[^\s<>.,;:!?)])/gi;
+  const tokens = /(\x60[^\x60\n]+\x60|\*\*.+?\*\*|\[[^\]\n]+\]\(https:\/\/[^\s)]+\)|!?\[[^\]\n]*\]\([^)\n]+\)|https:\/\/[^\s<>]+[^\s<>.,;:!?)])/gi;
   for (const part of text.split(tokens)) {
     const link = /^\[(.+)\]\((https:\/\/.+)\)$/i.exec(part);
-    const file = !link && /^\[(.+)\]\((.+)\)$/.exec(part);
+    const file = !link && /^!?\[(.*)\]\((.+)\)$/.exec(part);
     if (link) el.append(external(link[2],link[1]));
     else if (file) {
       // Agents link to files by their full path, which a page cannot open.
-      el.append(create('code','',file[1].replaceAll('\x60','')));
+      el.append(create('code','',file[1].replaceAll('\x60','') || file[2].split(/[\\/]/).pop()));
       el.lastChild.title = file[2];
     }
     else if (/^https:\/\//i.test(part)) el.append(external(part,part));

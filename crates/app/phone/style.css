@@ -90,6 +90,22 @@ pre{max-width:100%;overflow-x:auto;padding:10px 12px;border-radius:10px;backgrou
 #reply{flex:none;display:flex;align-items:flex-end;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
 #reply textarea{flex:1;margin:0;max-height:35vh;overflow:auto}
 #reply button{border-radius:50%}
+.mic svg{display:block;width:22px;height:22px;margin:auto;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mic .done,.dictating .mic path{display:none}
+.dictating .mic .done{display:block}
+.sound{display:none;flex:1;align-items:center;gap:8px;min-width:0}
+.dictating .sound{display:flex}
+.sound canvas{flex:1;min-width:0;height:28px}
+.sound span{color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+.hearing .sound canvas,.hearing .sound span{animation:wait 1s ease-in-out infinite alternate}
+.dictating #reply textarea{display:none}
+@keyframes wait{to{opacity:.2}}
+.dictated{position:relative}
+.dictated textarea{padding-right:56px}
+.dictated .mic{position:absolute;right:6px;bottom:6px;border-radius:50%}
+.dictated .sound{position:absolute;left:6px;right:58px;bottom:6px;background:var(--field)}
+.dictated .sound button{border-radius:50%}
+.dictating .dictated textarea{padding-bottom:56px}
 .typing footer,.typing #reply{padding-bottom:8px}
 
 #create label{display:block;margin-bottom:14px;color:var(--muted);font-size:14px}
@@ -102,3 +118,31 @@ dialog::backdrop{background:#0008}
 #plan h2{margin:0 0 8px;font-size:17px}
 #plan .text{max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #plan .wide{margin-top:10px}
+.bad,.note.error{color:var(--red)}
+.note{margin:14px 0;font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
+.note.handoff{color:var(--muted)}
+.work{margin:10px 0}
+.work summary{display:flex;align-items:center;gap:8px;font-size:14px;list-style:none}
+.work summary::-webkit-details-marker{display:none}
+.work summary::before{content:"›";color:var(--muted);font-size:20px;line-height:1}
+.work[open] summary::before{transform:rotate(90deg)}
+.work .bad:empty{display:none}
+.work .bad{flex:none}
+.work time{margin-left:auto;flex:none;color:var(--muted);font-size:13px;white-space:nowrap}
+.step{display:flex;flex-wrap:wrap;gap:0 8px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.step>span:not(.bad){flex:1;min-width:0;overflow-wrap:anywhere}
+.step time{order:1}
+.step code{order:2;flex-basis:100%;margin-top:4px;font-size:12px;overflow-wrap:anywhere}
+.strip{display:flex;gap:8px;margin:12px -16px;padding:0 16px;overflow-x:auto;scrollbar-width:none}
+.tile{position:relative;flex:none;width:200px;height:140px;padding:0;overflow:hidden}
+.strip.one .tile{width:100%;height:220px}
+.tile img,.tile video{display:block;width:100%;height:100%;object-fit:cover;object-position:top;font-size:13px;pointer-events:none}
+.play{position:absolute;inset:0;width:48px;height:48px;margin:auto;padding-left:3px;border-radius:50%;background:#000a;color:#fff;font-size:20px;line-height:48px;font-variant-emoji:text}
+.gallery{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.gallery .tile{width:100%;height:110px}
+#viewer{width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);border:0;border-radius:0;background:var(--ground)}
+#viewer[open]{display:flex;flex-direction:column}
+#viewer h2{margin:0;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#viewer footer{display:flex;justify-content:space-between;padding:8px 16px;border:0}
+.stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+.stage>*{max-width:100%;max-height:100%}

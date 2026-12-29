@@ -68,6 +68,13 @@ impl Attachments {
         json!({ "ok": true, "file": { "id": id, "name": name, "image": image } })
     }
 
+    /// Keeps a picture a tool returned, for as long as an attachment.
+    /// shortcut: nothing but its age limits how many there are, add a limit per task if the folder gets too large.
+    pub fn keep(&self, name: &str, data: &[u8]) -> Option<PathBuf> {
+        let saved = self.attach(name, data);
+        self.copies.borrow_mut().remove(string(&saved["file"]["id"])).map(|file| file.path)
+    }
+
     pub async fn pick(&self) -> Value {
         let paths = (self.pick_files)().await;
         if paths.len() > 10 {

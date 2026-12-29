@@ -37,6 +37,21 @@ fn says(text: &str) -> Value {
 }
 
 #[test]
+fn pictures_from_tools_are_kept_but_not_those_of_a_read_file() {
+    let job: Job = Rc::new(RefCell::new(create_job("id", "app", "claude", "dir", "Look", None)));
+    let stream = Parser::new(job.clone(), Events { picture: Some(Box::new(|name, data| Some(format!("{name}/{}", data.len())))), ..Default::default() });
+    let image = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } });
+    for row in [json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "1", "name": "Read", "input": { "file_path": "a.png" } },
+            { "type": "tool_use", "id": "2", "name": "mcp__browser__screenshot", "input": {} }] } }),
+        json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "1", "content": [image] },
+            { "type": "tool_result", "tool_use_id": "2", "content": [{ "type": "text", "text": "Taken" }, image, { "type": "image", "data": "?", "mimeType": "image/png" }] }] } })] {
+        stream.write(format!("{row}\n").as_bytes());
+    }
+    assert_eq!(each(&job.borrow(), "pictures"), [Value::Null, json!(["picture.png/3"])]);
+}
+
+#[test]
 fn claude_finishes_normally_when_a_command_was_refused() {
     let f = fixture("claude");
     f.send(&[json!({ "type": "result", "result": "All set.", "permission_denials": [{ "tool_name": "Bash" }] })]);
