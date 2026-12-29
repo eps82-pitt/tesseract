@@ -10,7 +10,7 @@ Open a folder, type a task, pick a model and press **Start**. The agent works by
 
 - **All your agents in one window.** Tesseract runs each company's own command-line tool, so it uses the plans you already have.
 - **Help when it pays off.** With **Subagents** on, the main agent works alone on connected work and starts others for independent parts, wide searches or a review. Agents that write at the same time can each get their own copy of the project. The **Team** tab shows what each one is doing and how many tokens it used.
-- **Checks before "done".** Set a check command for a project, such as `npm test`. Tesseract runs it after a task changes files and sends failures back to the agent, up to twice.
+- **Checks before "done".** Set a check command for a project, such as `npm test`, or accept the one Tesseract suggests. Tesseract runs it after a task changes files and sends failures back to the agent, up to twice.
 - **Skills, plugins and connections in one place.** Turn skills and plugins on or off just for Tesseract, add popular ones from GitHub with a switch, and set up an MCP connection once for all agents. Type `/` to use a skill.
 - **Long chats that stay cheap.** When a chat gets long, it goes on in a fresh session with the important parts. You still see one chat, and you can switch to another agent in it.
 - **Plan.** Start a task at a set time while Tesseract is open.

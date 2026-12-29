@@ -106,7 +106,7 @@ pub async fn call_pipe(pipe: &str, token: &str, call: &str, args: &Value) -> Val
             }
         }
     };
-    let limit = if call == "wait_for_subagents" { 280 } else { 60 };
+    let limit = if ["wait_for_subagents", "send_message"].contains(&call) { 280 } else { 60 };
     match tokio::time::timeout(Duration::from_secs(limit), work).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => fail(error),

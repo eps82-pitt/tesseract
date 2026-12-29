@@ -1,6 +1,9 @@
 use super::*;
 use undo::folder_of;
 
+/// What fits of the user's request in the prompt of a reviewer, in UTF-16 units.
+const MAX_REQUEST: usize = 8000;
+
 impl Engine {
     pub(super) fn generation(&self, id: &str) -> u64 {
         self.generations.borrow().get(id).copied().unwrap_or_default()
@@ -8,15 +11,33 @@ impl Engine {
     pub(super) fn advance(&self, id: &str) {
         *self.generations.borrow_mut().entry(id.into()).or_default() += 1;
     }
-    pub(super) fn review_prompt(&self, row: &Value, task: &str) -> String {
-        let main = self.broker().main_of(text(row, "parentId"));
-        let request = self.store.full(&main).map(|j| {
-            let j = j.borrow();
+    /// The main task a reviewer works for, and all the user asked for there.
+    fn asked_for(&self, row: &Value) -> Option<(Job, String)> {
+        let main = self.store.full(&self.broker().main_of(text(row, "parentId")))?;
+        let body = {
+            let j = main.borrow();
             let replies = j["messages"].as_array().into_iter().flatten().filter(|m| m["role"] == "user")
                 .map(|m| text(m, "text")).filter(|m| !is_own(m));
-            let body = std::iter::once(text(&j, "prompt")).chain(replies).collect::<Vec<_>>().join("\n");
-            js::tail(&body, 8000).to_string()
-        }).unwrap_or_default();
+            std::iter::once(text(&j, "prompt")).chain(replies).collect::<Vec<_>>().join("\n")
+        };
+        Some((main, body))
+    }
+    /// A request too long for the prompt of a reviewer is also saved as a file it can read.
+    pub(super) fn save_request(&self, job: &Job) {
+        if job.borrow()["role"] != "reviewer" { return }
+        let Some((main, body)) = self.asked_for(&job.borrow()) else { return };
+        let message = uuid::Uuid::new_v4().to_string();
+        if js::len(&body) <= MAX_REQUEST || self.save_conversation(&main.borrow(), &message, false).is_err() { return }
+        let mut row = job.borrow_mut();
+        if !row["transcripts"].is_array() { row["transcripts"] = json!([]); }
+        row["transcripts"].as_array_mut().unwrap().push(json!(message));
+    }
+    pub(super) fn review_prompt(&self, row: &Value, task: &str) -> String {
+        let body = self.asked_for(row).map(|(_, body)| body).unwrap_or_default();
+        let mut request = js::both_ends(&body, MAX_REQUEST).into_owned();
+        if js::len(&body) > MAX_REQUEST && let Some(saved) = row["transcripts"].as_array().and_then(|t| t.last()) {
+            request += &format!("\n\nRead the whole request in {}", self.data.join("attachments").join(js::string(saved)).join("conversation.txt").display());
+        }
         let mut files = String::new();
         for id in row["reviews"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if let Some(job) = self.store.get(id) {

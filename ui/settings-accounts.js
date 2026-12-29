@@ -9,49 +9,6 @@ const accountsSection = (() => {
   let lastRows = null, loading = false, requestSeq = 0, freeModelsOpen = false;
   const openManage = new Set();
 
-  function promptText({ title, label, initial = '', okLabel = 'Save' }) {
-    const dialog = $('#prompt-dialog');
-    if (dialog.open) return Promise.resolve(null);
-    write($('#prompt-dialog-title'), title);
-    write($('#prompt-dialog-label'), label);
-    write($('#prompt-dialog-ok'), okLabel);
-    const input = $('#prompt-dialog-input');
-    const error = $('#prompt-dialog-error');
-    input.value = initial;
-    error.hidden = true;
-    write(error, '');
-    dialog.returnValue = '';
-    dialog.showModal();
-    input.focus();
-    input.select();
-    return new Promise(resolve => {
-      const form = $('#prompt-dialog-form');
-      const cancel = $('#prompt-dialog-cancel');
-      const cleanup = () => {
-        form.onsubmit = null;
-        cancel.onclick = null;
-        dialog.onclose = null;
-      };
-      cancel.onclick = () => { dialog.close(''); };
-      form.onsubmit = e => {
-        e.preventDefault();
-        const value = input.value.trim();
-        if (!value) {
-          error.hidden = false;
-          write(error, 'Enter a name.');
-          input.focus();
-          return;
-        }
-        dialog.close(value);
-      };
-      dialog.onclose = () => {
-        const result = dialog.returnValue || null;
-        cleanup();
-        resolve(result);
-      };
-    });
-  }
-
   function serviceLogo(agent) {
     if (logos.includes(agent)) return mark(agent);
     return icon(agent === 'github' ? 'branch' : 'key');

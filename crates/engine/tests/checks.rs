@@ -52,6 +52,7 @@ fn two_fix_rounds_preserve_native_exit_code_then_tell_the_user() {
         for turn in 1..=2 {
             let prompt = finish(&f, &id, turn).await;
             assert!(prompt.contains("broken") && prompt.contains("Never weaken") && prompt.contains("evidence"));
+            assert!(prompt.contains("First run, exit code 7:") && prompt.contains("Second run, exit code 7:"), "{prompt}");
         }
         until!(app.job(&id).await["check"]["state"] == "failed" && app.engine.running() == 0);
         let job = app.job(&id).await;

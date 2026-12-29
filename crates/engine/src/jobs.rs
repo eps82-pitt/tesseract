@@ -998,8 +998,11 @@ impl Engine {
         const FAILED: &str = "Could not launch this task.";
         if let Some(reply) = reply.as_deref().filter(|_| truthy(&job.borrow()["autoEffort"])) {
             let (levels, current) = { let j = job.borrow(); (self.efforts(text(&j, "agent"), text(&j, "model")), text(&j, "effort").to_string()) };
-            job.borrow_mut()["effort"] = json!(auto_effort(&levels, reply, &current));
+            // The app's own messages say nothing about how hard the work is.
+            let own = is_own(reply);
+            if !own || !levels.contains(&current) { job.borrow_mut()["effort"] = json!(auto_effort(&levels, if own { "" } else { reply }, &current)); }
         }
+        self.save_request(job);
         let row = job.borrow().clone();
         let (id, agent, project) = (text(&row, "id").to_string(), text(&row, "agent").to_string(), text(&row, "project").to_string());
         let (subagent, in_copy) = (truthy(&row["subagent"]), row["worktree"].is_object() || row["copyOwner"].is_string());
@@ -1142,7 +1145,8 @@ impl Engine {
         self.follow(child, proc.clone(), stream, sanitize, token);
         // Going on by itself is still the turn the user asked for.
         let same_turn = reply.as_deref().is_some_and(is_own);
-        self.begin_turn(&proc, same_turn, fix, move || host.start(&prompt, &file_values(&files)));
+        let given = self.with_codex_skill(&agent, reply.as_deref().unwrap_or(text(&row, "prompt")), &files);
+        self.begin_turn(&proc, same_turn, fix, move || host.start(&prompt, &given));
         Ok(json!({ "ok": true, "id": id }))
     }
 
@@ -1358,7 +1362,7 @@ impl Engine {
         let remind = from.is_none() && !proc.subagent && proc.job.borrow()["subagents"] == true;
         let agent = text(&proc.job.borrow(), "agent").to_string();
         let body = self.with_skill(&agent, message, |said| if remind { format!("{REMINDER}\n\n{said}") } else { said.into() });
-        host.say(&(body + &attached_files(&files)), &file_values(&files), Box::new(move |result| { let _ = send.send(result); }));
+        host.say(&(body + &attached_files(&files)), &self.with_codex_skill(&agent, message, &files), Box::new(move |result| { let _ = send.send(result); }));
         self.broker().end_waits(&id_of(&proc.job));
         let result = receive.await.unwrap_or_else(|_| fail("The task ended before this message arrived."));
         if is_ok(&result) {

@@ -196,6 +196,48 @@ async function attempt(action, canCancel = false, errorBox, allowConflict = fals
     return null;
   }
 }
+function promptText({ title, label, initial = '', okLabel = 'Save' }) {
+  const dialog = $('#prompt-dialog');
+  if (dialog.open) return Promise.resolve(null);
+  write($('#prompt-dialog-title'), title);
+  write($('#prompt-dialog-label'), label);
+  write($('#prompt-dialog-ok'), okLabel);
+  const input = $('#prompt-dialog-input');
+  const error = $('#prompt-dialog-error');
+  input.value = initial;
+  error.hidden = true;
+  write(error, '');
+  dialog.returnValue = '';
+  dialog.showModal();
+  input.focus();
+  input.select();
+  return new Promise(resolve => {
+    const form = $('#prompt-dialog-form');
+    const cancel = $('#prompt-dialog-cancel');
+    const cleanup = () => {
+      form.onsubmit = null;
+      cancel.onclick = null;
+      dialog.onclose = null;
+    };
+    cancel.onclick = () => { dialog.close(''); };
+    form.onsubmit = e => {
+      e.preventDefault();
+      const value = input.value.trim();
+      if (!value) {
+        error.hidden = false;
+        write(error, 'Enter a name.');
+        input.focus();
+        return;
+      }
+      dialog.close(value);
+    };
+    dialog.onclose = () => {
+      const result = dialog.returnValue || null;
+      cleanup();
+      resolve(result);
+    };
+  });
+}
 function decide(title,text,...choices) {
   const box = $('#decision');
   if (box.open) return Promise.resolve('');
@@ -293,6 +335,15 @@ async function chooseProject(path, next = path || view === 'team' ? view : 'task
   return true;
 }
 const actionsMenu = $('#actions-menu');
+// Only the name shown in Tesseract. The folder keeps its own.
+async function renameProject(project) {
+  const name = await promptText({title:'Rename project',label:'Name',initial:projectName(project),okLabel:'Rename'});
+  if (!name) return;
+  const result = await attempt(() => bridge.projectSettings({project,values:{name}}));
+  if (!result) return;
+  data.settings = result.settings;
+  await refresh();
+}
 function removalMenu(button,project) {
   button.setAttribute('aria-controls',actionsMenu.id);
   button.setAttribute('aria-expanded','false');
@@ -308,6 +359,13 @@ function removalMenu(button,project) {
       cfg.prepend(icon('settings'));
       cfg.onclick = () => { actionsMenu.hidePopover(); settingsView.open('projects', project); };
       list.append(cfg);
+      const open = create('button','','Open file location');
+      open.prepend(icon('folder'));
+      open.onclick = async () => { if (await attempt(() => bridge.openIn(project,'explorer'),false,error)) actionsMenu.hidePopover(); };
+      const rename = create('button','','Rename');
+      rename.prepend(icon('edit'));
+      rename.onclick = () => { actionsMenu.hidePopover(); renameProject(project); };
+      list.append(open,rename);
       if (data.settings.projects?.[project]?.runCommand) {
         const runBtn = create('button','','Run command');
         runBtn.prepend(icon('play'));
@@ -375,6 +433,8 @@ function sidebar() {
     b.setAttribute('aria-pressed',filter === p.path);
     write(b.querySelector('span'),p.name);
     b.lastChild.hidden = !live.has(p.path);
+    row.lastChild.title = p.name + ' options';
+    row.lastChild.setAttribute('aria-label',row.lastChild.title);
   });
   usage();
 }

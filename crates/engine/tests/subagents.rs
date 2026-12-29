@@ -402,6 +402,8 @@ fn stopping_or_failing_a_lead_stops_its_subagents() {
         worker.child.exit(1);
         until!(app.status(&below).await == "stopped");
         assert_eq!(app.status(&worker.id).await, "failed");
+        let ended = others.call("wait_for_subagents", json!({ "ids": [worker.id] })).await;
+        assert!(text(&ended["result"]["results"][0], "next").contains("another agent"), "{ended}");
     });
 }
 
@@ -757,6 +759,12 @@ fn a_lead_answers_the_permission_requests_of_its_own_subagents() {
         until!(app.job(reader).await["need"]["kind"] == "approval");
         assert_eq!(respond(&l, reader, &json!("r1"), "allow").await["error"], "Only the user can answer this request.");
         assert_eq!(app.job(reader).await["need"]["id"], "r1");
+        app.answer(reader, &json!("r1"), "deny").await;
+        // A web page changes nothing here, so its lead may allow it.
+        f.child(reader).await.send(json!({ "type": "control_request", "request_id": "r2",
+            "request": { "subtype": "can_use_tool", "tool_name": "WebFetch", "tool_use_id": "t2", "input": { "url": "https://example.com/" } } }));
+        until!(app.job(reader).await["need"]["id"] == "r2");
+        assert_eq!(respond(&l, reader, &json!("r2"), "allow").await["ok"], true);
     });
 }
 
@@ -830,7 +838,7 @@ fn reviewers_get_the_request_files_and_plan_and_wait_all_returns_facts() {
     run(|f| async move {
         let app = f.open();
         let mut choice = codex();
-        choice["prompt"] = json!("Fix the counter");
+        choice["prompt"] = json!(format!("Fix the counter{}Keep the API", " and more".repeat(1000)));
         let l = lead(&f, &app, choice).await;
         l.child.prompt().await;
         assert_eq!(l.call("plan", json!({ "text": "Check overflow" })).await["ok"], true);
@@ -846,12 +854,14 @@ fn reviewers_get_the_request_files_and_plan_and_wait_all_returns_facts() {
         writer.exit(0);
         until!(app.status(&author).await == "done");
         assert_eq!(l.begin("claude", json!({ "role": "reviewer", "reviews": [l.id] })).await["ok"], false);
-        let started = l.begin("claude", json!({ "role": "reviewer", "reviews": [author], "readOnly": false })).await;
-        assert_eq!(started["result"]["readOnly"], true);
+        let started = l.begin("claude", json!({ "role": "reviewer", "reviews": [author], "readOnly": false, "effort": "low" })).await;
+        assert_eq!((&started["result"]["readOnly"], &started["result"]["effort"]), (&json!(true), &json!("medium")));
         let reviewer = connected(&f, text(&started["result"], "id")).await;
         assert!(reviewer.child.line().contains("--permission-mode plan"));
         let prompt = reviewer.child.prompt().await;
-        for word in ["Fix the counter", "counter.rs", "Write no plan file", "last message"] { assert!(prompt.contains(word), "{prompt}") }
+        let whole = prompt.split("Read the whole request in ").nth(1).unwrap().lines().next().unwrap();
+        assert!(std::fs::read_to_string(whole).unwrap().contains(&" and more".repeat(1000)));
+        for word in ["Fix the counter", "Keep the API", "counter.rs", "Write no plan file", "last message"] { assert!(prompt.contains(word), "{prompt}") }
         assert_eq!(reviewer.call("plan", json!({})).await["result"]["text"], "Check overflow");
         assert_eq!(reviewer.call("plan", json!({ "text": "replace" })).await["ok"], false);
         let third = l.sub("claude").await;

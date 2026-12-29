@@ -129,6 +129,8 @@ fn a_skill_is_asked_for_the_way_each_agent_expects() {
         let id = app.start(json!({ "agent": "codex", "model": "default", "prompt": "Look\n$review this", "subagents": false })).await;
         let child = f.child(&id).await;
         child.prompt().await;
+        // Only a skill at the start of the message is one.
+        assert!(!child.params("turn/start").await["input"].to_string().contains(r#""type":"skill""#));
         end(&child, "Done");
         until!(app.status(&id).await == "done");
         assert_eq!(app.one("reply", json!({ "id": id, "agent": "claude", "model": "opus", "text": "/review the parser" })).await["ok"], true);

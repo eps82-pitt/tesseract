@@ -789,6 +789,8 @@
         for (const [p,v] of Object.entries(projOverrides)) {
           settings.projects[p] = {...settings.projects[p], ...v};
           for (const k of Object.keys(settings.projects[p])) if (settings.projects[p][k] === null) delete settings.projects[p][k];
+          const shown = projects.find(x => x.path === p);
+          if (shown) shown.name = settings.projects[p].name || folder(p).name;
         }
       }
       if (notifications) Object.assign(settings.notifications,notifications);

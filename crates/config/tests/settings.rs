@@ -51,6 +51,17 @@ fn validated_defaults_shortcuts_and_filtered_round_trip() {
     assert!(!result.to_string().contains("bad"));
     assert_eq!(result["projects"][&project]["branchPerTask"], true);
     assert!(result["projects"][&other].is_null());
+
+    let named = |name: &str| {
+        config.save(&json!({ "projects": { &project: { "name": name } } })).unwrap();
+        config.list()[0]["name"].as_str().unwrap().to_string()
+    };
+    assert_eq!(named("  My app "), "My app");
+    assert_eq!(settings(home).list()[0]["name"], "My app");
+    assert_eq!(named("two\nlines"), "My app");
+    assert_eq!(named(&"a".repeat(101)), "My app");
+    assert_eq!(named("project"), "project");
+    assert!(config.values()["projects"][&project]["name"].is_null());
 }
 
 #[test]

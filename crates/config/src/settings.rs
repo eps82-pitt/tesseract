@@ -239,8 +239,9 @@ impl Settings {
     }
     pub fn list(&self) -> Vec<Value> {
         let mut list: Vec<(String, String)> = self.projects().into_iter().map(|folder| {
-            let name = base::files::basename(&folder);
-            (if name.is_empty() { folder.clone() } else { name.into() }, folder)
+            let own = self.with(|v| js::text(&v["projects"][folder.as_str()], "name").to_string());
+            let name = if own.is_empty() { base::files::basename(&folder).to_string() } else { own };
+            (if name.is_empty() { folder.clone() } else { name }, folder)
         }).collect();
         list.sort_by(|a, b| compare_names(&a.0, &b.0));
         list.into_iter().map(|(name, folder)| {
@@ -281,6 +282,14 @@ impl Settings {
                 }
             } else if input[key].is_boolean() {
                 entry[key] = input[key].clone();
+            }
+        }
+        if let Some(name) = text(&input["name"], 100).map(str::trim).filter(|n| !n.contains(char::is_control)) {
+            // The folder's own name needs no entry, so it is also the way back.
+            if name.is_empty() || name == base::files::basename(project) {
+                delete(&mut entry, "name");
+            } else {
+                entry["name"] = json!(name);
             }
         }
         if let Some(instructions) = text(&input["instructions"], 4000) {

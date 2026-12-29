@@ -288,6 +288,16 @@
         <p id="check-error" class="error" role="alert"></p>
         <details id="check-output"><summary class="muted" data-icon="right">Output</summary><pre tabindex="0" aria-label="Check output"></pre></details>
       </section>
+      <section id="check-offer" aria-label="Checks" hidden>
+        <div class="wt-head">
+          <span></span>
+          <div class="wt-actions">
+            <button type="button" id="check-use" class="primary">Use</button>
+            <button type="button" id="check-no">No thanks</button>
+          </div>
+        </div>
+        <p class="error" role="alert"></p>
+      </section>
       <section id="subagents-section" hidden><h2>Subagents <span id="subagent-total"></span><button type="button" id="open-team">Open team</button></h2></section>
       <section id="changes"><h2>Files changed <span id="total"></span></h2><div id="change-scope" role="group" aria-label="Changes to show" hidden><button type="button">Last turn</button><button type="button">All changes</button></div><p id="scope" class="muted"></p><div id="files"></div></section>
       <section id="activity"><h2>Steps <span id="step-count"></span></h2><button type="button" id="earlier-steps" hidden></button><div id="steps"></div></section>
@@ -364,7 +374,7 @@
   <dialog id="prompt-dialog" aria-labelledby="prompt-dialog-title">
     <form id="prompt-dialog-form">
       <h1 id="prompt-dialog-title"></h1>
-      <label><span id="prompt-dialog-label"></span><input id="prompt-dialog-input" autocomplete="off" required></label>
+      <label><span id="prompt-dialog-label"></span><input id="prompt-dialog-input" autocomplete="off" maxlength="100" required></label>
       <p id="prompt-dialog-error" role="alert" class="error" hidden></p>
       <div class="actions">
         <button type="button" id="prompt-dialog-cancel">Cancel</button>

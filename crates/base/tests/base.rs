@@ -10,6 +10,9 @@ fn local<F: std::future::Future>(work: F) -> F::Output {
 fn text_is_cut_as_before() {
     assert_eq!(head("a😀b", 2), "a");
     assert_eq!(tail("a😀b", 3), "😀b");
+    assert_eq!(both_ends("short", 100), "short");
+    let cut = both_ends(&format!("first{}last", "x".repeat(500)), 100).into_owned();
+    assert!(cut.starts_with("first") && cut.ends_with("last") && cut.contains("left out") && len(&cut) <= 100, "{cut}");
     assert_eq!(job::short(&"word ".repeat(30)).chars().last(), Some('…'));
     assert!(len(&job::short(&"x".repeat(200))) == 80);
     assert_eq!(number(3.0).to_string(), "3");

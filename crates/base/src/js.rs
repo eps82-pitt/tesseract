@@ -106,6 +106,13 @@ pub fn tail(text: &str, max: usize) -> &str {
     }
     text
 }
+/// The start and the end of a text that is too long, in about `max` units. The point can stand in either.
+pub fn both_ends(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    const LEFT_OUT: &str = "\n[... middle left out ...]\n";
+    if len(text) <= max { return text.into() }
+    let half = max.saturating_sub(LEFT_OUT.len()) / 2;
+    format!("{}{LEFT_OUT}{}", head(text, half), tail(text, half)).into()
+}
 
 pub fn now_ms() -> i64 {
     Utc::now().timestamp_millis()

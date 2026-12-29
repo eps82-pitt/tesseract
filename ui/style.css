@@ -676,22 +676,22 @@ mark {color:var(--attention); background:var(--tint); font-weight:600}
 #job-search-status:empty { display:none }
 
 /* Task branch / worktree bar in task panel */
-:is(#worktree-bar,#check,#copy) {
+:is(#worktree-bar,#check,#check-offer,#copy) {
   padding:12px 14px; background:var(--hover); border:1px solid var(--line);
   border-radius:11px; display:grid; gap:8px; font-size:var(--sm);
 }
-:is(#worktree-bar,#check,#copy) .wt-head { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
+:is(#worktree-bar,#check,#check-offer,#copy) .wt-head { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
 :is(#worktree-bar,#copy) .wt-head .glyph { width:15px; height:15px; color:var(--muted) }
 #wt-branch { font-family:"Cascadia Mono",Consolas,monospace; font-size:var(--sm); overflow-wrap:anywhere }
 #wt-status { margin-left:auto }
-:is(#worktree-bar,#check,#copy) .wt-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
-:is(#worktree-bar,#check,#copy) .wt-actions button { padding:5px 10px; font-size:var(--sm); background:var(--active); color:var(--text); border-radius:7px }
-:is(#worktree-bar,#check,#copy) .wt-actions button.primary { background:var(--text); color:var(--ground) }
-:is(#worktree-bar,#check,#copy) .wt-actions button:hover:not(:disabled) { background:var(--edge) }
-:is(#worktree-bar,#check,#copy) .wt-actions button.primary:hover:not(:disabled) { background:color-mix(in srgb,var(--text) 86%,var(--ground)) }
-:is(#worktree-bar,#check,#copy) .wt-actions button .glyph { width:14px; height:14px }
-:is(#wt-error,#copy-result,#check-tests):empty { display:none }
-#check .wt-actions { margin-left:auto }
+:is(#worktree-bar,#check,#check-offer,#copy) .wt-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
+:is(#worktree-bar,#check,#check-offer,#copy) .wt-actions button { padding:5px 10px; font-size:var(--sm); background:var(--active); color:var(--text); border-radius:7px }
+:is(#worktree-bar,#check,#check-offer,#copy) .wt-actions button.primary { background:var(--text); color:var(--ground) }
+:is(#worktree-bar,#check,#check-offer,#copy) .wt-actions button:hover:not(:disabled) { background:var(--edge) }
+:is(#worktree-bar,#check,#check-offer,#copy) .wt-actions button.primary:hover:not(:disabled) { background:color-mix(in srgb,var(--text) 86%,var(--ground)) }
+:is(#worktree-bar,#check,#check-offer,#copy) .wt-actions button .glyph { width:14px; height:14px }
+:is(#wt-error,#copy-result,#check-tests,#check-offer .error):empty { display:none }
+:is(#check,#check-offer) .wt-actions { margin-left:auto }
 #check-stop .glyph svg { fill:currentColor; stroke-width:0 }
 #check pre { margin-top:5px; max-height:36vh }
 

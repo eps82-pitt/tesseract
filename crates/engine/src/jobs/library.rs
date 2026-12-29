@@ -28,6 +28,12 @@ impl Engine {
             (_, Some((_, rest, path))) => wrap(&format!("Use the skill in {path}\n{}", rest.trim_start())),
         }
     }
+    /// The files of a message. Codex also gets the skill the user's own words start with; a `$name` further on may be pasted text.
+    pub(super) fn with_codex_skill(&self, agent: &str, message: &str, files: &[Attached]) -> Vec<Value> {
+        let skill = (agent == "codex").then(|| message.replacen('$', "/", message.starts_with('$') as usize))
+            .and_then(|said| self.named_skill(&said).map(|(name, _, path)| json!({ "type": "skill", "name": name, "path": path })));
+        skill.into_iter().chain(file_values(files)).collect()
+    }
     /// The skills added in Tesseract that are on, and the names of the user's own that are off.
     fn skill_switches(&self, agent: &str) -> (Vec<Value>, Vec<String>) {
         let all = self.skills().list();
@@ -116,8 +122,6 @@ impl Engine {
         if agent != "claude" {
             settings["connections"] = found.servers;
             if agent == "codex" {
-                settings["skills"] = self.skills().list().iter().filter(|s| s["on"] == true)
-                    .map(|s| json!({ "type": "skill", "name": s["name"], "path": s["path"] })).collect();
                 if !self.skill_switches(agent).0.is_empty() {
                     settings["skillFolders"] = json!([self.skills().own()]);
                 }

@@ -511,8 +511,30 @@ async function combine(discard) {
 }
 $('#copy-combine').onclick = () => combine(false);
 $('#copy-discard').onclick = () => combine(true);
+// Asked once per project. "No thanks" saves an empty command, so there is nothing more to ask.
+const lacksCheck = j => j.source === 'app' && !j.subagent && !j.readOnly && !isActive(j) && !j.check && !!j.filesChanged?.length &&
+  data.settings.projects?.[j.project]?.checkCommand == null;
+async function offerCheck(j) {
+  const offer = $('#check-offer');
+  if (!lacksCheck(j)) { offer.hidden = true; return; }
+  const hint = await bridge.checkHint(j.project).catch(() => null);
+  if (selected !== j.id) return;
+  const command = hint?.command || '';
+  offer.hidden = !command || !lacksCheck(jobs.get(j.id) || j);
+  if (offer.hidden) return;
+  write(offer.querySelector('span'),'Run ' + command + ' after each change?');
+  const save = async checkCommand => {
+    const result = await attemptFor(j.id,offer.querySelector('.error'),() => bridge.projectSettings({project:j.project,values:{checkCommand}}));
+    if (!result) return;
+    data.settings = result.settings;
+    if (selected === j.id) offer.hidden = true;
+  };
+  $('#check-use').onclick = () => save(command);
+  $('#check-no').onclick = () => save('');
+}
 let shownCheck;
 function showCheck(j) {
+  offerCheck(j);
   const c = shownCheck = j.check, bad = c?.state === 'failed' || c?.state === 'timeout';
   $('#check').hidden = !c;
   if (!c) return;
@@ -612,7 +634,7 @@ function review(j, loading = false) {
   write($('#elapsed'),idle(j) || age(j));
   showFacts(j,loading);
   updateFamilyLinks(j);
-  if (loading) $('#check').hidden = $('#plan').hidden = $('#copy').hidden = true;
+  if (loading) $('#check').hidden = $('#check-offer').hidden = $('#plan').hidden = $('#copy').hidden = true;
   $('#stall-warning').hidden = !j.stuck || !!j.need || loading;
   if (j.stuck) write($('#stall-warning span'),j.stuck.message);
   const need = needsYou(j) && j.need;
@@ -756,13 +778,14 @@ function clearPanel() {
   write($('#original-prompt p'),'');
   lineNotes.close();
   $('#plan').open = $('#check-output').open = false;
-  $('#plan').hidden = $('#check').hidden = $('#copy').hidden = $('#change-scope').hidden = true;
+  $('#plan').hidden = $('#check').hidden = $('#check-offer').hidden = $('#copy').hidden = $('#change-scope').hidden = true;
   copyDone = turnRead = shownTurn = null;
   undoButton.hidden = true;
   write(undoResult,'');
   // A call for the task just left may still run; the next task's buttons don't wait for it.
   for (const button of [undoButton,resolveButton,$('#check-stop'),$('#check-send'),$('#continue'),...$('#copy .wt-actions').children]) button.disabled = false;
   write($('#check-error'),'');
+  write($('#check-offer .error'),'');
   write($('#copy-error'),'');
   $('#files').replaceChildren();
   $('#message').value = '';
