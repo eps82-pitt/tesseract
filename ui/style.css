@@ -1030,3 +1030,5 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .phone-code .muted { user-select: text; overflow-wrap: anywhere; }
 .mic[aria-pressed="true"] {background:#b42337; color:white}
 .mic[data-voice]:not([data-voice=""])::after {content:attr(data-voice); font-size:12px}
+#reply>.mic[data-voice]:not([data-voice=""]) {width:auto; padding:0 9px}
+#reply:has(>.mic[data-voice]:not([data-voice=""])) #message {flex-basis:0; min-width:0}
