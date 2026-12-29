@@ -42,8 +42,8 @@ fn each_account_shows_its_own_models_with_paid_and_older_ones_off() {
         assert_eq!(ids(&models, "claude"), ["opus"]);
         let options: Vec<Value> = models.options("claude").iter()
             .map(|m| json!([m["id"], m["on"], m["older"], m["paid"]])).collect();
-        assert_eq!(json!(options), json!([["fable", false, false, true], ["claude-mythos-5-2", false, false, true],
-            ["claude-mythos-5-1", false, true, true], ["opus", true, false, false], ["claude-opus-5-5", false, true, false]]));
+        assert_eq!(json!(options), json!([["claude-mythos-5-2", false, false, true], ["claude-mythos-5-1", false, true, true],
+            ["fable", false, false, true], ["opus", true, false, false], ["claude-opus-5-5", false, true, false]]));
         assert!(!models.shown(&json!({ "agent": "claude", "model": "fable" })));
         assert!(!models.valid(&json!({ "agent": "claude", "model": "bad&exit" }), false));
         assert!(models.valid(&json!({ "agent": "claude", "model": "opus", "effort": "high" }), false));

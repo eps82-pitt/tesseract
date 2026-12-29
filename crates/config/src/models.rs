@@ -67,7 +67,7 @@ fn in_order(agent: &str, mut items: Vec<Value>) -> Vec<Value> {
     }
     // Strongest first, as on each maker's own model page (2026-12-21).
     let families: &[&str] = match agent {
-        "claude" => &["fable|mythos", "opus", "sonnet", "haiku"],
+        "claude" => &["mythos", "fable", "opus", "sonnet", "haiku"],
         "gemini" => &["neon", "carbon", "helium", "hydrogen", "argon"],
         _ => &[],
     };
@@ -76,13 +76,11 @@ fn in_order(agent: &str, mut items: Vec<Value>) -> Vec<Value> {
             return types.iter().position(|t| *t == kind(m)).unwrap_or(types.len());
         }
         let name = text(m, "name").to_lowercase();
-        families.iter().position(|f| f.split('|').any(|word| name.contains(word))).unwrap_or(families.len())
+        families.iter().position(|f| name.contains(f)).unwrap_or(families.len())
     };
-    let mythos = |m: &Value| text(m, "name").to_lowercase().contains("mythos");
     items.sort_by(|a, b| (b["id"] == "auto").cmp(&(a["id"] == "auto"))
         .then_with(|| rank(a).cmp(&rank(b)))
-        .then_with(|| compare_names(&version(b), &version(a)))
-        .then_with(|| mythos(a).cmp(&mythos(b))));
+        .then_with(|| compare_names(&version(b), &version(a))));
     items
 }
 
