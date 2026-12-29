@@ -951,6 +951,7 @@ async function refresh() {
   lineNotes.prune();
   pickers();
   render();
+  planned.update();
   if (first && promptBox.value) grow(promptBox);
   if (first && bridge.sampleView === 'usage') showUsage($('#usage .codex'));
   else if (first && bridge.sampleView === 'models') openModels();

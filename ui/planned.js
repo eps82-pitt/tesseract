@@ -73,10 +73,21 @@ const planned = (() => {
   }
   let returnTo = -1;
   const when = at => new Date(at).toLocaleString([],{dateStyle:'short',timeStyle:'short'});
+  // A warning about the plans file is only shown in the list, so it keeps the button too.
+  const showButton = result => { $('#planned').hidden = !result.schedules.length && !result.warning; };
+  async function update() {
+    const result = await bridge.schedules().catch(() => null);
+    if (result?.ok) showButton(result);
+  }
+  list.onclose = () => {
+    if ($('#planned').hidden && document.activeElement === document.body) $('#new').focus();
+  };
   async function show() {
     const alert = list.querySelector('[role=alert]');
     const result = await attempt(() => bridge.schedules(),false,alert);
-    if (!result || !list.open) return;
+    if (!result) return;
+    showButton(result);
+    if (!list.open) return;
     write(alert,result.warning || '');
     // The rows are made again, so the keyboard's place is noted first.
     const box = list.querySelector('[data-plans]'), focused = document.activeElement;
@@ -138,5 +149,5 @@ const planned = (() => {
     }
     openEditor({project,prompt,agent:picked.agent.id,model:picked.model.id,effort:picked.effort,subagents:subagentsEnabled(project)});
   };
-  return {show};
+  return {show,update};
 })();

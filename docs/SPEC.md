@@ -335,7 +335,7 @@ Facts every agent should know, per project, at most 8,000 characters, kept in `<
 - Bridge: `notes(project) -> {ok, text, suggested}`, `saveNotes({project, text, accept?, dismiss?})`.
 
 ### Planned tasks
-`<userData>/schedules.json`: `{id, project, agent, model, effort, subagents, readOnly, prompt, when:{kind:'once'|'daily'|'weekdays'|'weekly', date?, day?, time}, on, last?, next}` in local time. They run only while Tesseract runs, and the page says so. One missed by less than 12 hours starts once at the next start; older ones are skipped and say so. Never two runs of the same one at a time. A clock button in the composer plans the written task; the list is under Planned in the sidebar. A changed or missing agent, model or project turns it off with a reason.
+`<userData>/schedules.json`: `{id, project, agent, model, effort, subagents, readOnly, prompt, when:{kind:'once'|'daily'|'weekdays'|'weekly', date?, day?, time}, on, last?, next}` in local time. They run only while Tesseract runs, and the page says so. One missed by less than 12 hours starts once at the next start; older ones are skipped and say so. Never two runs of the same one at a time. A clock button in the composer plans the written task; the list is under Planned in the sidebar, which is hidden while there are no plans. A changed or missing agent, model or project turns it off with a reason.
 - Bridge: `schedules()`, `scheduleAction({action, ...})` with `save`, `remove`, `switch`, `runNow`.
 
 ### Preview
