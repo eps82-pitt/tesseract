@@ -124,6 +124,8 @@ The app itself (with its WebView2 processes, not the agents) stays under 250 MB 
 - Keep only running jobs in full. For finished jobs hold a summary; `state()` and updates send `steps` as `[]` and `prompt`/`result` cut to 300 characters unless the job is running. Running jobs carry steps without `detail`, and only for the job last opened with `job(id)`; the interface fetches output when a step is opened. `job(id) -> Job` on the bridge returns the full record from disk when one is opened.
 - Never keep raw agent output. Read log files as streams, never whole. At most 500 steps per job: keep the first 50 and the latest 450.
 - The interface shows 40 "Earlier" rows and a "Show more" button, and drops a job's details when its panel closes.
+- "Earlier" can be collapsed (remembered); a search always shows its matches there.
+- "Needs you" in the sidebar shows only while a task needs the user. "Finished" below it counts main tasks that ended (done or failed) and were not opened since; a click opens the newest one.
 
 ## Running at once
 No limit (user, 2026-12-29). The setting `runLimit` (0-8, default 0: none) has no control in the interface; the older `maxRunning` is ignored, so saved limits end. With a limit, extra jobs wait with status `queued`, shown as "Waiting for a free slot", and start in order. `stop(id)` on a queued job cancels it. A follow-up that waits is saved as `job.followUp: {text, files, before}`; when it is cancelled or the app restarts, its text joins the conversation and the task is as it was before. Tasks whose project has a branch operation running wait for its end.

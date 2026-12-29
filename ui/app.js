@@ -408,11 +408,38 @@ $('#needs').onclick = () => {
   const id = row?.key || [...jobs.values()].find(needsYou)?.id;
   if (id) openTask(id);
 };
+// Finished tasks stay listed until opened, also when they ended while the window was closed.
+const seen = savedMap('seen');
+let seenFrom = storage('seen-from');
+if (!seenFrom) storage('seen-from',seenFrom = new Date().toISOString());
+const unseen = j => !(j.parentId && jobs.has(j.parentId)) && ['done','failed'].includes(j.status) && !needsYou(j) &&
+  date(j.ended) > date(seen.get(j.id) || seenFrom);
+const newlyFinished = () => [...jobs.values()].filter(unseen).sort((a,b) => date(b.ended) - date(a.ended));
+function finishedButton() {
+  const open = jobs.get(selected);
+  if (open && unseen(open)) {
+    seen.set(open.id,open.ended);
+    for (const id of seen.keys()) if (!jobs.has(id)) seen.delete(id);
+    storage('seen',JSON.stringify([...seen]));
+  }
+  const list = newlyFinished(), button = $('#finished');
+  button.hidden = !list.length;
+  write($('#finished-count'),String(list.length));
+  button.title = 'Finished (' + list.length + ')';
+  button.setAttribute('aria-label',button.title);
+}
+$('#finished').onclick = () => {
+  const next = newlyFinished()[0];
+  if (!next) return;
+  openTask(next.id);
+  if ($('#finished').hidden) $('#close').focus();
+};
 function sidebar() {
+  finishedButton();
   const tasks = [...jobs.values()];
   const count = tasks.filter(needsYou).length;
   write($('#waiting'),String(count));
-  $('#needs').disabled = !count;
+  $('#needs').hidden = !count;
   $('#needs').title = 'Needs you (' + count + ')';
   $('#needs').setAttribute('aria-label',$('#needs').title);
   $('#all').setAttribute('aria-pressed', !filter);
@@ -681,6 +708,12 @@ function updateRow(row,j,meta) {
 const groups = ['attention','running','recent','earlier'];
 const pageSize = 40;
 let earlierLimit = pageSize;
+let earlierClosed = storage('earlier-closed') === 'true';
+$('#earlier-toggle').onclick = () => {
+  earlierClosed = !earlierClosed;
+  storage('earlier-closed',earlierClosed);
+  feed();
+};
 let searchMatches = null, searchSeq = 0, searchTimer;
 const jobSearch = $('#job-search'), jobSearchStatus = $('#job-search-status');
 jobSearch.oninput = () => {
@@ -815,6 +848,10 @@ function feed() {
     buckets[index].push({family:order, latest});
   }
   const shown = new Set();
+  // Search results are listed under Earlier, so a search always shows them.
+  const earlierRows = earlierClosed && !searchMatches ? 0 : earlierLimit;
+  $('#earlier-toggle').setAttribute('aria-expanded',!!earlierRows);
+  $('#earlier-toggle').disabled = !!searchMatches;
   groups.forEach((name,i) => {
     const section = $('#' + name);
     const list = buckets[i].sort((a,b) => b.latest-a.latest);
@@ -827,10 +864,10 @@ function feed() {
     const count = name === 'attention' ? tasks.filter(needsYou).length :
       name === 'running' ? tasks.filter(j => ['running','queued'].includes(j.status)).length : tasks.length;
     write(section.querySelector('h2 span'),String(count));
-    if (name === 'earlier') $('#more').hidden = count <= earlierLimit;
+    if (name === 'earlier') $('#more').hidden = !earlierRows || count <= earlierRows;
     const host = name === 'earlier' ? $('#earlier-list') : section;
     let next = name === 'earlier' ? host.firstElementChild : section.querySelector('h2').nextElementSibling;
-    let remaining = name === 'earlier' ? earlierLimit : tasks.length;
+    let remaining = name === 'earlier' ? earlierRows : tasks.length;
     for (const {family} of list) {
       if (!remaining) break;
       const visible = family.length > remaining ? family.slice(0,remaining) : family;

@@ -42,7 +42,8 @@
       <button id="collapse" class="icon" data-icon="sidebar" aria-controls="projects"></button>
     </div>
     <button id="new" data-icon="plus" aria-label="New task" title="New task (Ctrl+N)" aria-keyshortcuts="Control+n"><span>New task</span><kbd>Ctrl N</kbd></button>
-    <button id="needs" data-icon="bell"><span>Needs you</span><b id="waiting">0</b></button>
+    <button id="needs" data-icon="bell" hidden><span>Needs you</span><b id="waiting">0</b></button>
+    <button id="finished" data-icon="done" hidden><span>Finished</span><b id="finished-count">0</b></button>
     <button id="planned" data-icon="clock" title="Planned tasks" aria-haspopup="dialog"><span>Planned</span></button>
     <div class="project-list">
       <h2>Projects</h2>
@@ -105,7 +106,7 @@
       <section id="running"><h2>Running <span></span></h2></section>
       <section id="recent"><h2>Since you left <span></span></h2></section>
       <section id="earlier">
-        <h2>Earlier <span></span></h2>
+        <h2><button type="button" id="earlier-toggle" aria-controls="earlier-list"><i data-icon="right"></i>Earlier <span></span></button></h2>
         <div id="earlier-list"></div>
         <button id="more" class="muted" hidden>Show more</button>
       </section>
