@@ -320,8 +320,9 @@ impl Engine {
     fn history_size(&self) -> usize {
         self.config.get("historySize").as_u64().unwrap_or(300) as usize
     }
+    /// No limit unless `runLimit` is set.
     fn max_running(&self) -> usize {
-        self.config.get("maxRunning").as_u64().unwrap_or(3) as usize
+        self.config.get("runLimit").as_u64().filter(|n| *n > 0).map_or(usize::MAX, |n| n as usize)
     }
     fn is_enabled(&self, agent: &str) -> bool {
         self.config.with(|v| v["enabledAgents"].as_array().is_some_and(|a| a.iter().any(|id| id == agent)))

@@ -78,7 +78,7 @@ fn a_planned_run_waits_for_a_free_slot_like_any_task() {
         base::store::write_json(&file,&json!([plan(&f.project,"later",now_ms()+3_600_000)])).unwrap();
         let app = f.open();
         app.engine.start().await;
-        app.save(json!({"maxRunning":1})).await;
+        app.save(json!({"runLimit":1})).await;
         let busy = app.try_start(json!({"agent":"claude","model":"opus"})).await;
         let first = text(&busy,"id");
         let child = f.turn(first,0).await;

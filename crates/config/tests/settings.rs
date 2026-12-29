@@ -21,7 +21,7 @@ fn validated_defaults_shortcuts_and_filtered_round_trip() {
     assert_eq!(initial["shortcuts"], shortcuts());
     let mut bad_choice = choice();
     bad_choice["model"] = json!("--bad");
-    let after = config.save(&json!({ "instructions": "x".repeat(4001), "enabledAgents": [], "historySize": 7, "maxRunning": 12,
+    let after = config.save(&json!({ "instructions": "x".repeat(4001), "enabledAgents": [], "historySize": 7, "runLimit": 12,
         "shell": text(home), "editor": text(home), "terminalFontSize": 25, "accent": "unknown", "onLimit": "switch",
         "codexMode": "full", "warnAt": 96, "quietHours": { "from": "24:00" }, "defaultChoice": bad_choice })).unwrap();
     assert_eq!(after, initial);
@@ -84,7 +84,8 @@ fn legacy_settings_project_overrides_and_invalid_choices_survive_reopening() {
     assert_eq!(saved["defaultChoice"]["model"], "grok-9");
     assert_eq!((&saved["notify"], &saved["claudeMode"], &saved["historySize"], &saved["welcomed"]),
         (&json!(false), &json!("plan"), &json!(300), &json!(true)));
-    assert!(saved["unknown"].is_null());
+    assert!(saved["unknown"].is_null() && saved["maxRunning"].is_null());
+    assert_eq!(saved["runLimit"], 0);
     config.save(&json!({ "enabledAgents": ["copilot", "claude", "nope"], "branchPerTask": true,
         "projects": { &project: { "branchPerTask": false, "defaultChoice": choice() } } })).unwrap();
     let next = settings(home).values();

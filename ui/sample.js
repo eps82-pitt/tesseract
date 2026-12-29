@@ -69,7 +69,7 @@
     theme:variant.includes('-light') ? 'light' : 'dark', accent:'blue', density:'comfortable', textSize:'normal',
     shell:'powershell', terminalFontSize:14, editor:'vscode',
     shortcuts:{...defaultShortcuts},
-    historySize:300, notify:true, maxRunning:3, saveUsage:true, runCooler:true
+    historySize:300, notify:true, saveUsage:true, runCooler:true
   };
   if (!empty) {
     settings.projects[well] = { runCommand:'npm test' };
@@ -152,7 +152,7 @@
       steps:[step(14,'read','Read searches.test.js'),step(9,'say','Checked empty, duplicate and 20-search cases.')]
     }), helper,
     job('waiting',town,'codex','Check the diner lighting',2,null,'',{
-      status:'queued', now:'Waiting for a free slot', steps:[], lastActivity:ago(2)
+      status:'queued', now:'Continues at 3:00 PM', steps:[], lastActivity:ago(2)
     }),
     job('login',bot,'claude','Fix the expired login',42,12,'The session ends after **one hour**. I can use the saved sign-in or show a prompt when it expires.',{
       context:{used:157210,size:200000},status:'needs-you', need:{kind:'question',text:question},
@@ -257,7 +257,6 @@
     for (const id of ['co-list','co-form','co-cards']) { const j = jobs.find(j => j.id === id); j.copy = copy(id); j.folder = j.copy.path; }
   }
   const find = id => jobs.find(j => j.id === id);
-  const queue = jobs.filter(j => j.status === 'queued');
   function advance(j, s) {
     j.steps.push(s);
     if (j.steps.length > 500) j.steps.splice(50,j.steps.length-500);
@@ -294,21 +293,13 @@
   }, {once:true});
 
   function schedule(j) {
-    j.status = 'queued';
     j.need = j.ended = null;
     j.canReply = false;
-    j.now = 'Waiting for a free slot';
     delete j.check;
     delete j.interrupted;
     j.lastActivity = ago(0);
-    queue.push(j);
-    drain();
-    if (j.status === 'queued') emit(j);
+    run(j);
     return {ok:true, id:j.id};
-  }
-  function drain() {
-    let slots = settings.maxRunning - jobs.filter(j => j.source === 'app' && j.status === 'running').length;
-    while (slots-- > 0 && queue.length) run(queue.shift());
   }
   function run(j) {
     j.status = 'running';
@@ -331,7 +322,6 @@
         delete j.next;
         sample.reply({id:j.id,text,files:files.map(f => f.id)});
       }
-      drain();
     }, 9000));
   }
 
@@ -577,12 +567,10 @@
       timers.delete(id);
       j.ended = ago(0);
       const queued = j.status === 'queued';
-      if (queued) queue.splice(queue.indexOf(j),1);
       j.status = 'stopped';
       j.need = null;
       for (const child of jobs) if (child.parentId === id) sample.stop(child.id);
       advance(j,step(0,'say',queued ? 'Canceled by you' : 'Stopped by you'));
-      if (!queued) drain();
       return {ok:true};
     },
     async remove(id) {
@@ -782,7 +770,6 @@
       return {ok:false,error:'Opening in ' + name + ' is unavailable in the sample.'};
     },
     async saveSettings({modelByProject,subagentsByProject,projects:projOverrides,notifications,quietHours,handoffs,shortcuts,...partial}) {
-      const limit = settings.maxRunning;
       if (modelByProject) Object.assign(settings.modelByProject,modelByProject);
       if (subagentsByProject) Object.assign(settings.subagentsByProject,subagentsByProject);
       if (projOverrides) {
@@ -801,7 +788,6 @@
         for (const [k,v] of Object.entries(shortcuts)) settings.shortcuts[k] = v === null ? defaultShortcuts[k] : v;
       }
       Object.assign(settings,partial);
-      if (settings.maxRunning > limit) drain();
       emit();
       return structuredClone(settings);
     },

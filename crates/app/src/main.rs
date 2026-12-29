@@ -3,8 +3,9 @@
 mod preview;
 mod shell;
 mod system;
+mod voice;
 
-use base::{Value, agents::SUBAGENT_ARG, json};
+use base::{Value, agents::SUBAGENT_ARG};
 use shell::{Msg, Sender};
 use tauri::{Manager, RunEvent, State, WindowEvent, ipc::{InvokeBody, Request}};
 use tokio::sync::oneshot;
@@ -33,11 +34,6 @@ async fn attach(to: State<'_, Sender>, request: Request<'_>) -> Result<Value, St
 fn closing(to: State<'_, Sender>, blocked: bool) {
     let _ = to.send(Msg::PageAnswered(blocked));
 }
-/// Opens Windows' own voice typing, which writes where the cursor is.
-#[tauri::command]
-fn dictate() -> Value {
-    if system::voice_typing() { json!({ "ok": true }) } else { json!({ "ok": false, "error": "Could not open voice typing. Press Win+H." }) }
-}
 #[tauri::command]
 fn window(window: tauri::WebviewWindow, action: String) -> Result<(), String> {
     match action.as_str() {
@@ -61,8 +57,10 @@ fn main() {
         let show = send.clone();
         builder = builder.plugin(tauri_plugin_single_instance::init(move |_, _, _| { let _ = show.send(Msg::Show); }));
     }
-    let invoke: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(tauri::generate_handler![call, attach, closing, window, dictate]);
+    let invoke: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(tauri::generate_handler![call, attach, closing, window, voice::dictate]);
     let app = builder
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(voice::Voice::default())
         .manage::<Sender>(send.clone())
         .invoke_handler(move |request: tauri::ipc::Invoke<tauri::Wry>| {
             if request.message.webview_ref().label() != "main" {
@@ -72,6 +70,7 @@ fn main() {
             invoke(request)
         })
         .setup(move |app| {
+            if !cfg!(feature = "checks") { voice::register(app.handle()); }
             shell::start(app.handle().clone(), app.state::<Sender>().inner().clone(), receive);
             Ok(())
         })

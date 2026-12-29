@@ -1017,3 +1017,5 @@ a.settings-btn {display:inline-flex; align-items:center; text-decoration:none}
 .pending-message span {flex:1; max-height:5em; overflow:auto; overflow-wrap:anywhere}
 :is(#chat-options,#limit-actions) .settings-row-ctrl>div {max-width:100%}
 :is(#chat-options,#limit-actions) select.settings-select {max-width:100%; min-width:0; font-size:12px; padding-block:4px}
+.mic[aria-pressed="true"] {background:#b42337; color:white}
+.mic[data-voice]:not([data-voice=""])::after {content:attr(data-voice); font-size:12px}
