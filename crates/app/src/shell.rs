@@ -106,10 +106,10 @@ impl Shell {
             system::open_at_login(truthy(&settings["openAtLogin"]), &program);
         }
         let (caller, looker) = (engine.clone(), engine.clone());
-        // The checks run beside the installed app, so they bring their own port and never touch Tailscale.
+        // The checks run beside the installed app, so they bring their own port and never go online.
         let port = if cfg!(feature = "checks") { std::env::var("TESS_TEST_PHONE").ok().and_then(|p| p.parse().ok()).unwrap_or(0) } else { phone::PORT };
         let _ = shell.phone.set(Phone::new(phone::Options {
-            file: shell.data.join("phone.json"), port, tailscale: Rc::new(|| if cfg!(feature = "checks") { None } else { phone::tailscale(&Env::current()) }),
+            file: shell.data.join("phone.json"), port, add_on: (!cfg!(feature = "checks")).then(|| phone::AddOn::new(&shell.data)),
             call: Rc::new(move |method, args| { let engine = caller.clone(); Box::pin(async move { engine.call(&method, &args).await }) }),
             peek: Rc::new(move |id| looker.peek(id)),
         }));

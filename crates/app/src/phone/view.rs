@@ -91,8 +91,17 @@ pub fn plans(answer: &Value) -> Value {
     answer["schedules"].as_array().into_iter().flatten().map(|plan| {
         let mut out = pick(plan, &["id", "project", "agent", "model", "when", "next", "on", "reason"]);
         out["prompt"] = cut(&plan["prompt"], 2_000);
+        out["token"] = json!(plan_token(plan));
         out
     }).collect()
+}
+/// Stands for the plan as it was shown. Running it by itself does not change that.
+pub fn plan_token(plan: &Value) -> String {
+    let mut plan = plan.clone();
+    if let Some(plan) = plan.as_object_mut() {
+        plan.retain(|key, _| !["next", "last", "reason"].contains(&key.as_str()));
+    }
+    super::hash(&plan.to_string())
 }
 
 pub fn detail(job: &Value) -> Value {

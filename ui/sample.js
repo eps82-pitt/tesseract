@@ -1011,7 +1011,7 @@
         demo.code = {text:'K7M2QX4R',link:'',qr:{size:29,path}};
         demo.phones = [{id:'phone-1',name:'iPhone',added:new Date().toISOString(),push:true}];
       }
-      return structuredClone({ok:true,on:demo.on,state:demo.on ? 'ready' : 'off',error:'',link:'',address:'https://computer.example.ts.net:8443',
+      return structuredClone({ok:true,on:demo.on,state:demo.on ? 'ready' : 'off',error:'',link:'',address:'https://tesseract.example.ts.net',
         phones:demo.phones,...(demo.code && {code:demo.code})});
     },
     onUpdate(cb) { listeners.add(cb); return () => listeners.delete(cb); }

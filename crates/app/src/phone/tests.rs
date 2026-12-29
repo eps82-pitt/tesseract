@@ -10,12 +10,12 @@ struct Fake {
 fn options(folder: &tempfile::TempDir, calls: &Rc<RefCell<Vec<(String, Value)>>>, job: &Rc<RefCell<Value>>) -> Options {
     let (calls, job) = (calls.clone(), job.clone());
     Options {
-        file: folder.path().join("phone.json"), port: 0, tailscale: Rc::new(|| None),
+        file: folder.path().join("phone.json"), port: 0, add_on: None,
         call: Rc::new(move |method, args| {
             calls.borrow_mut().push((method.clone(), args.first().cloned().unwrap_or_default()));
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(30)).await;
-                Ok(if method == "state" { json!({ "jobs": [], "projects": [], "agents": [], "settings": { "x": "SECRET" } }) } else { json!({ "ok": true, "id": "new" }) })
+                Ok(if method == "state" { json!({ "jobs": [], "projects": [], "agents": [], "settings": { "x": "SECRET" } }) } else if method == "schedules" { json!({ "schedules": [{ "id": "p", "on": true, "next": 2 }] }) } else { json!({ "ok": true, "id": "new" }) })
             })
         }),
         peek: Rc::new(move |id| if id == "a" { job.borrow().clone() } else { Value::Null }),
@@ -141,10 +141,13 @@ fn a_phone_can_only_do_what_its_page_offers() {
         assert_eq!(fake.call(&token, json!({ "method": "stop", "id": "a" })).await["ok"], false, "a change needs a key");
         assert_eq!(fake.call(&token, json!({ "method": "stop", "id": "a", "key": "k2", "run": "before a restart" })).await["ok"], false);
         assert_eq!(fake.calls.borrow().len(), 1);
-        let plan = |key: &str, action: &str| fake.call(&token, json!({ "method": "plan", "key": key, "id": "p", "action": action, "prompt": "other" }));
-        assert_eq!(plan("k3", "save").await["ok"], false);
-        assert_eq!(plan("k4", "runNow").await, json!({ "ok": true, "error": null }));
-        assert_eq!(fake.calls.borrow()[1..], [("scheduleAction".to_string(), json!({ "id": "p", "action": "runNow" }))]);
+        let shown = |on: bool| view::plan_token(&json!({ "id": "p", "on": on, "next": 1 }));
+        let plan = |key: &str, action: &str, shown: String| fake.call(&token, json!({ "method": "plan", "key": key, "id": "p", "action": action, "token": shown, "prompt": "other" }));
+        assert_eq!(plan("k3", "save", shown(true)).await["ok"], false);
+        assert_eq!(plan("k4", "switch", shown(false)).await["ok"], false, "it was switched on the computer");
+        assert_eq!(plan("k5", "runNow", shown(true)).await, json!({ "ok": true, "error": null }));
+        let changes: Vec<_> = fake.calls.borrow()[1..].iter().filter(|c| c.0 != "schedules").cloned().collect();
+        assert_eq!(changes, [("scheduleAction".to_string(), json!({ "id": "p", "action": "runNow" }))]);
     });
 }
 #[test]
@@ -216,40 +219,41 @@ fn a_restart_keeps_the_phones() {
         assert_eq!(again.call(&token, json!({ "method": "job", "id": "a" })).await["job"]["title"], "T");
     });
 }
-/// A stand-in that keeps its one entry in a file and answers like Tailscale.
+/// A stand-in for the add-on that says it is ready and then waits, like the real one.
 #[cfg(windows)]
 #[test]
-fn only_our_own_way_in_is_taken_back() {
+fn only_the_right_add_on_runs_and_only_while_access_is_on() {
     run(async {
-        let folder = tempfile::tempdir().unwrap();
-        let (entry, program) = (folder.path().join("entry.json"), folder.path().join("tailscale.cmd"));
-        std::fs::write(folder.path().join("made.json"), r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.a.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:PORT"}}}}}"#).unwrap();
-        std::fs::write(&program, "@echo off\r\ncd /d \"%~dp0\"\r\nif \"%~1\"==\"status\" (echo {\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"pc.a.ts.net.\"}}& exit /b 0)\r\n\
-            if \"%~2\"==\"status\" (if exist entry.json (type entry.json) else (echo {})\r\nexit /b 0)\r\n\
-            if \"%~2\"==\"--bg\" (copy /y made.json entry.json >nul& exit /b 0)\r\ndel entry.json\r\n").unwrap();
-        let (calls, job) = (Default::default(), Rc::new(RefCell::new(Value::Null)));
-        // The port is only known once it is free, and the stand-in needs it before.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let made = std::fs::read_to_string(folder.path().join("made.json")).unwrap().replace("PORT", &port.to_string());
-        std::fs::write(folder.path().join("made.json"), &made).unwrap();
-        let new = || Phone::new(Options { port, tailscale: { let program = program.clone(); Rc::new(move || Some(program.clone())) }, ..options(&folder, &calls, &job) });
-        let phone = new();
-        // The user made the same entry: it is used, and stays.
-        std::fs::write(&entry, &made).unwrap();
-        assert_eq!(phone.action(&json!({ "action": "on" })).await["address"], "https://pc.a.ts.net:8443");
-        phone.action(&json!({ "action": "off" })).await;
-        assert!(entry.exists());
-        std::fs::remove_file(&entry).unwrap();
-        // Ours goes when the app ends, comes back with it, and goes when access is turned off.
-        let on = phone.action(&json!({ "action": "on" })).await;
-        assert_eq!(on["state"], "ready", "{on}");
-        assert!(entry.exists());
-        phone.close().await;
-        assert!(!entry.exists());
-        let phone = new();
-        let until = |there: bool| { let entry = entry.clone(); async move { for _ in 0..100 { if entry.exists() == there { return true } tokio::time::sleep(Duration::from_millis(50)).await; } false } };
-        assert!(until(true).await);
-        phone.action(&json!({ "action": "off" })).await;
-        assert!(!entry.exists() && phone.saved.borrow().get("made").is_none());
+        let (folder, calls, job) = (tempfile::tempdir().unwrap(), Default::default(), Rc::new(RefCell::new(Value::Null)));
+        let (program, used) = (folder.path().join("phone").join("add-on.cmd"), folder.path().join("used"));
+        let good = format!("@echo off\r\necho {{\"state\":\"ready\",\"host\":\"pc.a.ts.net\"}}\r\n(set /p x=) > \"{}\"\r\n", used.display());
+        let served = Rc::new(RefCell::new("@echo changed".to_string()));
+        let fetch: services::http::Fetch = { let served = served.clone(); Rc::new(move |_| {
+            let body = std::io::Cursor::new(served.borrow().clone().into_bytes());
+            Box::pin(async move { Ok(services::http::Response { status: 200, body: Box::new(body) }) })
+        }) };
+        let add_on = AddOn { file: program.clone(), url: String::new(), hash: format!("{:x}", Sha256::digest(good.as_bytes())), fetch };
+        let phone = Phone::new(Options { add_on: Some(add_on), ..options(&folder, &calls, &job) });
+        let until = |state: &'static str| { let phone = phone.clone(); async move {
+            for _ in 0..200 {
+                let now = phone.action(&json!({ "action": "status" })).await;
+                if now["state"] == state { return now }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("never {state}: {}", phone.state.borrow());
+        } };
+        phone.action(&json!({ "action": "on" })).await;
+        assert!(until("error").await["error"].as_str().unwrap().contains("download"));
+        assert!(!program.exists());
+        *served.borrow_mut() = good;
+        phone.action(&json!({ "action": "on" })).await;
+        assert_eq!(until("ready").await["address"], "https://pc.a.ts.net");
+        // Windows keeps an open file, so this shows whether the add-on runs.
+        for _ in 0..200 { if used.exists() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        assert!(std::fs::remove_file(&used).is_err());
+        assert_eq!(phone.action(&json!({ "action": "off" })).await["state"], "off");
+        let mut gone = false;
+        for _ in 0..80 { gone = gone || std::fs::remove_file(&used).is_ok(); tokio::time::sleep(Duration::from_millis(25)).await; }
+        assert!(gone);
     });
 }

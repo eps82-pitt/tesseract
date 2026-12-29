@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-const REPO: &str = "eps82-pitt/tesseract";
+pub const REPO: &str = "eps82-pitt/tesseract";
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Clone)]
@@ -42,9 +42,9 @@ pub struct Updater {
 }
 
 /// Checked again right before it runs, so a changed or half-written file never does.
-fn verified(found: &Installer) -> bool {
+pub fn verified(file: &Path, hash: &str) -> bool {
     let sum = || -> io::Result<String> {
-        let (mut file, mut sum, mut part) = (std::fs::File::open(&found.file)?, Sha256::new(), vec![0; 4 * 1024 * 1024]);
+        let (mut file, mut sum, mut part) = (std::fs::File::open(file)?, Sha256::new(), vec![0; 4 * 1024 * 1024]);
         loop {
             match file.read(&mut part)? {
                 0 => return Ok(format!("{:x}", sum.finalize())),
@@ -52,7 +52,28 @@ fn verified(found: &Installer) -> bool {
             }
         }
     };
-    sum().is_ok_and(|sum| sum == found.hash)
+    sum().is_ok_and(|sum| sum == hash)
+}
+/// Leaves the file there only when it is exactly the expected one.
+pub async fn download(fetch: &Fetch, url: String, file: PathBuf, hash: String) -> Result<(), String> {
+    let mut res = get(fetch, url, "application/octet-stream", Duration::from_secs(30 * 60)).await?;
+    off_thread(move || {
+        // An earlier download that was given up can still be writing.
+        let part = file.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+        let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let copied = io::copy(&mut res.body, &mut out);
+        drop(out);
+        if copied.is_ok() && verified(&part, &hash) {
+            return std::fs::rename(&part, &file).map_err(|e| e.to_string());
+        }
+        let _ = std::fs::remove_file(&part);
+        Err(copied.map_or_else(|e| e.to_string(), |_| "Downloaded file does not match".into()))
+    }).await?
+}
+async fn get(fetch: &Fetch, url: String, accept: &str, timeout: Duration) -> Result<Response, String> {
+    let headers = vec![("Accept", accept.to_string()), ("User-Agent", "Tesseract".to_string())];
+    let res = fetch(Request { url, headers, timeout, private: false }).await?;
+    if res.ok() { Ok(res) } else { Err(format!("GitHub answered {}", res.status)) }
 }
 fn remove(dir: &Path) -> io::Result<()> {
     match std::fs::remove_dir_all(dir) {
@@ -74,34 +95,17 @@ impl Updater {
         *self.text.borrow_mut() = next;
         (self.changed)();
     }
-    async fn get(&self, url: String, accept: &str, timeout: Duration) -> Result<Response, String> {
-        let headers = vec![("Accept", accept.to_string()), ("User-Agent", "Tesseract".to_string())];
-        let res = (self.fetch)(Request { url, headers, timeout, private: false }).await?;
-        if res.ok() { Ok(res) } else { Err(format!("GitHub answered {}", res.status)) }
-    }
 
     async fn download(&self, Release { tag, name, hash }: Release) -> Result<(), String> {
         let next = tag[1..].to_string();
         let found = Installer { file: self.dir.join(&name), hash, version: next.clone() };
         let copy = found.clone();
-        if !off_thread(move || verified(&copy)).await? {
+        if !off_thread(move || verified(&copy.file, &copy.hash)).await? {
             self.ready.replace(None);
             self.set(format!("Downloading version {next}…"));
             remove(&self.dir).and_then(|_| std::fs::create_dir_all(&self.dir)).map_err(|e| e.to_string())?;
             let url = format!("https://github.com/{REPO}/releases/download/{tag}/{name}");
-            let mut res = self.get(url, "application/octet-stream", Duration::from_secs(30 * 60)).await?;
-            let copy = found.clone();
-            off_thread(move || {
-                let mut file = std::fs::File::create(&copy.file).map_err(|e| e.to_string())?;
-                io::copy(&mut res.body, &mut file).map_err(|e| e.to_string())?;
-                drop(file);
-                if verified(&copy) {
-                    Ok(())
-                } else {
-                    let _ = std::fs::remove_file(&copy.file);
-                    Err("Downloaded file does not match".to_string())
-                }
-            }).await??;
+            download(&self.fetch, url, found.file.clone(), found.hash.clone()).await?;
         }
         self.ready.replace(Some(found));
         self.set(format!("Version {next} is ready and installs when you quit."));
@@ -110,7 +114,7 @@ impl Updater {
 
     async fn look(&self) -> Option<Release> {
         let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-        let release = match self.get(url, "application/vnd.github+json", Duration::from_secs(30)).await {
+        let release = match get(&self.fetch, url, "application/vnd.github+json", Duration::from_secs(30)).await {
             Ok(res) => res.json().await,
             Err(err) => Err(err),
         };
@@ -184,7 +188,7 @@ impl Updater {
     /// The checked installer, for running it right away.
     pub fn installer(&self) -> Option<PathBuf> {
         let ready = self.ready.borrow().clone()?;
-        verified(&ready).then_some(ready.file)
+        verified(&ready.file, &ready.hash).then_some(ready.file)
     }
     pub fn start(&self) {
         let me = self.me.clone();

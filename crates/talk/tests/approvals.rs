@@ -58,7 +58,9 @@ fn a_request_waits_for_the_user_and_deny_lets_the_session_go_on() {
         uses("tool-1", "npm view vite");
         c.send(request("1", "npm view vite", rule("Bash", json!("npm view *"))));
         c.send(request("2", "rm -rf dist", json!([])));
-        assert_eq!(c.need(), json!({ "kind": "approval", "id": "1", "tool": "Bash", "text": "Allow Bash? npm view vite", "command": "npm view vite",
+        let mut need = c.need();
+        let asked = need.as_object_mut().unwrap().remove("asked").unwrap();
+        assert_eq!(need, json!({ "kind": "approval", "id": "1", "tool": "Bash", "text": "Allow Bash? npm view vite", "command": "npm view vite",
             "reason": "This command requires approval", "rule": "Bash(npm view *)" }));
         assert_eq!(c.sent.borrow().len(), 1);
         assert!(!answer("1", "yes") && !answer("9", "once"));
@@ -68,6 +70,7 @@ fn a_request_waits_for_the_user_and_deny_lets_the_session_go_on() {
         result("tool-1", false);
 
         assert_eq!(c.need()["id"], "2");
+        assert_ne!(c.need()["asked"], asked);
         assert_eq!(c.need()["rule"], "Bash(rm -rf dist)");
         uses("tool-2", "rm -rf dist");
         assert!(answer("2", "deny"));

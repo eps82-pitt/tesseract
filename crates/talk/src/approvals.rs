@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// What the agent hears when the answer is `deny` or `timeout`.
@@ -171,7 +172,10 @@ impl Requests {
         (self.show)(need)
     }
     pub fn add(&self, details: Details, decide: Decide) {
-        let item = Pending { need: describe_need(details), decide, timer: None };
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let mut item = Pending { need: describe_need(details), decide, timer: None };
+        // Tells two equal requests apart, so a late answer to the first is not one to the second.
+        item.need["asked"] = json!(ASKED.fetch_add(1, Ordering::Relaxed));
         let first = {
             let mut pending = self.pending.borrow_mut();
             match pending.iter().position(|p| p.need["id"] == item.need["id"]) {

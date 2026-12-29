@@ -14,6 +14,7 @@
     "start": "cargo run -p tesseract",
     "test": "cargo test --workspace",
     "dist": "node release.js dist",
+    "connector": "node release.js connector",
     "version": "node release.js version",
     "release": "node release.js"
   }

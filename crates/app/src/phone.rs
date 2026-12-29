@@ -1,6 +1,6 @@
-//! The page for the user's phone. It listens on this computer only; Tailscale brings the user's own devices to it.
+//! The page for the user's phone. It listens on this computer only; the add-on brings the user's own devices to it.
+mod connector;
 mod http;
-mod tailscale;
 mod view;
 
 use base::{Value, fail, js::{self, head, text, truthy}, json, store::{read_json, write_json}};
@@ -14,12 +14,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tailscale::{Fail, Served};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OnceCell, Semaphore, broadcast};
 use tokio::task::{JoinHandle, spawn_local};
 
-pub use tailscale::find as tailscale;
+pub use connector::AddOn;
 pub const PORT: u16 = 47821;
 const COOKIE: &str = "__Host-tess";
 const CODE_LIFE: Duration = Duration::from_secs(600);
@@ -27,13 +26,14 @@ const PHONES: usize = 10;
 /// Reaching the page without Tailscale is only for tests and for trying the page on this computer.
 const LOCAL: bool = cfg!(test) || cfg!(debug_assertions) || cfg!(feature = "checks");
 const NOT_SAVED: &str = "Could not save phone access. Check the disk and try again.";
-const OFFLINE: &str = "Open Tailscale on this computer, then try again.";
+/// Seconds between tries, then always the last one.
+const WAITS: [u64; 6] = [5, 10, 20, 40, 60, 300];
 
 pub struct Options {
     pub file: PathBuf,
     pub port: u16,
-    /// Looked for each time, because the user can install it while this runs.
-    pub tailscale: Rc<dyn Fn() -> Option<PathBuf>>,
+    /// Without it, only this computer reaches the page.
+    pub add_on: Option<AddOn>,
     /// The same calls the window makes.
     pub call: Rc<dyn Fn(String, Vec<Value>) -> Later<Result<Value, String>>>,
     /// A whole task, without marking it as open in the window.
@@ -57,6 +57,8 @@ pub struct Phone {
     run: String,
     events: broadcast::Sender<String>,
     server: RefCell<Option<JoinHandle<()>>>,
+    /// Keeps the add-on running.
+    link: RefCell<Option<JoinHandle<()>>>,
     slots: Arc<Semaphore>,
     /// Turning access on and off takes several steps, which must not mix.
     busy: tokio::sync::Mutex<()>,
@@ -87,6 +89,14 @@ fn qr(content: &str) -> Value {
     }
     json!({ "size": code.size(), "path": path })
 }
+async fn end(task: &RefCell<Option<JoinHandle<()>>>) {
+    let task = task.borrow_mut().take();
+    if let Some(task) = task {
+        task.abort();
+        // What it holds, such as the port or the add-on, is free only when it is gone.
+        let _ = task.await;
+    }
+}
 fn pairing(request: &Request) -> String {
     request.query.strip_prefix("pair=").filter(|c| is_code(c)).map_or(String::new(), |c| format!("?pair={c}"))
 }
@@ -114,28 +124,9 @@ impl Phone {
     pub fn new(o: Options) -> Rc<Self> {
         let saved = read_json(&o.file).filter(Value::is_object).unwrap_or_else(|| json!({}));
         let phone = Rc::new(Self { port: Cell::new(o.port), o, saved: RefCell::new(saved), state: RefCell::new(json!({ "state": "off" })), code: RefCell::new(None),
-            seen: Default::default(), run: random_token(), events: broadcast::channel(64).0, server: RefCell::new(None), slots: Arc::new(Semaphore::new(64)), busy: Default::default() });
-        // Turned off while Tailscale was away: its entry is still to be taken back.
-        if phone.is_on() || phone.saved.borrow()["made"] == true {
-            let this = phone.clone();
-            spawn_local(async move {
-                // Tailscale can start later than this app.
-                for wait in [5, 10, 20, 40, 60].into_iter().chain(std::iter::repeat(300)) {
-                    {
-                        let _one = this.busy.lock().await;
-                        if !this.is_on() {
-                            return this.take_back().await;
-                        }
-                        if this.listen().await {
-                            this.connect(false).await;
-                        }
-                        if text(&this.state.borrow(), "state") == "ready" {
-                            return;
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                }
-            });
+            seen: Default::default(), run: random_token(), events: broadcast::channel(64).0, server: RefCell::new(None), link: RefCell::new(None), slots: Arc::new(Semaphore::new(64)), busy: Default::default() });
+        if phone.is_on() {
+            phone.keep_linked();
         }
         phone
     }
@@ -171,31 +162,24 @@ impl Phone {
     pub async fn action(self: &Rc<Self>, input: &Value) -> Value {
         let action = text(input, "action");
         // The page asks for the status every few seconds, and that never waits.
-        let _one = if ["check", "on", "signin", "off"].contains(&action) { Some(self.busy.lock().await) } else { None };
+        let _one = if ["on", "off"].contains(&action) { Some(self.busy.lock().await) } else { None };
         match action {
             "status" => {}
-            "check" => if self.is_on() && self.listen().await { self.connect(false).await },
+            // Also to try again.
             "on" => {
                 if !self.is_on() && !self.save(|s| s["on"] = json!(true)) {
                     return fail(NOT_SAVED);
                 }
+                end(&self.link).await;
                 if self.listen().await {
-                    self.connect(true).await;
+                    self.set_state(if self.o.add_on.is_none() { "ready" } else { "starting" }, "", "");
                 }
-            }
-            "signin" => {
-                let Some(file) = (self.o.tailscale)() else { return fail("Install Tailscale first.") };
-                match tailscale::run(&file, &["up"], 60).await {
-                    Ok(_) => self.connect(true).await,
-                    Err(why) => self.set_problem("signin", why),
-                }
+                self.keep_linked();
             }
             "off" => {
                 if !self.save(|s| s["on"] = json!(false)) {
                     return fail(NOT_SAVED);
                 }
-                // First the way in, then the port: another program could take the port and get what phones send.
-                self.take_back().await;
                 self.stop().await;
             }
             "code" => {
@@ -230,82 +214,48 @@ impl Phone {
     fn set_state(&self, state: &str, error: &str, link: &str) {
         *self.state.borrow_mut() = json!({ "state": state, "error": error, "link": link });
     }
-    fn set_problem(&self, state: &str, why: Fail) {
-        match why {
-            Fail::Link(link) => self.set_state(state, "", &link),
-            Fail::Text(error) => self.set_state("error", &error, ""),
-        }
-    }
 
-    // Tailscale
+    // The add-on
 
-    /// Looks at the connection. Only the user's own click may set it up; after that, it may be made again.
-    async fn connect(&self, set_up: bool) {
-        let set_up = set_up || self.saved.borrow()["made"] == true;
-        let Some(file) = &(self.o.tailscale)() else {
-            return self.set_state(if LOCAL { "ready" } else { "install" }, "", "https://tailscale.com/download/windows");
-        };
-        let answer = |out: Result<String, Fail>| out.map(|text| serde_json::from_str::<Value>(&text).unwrap_or_default());
-        let status = match answer(tailscale::run(file, &["status", "--json", "--peers=false"], 15).await) {
-            Ok(status) => status,
-            Err(_) => return self.set_state("error", OFFLINE, ""),
-        };
-        if text(&status, "BackendState") != "Running" {
-            return self.set_state("signin", "", "");
-        }
-        let name = text(&status["Self"], "DNSName").trim_end_matches('.').to_lowercase();
-        if name.is_empty() {
-            return self.set_state("error", "This computer has no Tailscale name. Turn on MagicDNS in Tailscale’s settings.", "");
-        }
-        let target = format!("http://127.0.0.1:{}", self.port.get());
-        let look = || async { answer(tailscale::run(file, &["serve", "status", "--json"], 15).await).map(|s| tailscale::served(&s, &name, &target)) };
-        let mut served = match look().await {
-            Ok(served) => served,
-            Err(why) => return self.set_problem("error", why),
-        };
-        if set_up && matches!(served, Served::Nothing | Served::OldName) && self.is_on() {
-            if self.saved.borrow()["made"] != true && !self.save(|s| s["made"] = json!(true)) {
-                return self.set_state("error", NOT_SAVED, "");
-            }
-            let port = format!("--https={}", tailscale::PORT);
-            if let Err(why) = tailscale::run(file, &["serve", "--bg", &port, &target], 30).await {
-                return self.set_problem("https", why);
-            }
-            served = match look().await {
-                Ok(served) => served,
-                Err(why) => return self.set_problem("error", why),
-            };
-        }
-        match served {
-            Served::Ours => {
-                let host = format!("{name}:{}", tailscale::PORT);
-                if text(&self.saved.borrow(), "host") != host && !self.save(|s| s["host"] = json!(host)) {
-                    return self.set_state("error", NOT_SAVED, "");
+    fn keep_linked(self: &Rc<Self>) {
+        let this = self.clone();
+        *self.link.borrow_mut() = Some(spawn_local(async move {
+            let mut tries = 0;
+            loop {
+                if this.listen().await {
+                    let Some(add_on) = &this.o.add_on else { return this.set_state("ready", "", "") };
+                    let why = this.connect(add_on).await;
+                    if text(&this.state.borrow(), "state") == "ready" {
+                        tries = 0;
+                    }
+                    this.set_state("error", &why, "");
                 }
-                self.set_state("ready", "", "");
+                tokio::time::sleep(Duration::from_secs(WAITS[tries])).await;
+                tries = (tries + 1).min(WAITS.len() - 1);
             }
-            Served::Other => self.set_state("error", "Something else already uses port 8443 in Tailscale.", ""),
-            _ => self.set_state("error", "Tailscale does not pass on this page yet.", ""),
-        }
+        }));
     }
-    async fn take_back(&self) {
-        if self.saved.borrow()["made"] == true && self.disconnect().await {
-            self.save(|s| js::delete(s, "made"));
+    /// Runs the add-on until it ends, and says why it did.
+    async fn connect(&self, add_on: &AddOn) -> String {
+        if !add_on.is_there().await {
+            self.set_state("downloading", "", "");
+            if let Err(why) = add_on.download().await {
+                eprintln!("Could not download the phone add-on: {why}");
+                return "Could not download the add-on. Check your connection and try again.".into();
+            }
         }
-    }
-    /// Takes back only what `connect` set up. False when that did not work.
-    async fn disconnect(&self) -> bool {
-        if self.saved.borrow()["made"] != true {
-            return true;
+        self.set_state("starting", "", "");
+        let Ok(mut running) = add_on.run(self.port.get()) else { return "The add-on could not be started.".into() };
+        let mut why = "The add-on stopped.".to_string();
+        while let Some(said) = running.next().await {
+            match said.state.as_str() {
+                "error" => why = said.error,
+                "ready" if said.host.is_empty() => {}
+                "ready" if text(&self.saved.borrow(), "host") != said.host && !self.save(|s| s["host"] = json!(said.host)) => return NOT_SAVED.into(),
+                state => self.set_state(state, "", &said.link),
+            }
         }
-        let Some(file) = &(self.o.tailscale)() else { return true };
-        let name = text(&self.saved.borrow(), "host").split(':').next().unwrap_or_default().to_string();
-        let target = format!("http://127.0.0.1:{}", self.port.get());
-        let Ok(out) = tailscale::run(file, &["serve", "status", "--json"], 15).await else { return false };
-        if matches!(tailscale::served(&serde_json::from_str(&out).unwrap_or_default(), &name, &target), Served::Ours | Served::OldName) {
-            return tailscale::run(file, &["serve", &format!("--https={}", tailscale::PORT), "off"], 15).await.is_ok();
-        }
-        true
+        why
     }
 
     // The server
@@ -345,22 +295,16 @@ impl Phone {
         }));
         true
     }
-    /// Before the app ends. The next start makes the way in again.
-    /// shortcut: after a crash or a Windows shutdown the way in stays until the next start; `tailscale serve` without --bg would end with us.
+    /// Before the app ends.
     pub async fn close(&self) {
-        if self.is_on() {
-            let _ = tokio::time::timeout(Duration::from_secs(4), self.disconnect()).await;
-        }
+        let _one = self.busy.lock().await;
         self.stop().await;
     }
     /// Ends the server and every open stream. The settings stay.
     async fn stop(&self) {
-        let server = self.server.borrow_mut().take();
-        if let Some(server) = server {
-            server.abort();
-            // The port is free only when the task is gone.
-            let _ = server.await;
-        }
+        // First the way in, then the port: another program could take the port and get what phones send.
+        end(&self.link).await;
+        end(&self.server).await;
         *self.code.borrow_mut() = None;
         self.set_state("off", "", "");
         let _ = self.events.send("bye".into());
@@ -390,7 +334,7 @@ impl Phone {
             && (!request.post || (request.header("origin") == format!("{scheme}://{}", request.header("host"))
                 && request.header("content-type").split(';').next() == Some("application/json")))
     }
-    /// Who Tailscale says is asking. Its proxy removes this header from what others send.
+    /// Who Tailscale says is asking. The add-on removes this header from what others send.
     fn login<'a>(&self, request: &'a Request) -> &'a str {
         match request.header("tailscale-user-login") {
             "" if LOCAL && request.header("host").starts_with("localhost:") => "local",
@@ -555,7 +499,14 @@ impl Phone {
             }
             "stop" => ("stop", id.clone()),
             "plan" => match text(input, "action") {
-                action @ ("runNow" | "switch" | "remove") => ("scheduleAction", json!({ "id": id, "action": action })),
+                action @ ("runNow" | "switch" | "remove") => {
+                    let now = self.bridge("schedules", vec![]).await.unwrap_or_default();
+                    let same = now["schedules"].as_array().into_iter().flatten().any(|p| p["id"] == *id && view::plan_token(p) == text(input, "token"));
+                    if !same {
+                        return fail("This plan was changed. Open it again.");
+                    }
+                    ("scheduleAction", json!({ "id": id, "action": action }))
+                }
                 _ => return fail("Do this on the computer."),
             },
             "limit" => match text(input, "choice") {

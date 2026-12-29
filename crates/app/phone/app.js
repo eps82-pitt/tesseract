@@ -28,7 +28,6 @@ let secret = store('key') || '';
 async function post(path,body,seconds = 20) {
   const answer = await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Tess-Key':secret},body:JSON.stringify(body),signal:AbortSignal.timeout(seconds * 1000)});
   if (answer.status === 401) throw new Refused();
-  // Tailscale answers itself, without JSON, while Tesseract is closed.
   return answer.json();
 }
 const AWAY = 'Can’t reach your computer. It may be asleep, or Tesseract is closed.';
@@ -179,7 +178,13 @@ function route() {
   if (page === 'options') drawPush();
   draw();
 }
-window.addEventListener('hashchange',route);
+function closeDialogs() {
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+}
+window.addEventListener('hashchange',() => {
+  if (data) closeDialogs();
+  route();
+});
 const go = hash => { location.hash = hash; };
 for (const button of document.querySelectorAll('.back')) button.onclick = () => go(page === 'task' && jobs.get(opened)?.parentId ? 'job=' + encodeURIComponent(jobs.get(opened).parentId) : '');
 $('#new').onclick = () => go('new');
@@ -194,6 +199,7 @@ function fit() {
   window.scrollTo(0,0);
 }
 window.visualViewport?.addEventListener('resize',fit);
+window.visualViewport?.addEventListener('scroll',fit);
 
 function sure(text,button) {
   const dialog = $('#sure'), [yes,no] = dialog.querySelectorAll('button');
@@ -216,6 +222,11 @@ function connect() {
   clearTimeout(retry);
   const first = page !== 'connect', steps = !!linked && apple && !standalone;
   offline(false);
+  closeDialogs();
+  // Nothing from before may come back with the Back button or a notification.
+  data = null;
+  opened = '';
+  jobs.clear();
   show('connect');
   if (!first) return;
   $('#install').hidden = !steps;
@@ -320,13 +331,18 @@ function jobRow() {
   el.lastChild.append(create('span'),'');
   return el;
 }
+function fillDot(el,agent) {
+  el.className = 'dot ' + (agent || '');
+  el.role = 'img';
+  el.ariaLabel = agentName(agent);
+}
 function fillRow(el,j) {
   const [label,tone] = state(j), below = children(j.id).filter(active).length;
   $('.state',el).className = 'state ' + tone;
   write($('.state',el),label);
   write($('b',el),j.title || 'Task');
   write($('.text',el),plain((doing(j) || j.result || '').trim().split('\n')[0]));
-  $('.meta span',el).className = 'dot ' + (j.agent || '');
+  fillDot($('.meta span',el),j.agent);
   $('.meta',el).lastChild.data = [projectName(j.project),age(j),below && (below === 1 ? '1 subagent' : below + ' subagents')].filter(Boolean).join(' · ');
   el.onclick = () => go('job=' + encodeURIComponent(j.id));
 }
@@ -337,7 +353,7 @@ function fillPlan(el,p) {
   write($('.state',el),p.on ? '' : 'Off');
   write($('b',el),p.prompt);
   write($('.text',el),p.reason || planTime(p));
-  $('.meta span',el).className = 'dot ' + (p.agent || '');
+  fillDot($('.meta span',el),p.agent);
   $('.meta',el).lastChild.data = [projectName(p.project),modelName(p)].filter(Boolean).join(' · ');
   el.onclick = () => openPlan(p);
 }
@@ -349,7 +365,7 @@ function openPlan(p) {
   write(turn,p.on ? 'Turn off' : 'Turn on');
   showError(error,'');
   const send = async action => {
-    if (!(await press({method:'plan',id:p.id,action},error,buttons)).ok) return;
+    if (!(await press({method:'plan',id:p.id,token:p.token,action},error,buttons)).ok) return;
     dialog.close();
     soon(true);
   };
@@ -453,7 +469,10 @@ function drawTask() {
   write($('#task h1'),j.title || 'Task');
   write($('#task header p'),[label,projectName(j.project),modelName(j),age(j)].filter(Boolean).join(' · '));
   stop.hidden = !active(j);
+  const hidden = reply.hidden;
   reply.hidden = !(j.source === 'app' && j.status === 'running' ? !j.need : j.canReply);
+  // A hidden box has no height to measure.
+  if (hidden && !reply.hidden) grow($('textarea',reply));
   const below = children(j.id), files = task?.files || [];
   rows($('#parts'),[
     below.length && {name:'Subagents (' + below.length + ')',fill:el => rows(el,below,b => b.id,jobRow,fillRow)},
@@ -580,24 +599,27 @@ $('#create form').onsubmit = async e => {
   if (answer.needsConfirm && await sure(answer.error + ' Start in a clean branch copy?','Start')) answer = await press({...body,confirmed:true},error,[button]);
   if (!answer.ok) return;
   store('draft','');
-  await load();
+  $('#prompt').value = '';
   location.replace(answer.id ? '#job=' + encodeURIComponent(answer.id) : '#');
+  soon(true);
 };
 
 // Notifications
 
 const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const worker = 'serviceWorker' in navigator && navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
+if (worker) worker.catch(() => {});
 const bytes = text => Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c => c.charCodeAt(0));
 async function subscribe() {
   if (!data.pushKey) throw new Error('Your computer cannot send notifications now. Turn them off and on again.');
-  const worker = await navigator.serviceWorker.ready, key = bytes(data.pushKey);
-  let have = await worker.pushManager.getSubscription();
+  const registration = await worker, key = bytes(data.pushKey);
+  let have = await registration.pushManager.getSubscription();
   const used = have?.options.applicationServerKey;
   if (used && String(new Uint8Array(used)) !== String(key)) {
     await have.unsubscribe();
     have = null;
   }
-  have ||= await worker.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+  have ||= await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
   const {endpoint,keys} = have.toJSON();
   const answer = await post('/call',{method:'subscribe',endpoint,p256dh:keys.p256dh,auth:keys.auth});
   if (!answer.ok) throw new Error(answer.error);
@@ -605,7 +627,9 @@ async function subscribe() {
   data.push = true;
 }
 async function setPush(on,errorBox) {
+  const buttons = [$('#push'),$('#ask-push .primary')];
   showError(errorBox,'');
+  for (const button of buttons) button.disabled = true;
   try {
     if (on) {
       if (await Notification.requestPermission() !== 'granted') throw new Error('Allow notifications for Tesseract in this phone’s settings.');
@@ -616,15 +640,18 @@ async function setPush(on,errorBox) {
       store('push','');
       store('no-push','1');
       data.push = false;
-      await (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.unsubscribe();
+      await (await (await worker).pushManager.getSubscription())?.unsubscribe();
     }
   } catch (err) {
     if (err instanceof Refused) return connect();
     showError(errorBox,err.message);
+  } finally {
+    for (const button of buttons) button.disabled = false;
   }
   drawPush();
 }
 function drawPush() {
+  if (!data) return;
   $('#push').checked = !!data.push;
   $('#push').disabled = !canPush;
   $('#push-help').hidden = canPush;
@@ -635,7 +662,7 @@ async function keepPush() {
   drawPush();
   if (!canPush || !store('push') || Notification.permission !== 'granted') return;
   try {
-    const have = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+    const have = await (await worker).pushManager.getSubscription();
     if (!data.push || have?.endpoint !== store('push')) await subscribe();
   } catch {}
   drawPush();
@@ -652,6 +679,8 @@ $('#forget').onclick = async () => {
     if (!(err instanceof Refused)) return showError($('#options .error'),AWAY);
   }
   store('push','');
+  store('key','');
+  secret = linked = '';
   history.replaceState(null,'','/');
   connect();
 };
@@ -660,7 +689,7 @@ $('#forget').onclick = async () => {
 
 function external(url,label) {
   const link = create('a','',label);
-  if (/^https:\/\//i.test(url) && URL.canParse(url)) {
+  if (/^https:\/\//i.test(url)) {
     link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -733,7 +762,6 @@ function markdown(el,text) {
 }
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
   navigator.serviceWorker.addEventListener('message',e => { if (typeof e.data?.open === 'string') location.hash = e.data.open; });
 }
 refresh().then(() => { if (!data && $('#connect').hidden) show('list'); });

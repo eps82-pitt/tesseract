@@ -883,7 +883,7 @@ const settingsView = (() => {
 
   function phoneGroup() {
     const group = makeGroup('Phone access', 'phone');
-    const toggle = makeToggle('Use Tesseract on your phone', 'Only over your own Tailscale network, while this computer is awake.', false,
+    const toggle = makeToggle('Use Tesseract on your phone', 'While this computer is awake. Downloads a small add-on (22 MB) the first time.', false,
       on => run({ action: on ? 'on' : 'off' }));
     const rest = create('div');
     group.append(toggle, rest);
@@ -901,29 +901,33 @@ const settingsView = (() => {
     }
     function show(status) {
       toggle.input.checked = status.on;
-      // A phone can connect or a code can end at any time.
-      if (status.code) timer = setTimeout(() => { if (isOpen && group.isConnected) run({ action: 'status' }, true); }, 2000);
+      // Each step ends by itself, a phone can connect, and a code or the sign-in can end.
+      if (status.on) timer = setTimeout(() => { if (isOpen && group.isConnected) run({ action: 'status' }, true); }, 2000);
       const next = JSON.stringify(status);
       if (next === shown) return;
       shown = next;
       rest.replaceChildren();
       if (!status.on) return;
 
-      const problem = {
-        install: ['Install Tailscale on this computer and your phone', 'Sign in to both with the same account. It is free.', 'Try again', { action: 'on' }, 'Download'],
-        signin: ['Connect Tailscale', 'Use the same account on this computer and your phone.', status.link ? 'Try again' : 'Connect', { action: status.link ? 'on' : 'signin' }, 'Sign in'],
-        https: ['Allow a secure page in Tailscale', 'Tailscale asks once for your network.', 'Try again', { action: 'on' }, 'Open Tailscale'],
-        error: ['Phone access does not work yet', status.error, 'Try again', { action: 'on' }]
+      const step = {
+        downloading: ['Downloading the add-on…'],
+        starting: ['Connecting…'],
+        certificate: ['Preparing the secure page…', 'This can take a minute.'],
+        signin: ['Sign in to Tailscale', 'It connects your phone privately to this computer, for free.', 'Sign in'],
+        approve: ['Approve this computer in Tailscale', '', 'Open Tailscale'],
+        https: ['Allow secure pages in Tailscale', 'You do this once.', 'Open Tailscale'],
+        error: ['Phone access does not work yet', status.error]
       }[status.state];
-      if (problem) {
-        const [label, help, button, input, open] = problem;
+      if (step) {
+        const [label, help, open] = step;
         const ctrl = create('div', 'phone-actions');
+        ctrl.setAttribute('role', 'status');
         if (open && status.link) ctrl.append(external(status.link, open));
-        ctrl.append(makeButton(button, '', () => run(input)));
-        rest.append(makeRow(label, help, ctrl));
+        if (status.state === 'error') ctrl.append(makeButton('Try again', '', () => run({ action: 'on' })));
+        rest.append(makeRow(label, help || '', ctrl));
       }
       if (status.state === 'ready') {
-        const add = makeRow('Connect a phone', status.code ? 'Scan this with the phone’s camera. The code works once, for 10 minutes.' : '',
+        const add = makeRow('Connect a phone', status.code ? 'Scan this with the phone’s camera. The code works once, for 10 minutes.' : 'First install Tailscale on the phone and sign in with the same account.',
           makeButton(status.code ? 'New code' : 'Show code', '', () => run({ action: 'code' })));
         rest.append(add);
         if (status.code) {
@@ -944,8 +948,7 @@ const settingsView = (() => {
         rest.append(row);
       }
     }
-    // Shows what is known at once, then looks at Tailscale.
-    run({ action: 'status' }, true).then(status => { if (status?.on) run({ action: 'check' }, true); });
+    run({ action: 'status' }, true);
     return group;
   }
 
