@@ -61,6 +61,18 @@ fn projects_are_made_added_and_forgotten() {
         assert_eq!(app.one("changes", json!(made)).await["isGit"], true);
         assert_eq!(app.call("addProject", &[]).await, json!({ "ok": false }));
         assert_eq!(app.call("pickFolder", &[]).await, json!({ "ok": false }));
+        // By name, only what is in the projects folder and not a project yet.
+        for name in ["old", ".hidden"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("file"), "").unwrap();
+        assert_eq!(app.call("projectFolders", &[]).await, json!({ "ok": true, "folders": ["old"] }));
+        for name in ["", ".", "..", "../other", ".hidden", "file", "missing", "A & B"] {
+            assert_eq!(app.one("addFolder", json!(name)).await["ok"], false, "{name}");
+        }
+        assert_eq!(app.one("addFolder", json!("old")).await, json!({ "ok": true, "path": local(&root, "old") }));
+        assert_eq!(app.call("projectFolders", &[]).await["folders"], json!([]));
+        assert_eq!(app.one("removeProject", json!(local(&root, "old"))).await["ok"], true);
         let other = f.home.join("other");
         std::fs::create_dir(&other).unwrap();
         f.picked.borrow_mut().push(other.clone());

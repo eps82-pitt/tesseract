@@ -76,6 +76,8 @@ fn only_a_paired_phone_gets_in() {
     run(async {
         let fake = started().await;
         let overview = json!({ "method": "overview" });
+        let (status, worker) = fake.raw(format!("GET /sw.js HTTP/1.1\r\nHost: {}\r\n\r\n", fake.host())).await;
+        assert!(status == 200 && worker.contains("'shell-") && !worker.contains("VERSION"), "the phone would keep an old page");
         assert_eq!(fake.post("/call", "", "", overview.clone()).await.0, 401);
         assert_eq!(fake.post("/call", "guess", "", overview.clone()).await.0, 401);
         let token = fake.pair().await;
@@ -148,7 +150,7 @@ fn a_phone_can_only_do_what_its_page_offers() {
     run(async {
         let fake = started().await;
         let token = fake.pair().await;
-        for method in ["termOpen", "saveSettings", "readFile", "accounts", "push", "state", "answerPermission", "phone", ""] {
+        for method in ["termOpen", "saveSettings", "readFile", "accounts", "push", "state", "answerPermission", "phone", "addProject", "pickFolder", "removeProject", ""] {
             assert_eq!(fake.call(&token, json!({ "method": method, "key": "k" })).await["ok"], false);
         }
         assert!(fake.calls.borrow().is_empty());
@@ -168,6 +170,12 @@ fn a_phone_can_only_do_what_its_page_offers() {
         assert_eq!(plan("k5", "runNow", shown(true)).await, json!({ "ok": true, "error": null }));
         let changes: Vec<_> = fake.calls.borrow()[1..].iter().filter(|c| c.0 != "schedules").cloned().collect();
         assert_eq!(changes, [("scheduleAction".to_string(), json!({ "id": "p", "action": "runNow" }))]);
+        assert_eq!(fake.call(&token, json!({ "method": "newProject", "name": "shop" })).await["ok"], false, "a change needs a key");
+        fake.calls.borrow_mut().clear();
+        for (key, method) in [("k6", "newProject"), ("k6", "newProject"), ("k7", "addFolder")] {
+            assert_eq!(fake.call(&token, json!({ "method": method, "key": key, "name": "shop", "path": "C:\\other" })).await["ok"], true);
+        }
+        assert_eq!(*fake.calls.borrow(), [("newProject".to_string(), json!("shop")), ("addFolder".to_string(), json!("shop"))]);
     });
 }
 #[test]

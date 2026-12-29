@@ -159,7 +159,11 @@ fn file(request: &Request) -> Option<Response> {
         }
         "/app.js" => Response::new(200, "text/javascript; charset=utf-8", include_str!("../phone/app.js").as_bytes()),
         "/style.css" => Response::new(200, "text/css; charset=utf-8", include_str!("../phone/style.css").as_bytes()),
-        "/sw.js" => Response::new(200, "text/javascript; charset=utf-8", include_str!("../phone/sw.js").as_bytes()),
+        "/sw.js" => Response::new(200, "text/javascript; charset=utf-8", {
+            // Browsers look for a changed worker by themselves, so this is how a phone gets a new version of the page.
+            let all = [&include_bytes!("../phone/index.html")[..], include_bytes!("../phone/app.js"), include_bytes!("../phone/style.css"), include_bytes!("../icons/icon.png")].concat();
+            include_str!("../phone/sw.js").replace("VERSION", &format!("{:x}", Sha256::digest(all))[..12]).into_bytes()
+        }),
         "/icon.png" => Response::new(200, "image/png", &include_bytes!("../icons/icon.png")[..]),
         "/app.webmanifest" => {
             Response::new(200, "application/manifest+json", json!({ "id": "/", "name": "Tesseract", "short_name": "Tesseract", "start_url": format!("/{}", pairing(request)),
@@ -511,7 +515,8 @@ impl Phone {
             }
             "unsubscribe" => self.set_push(phone, Value::Null),
             "forget" => if self.forget(phone) { json!({ "ok": true }) } else { fail(NOT_SAVED) },
-            "start" | "reply" | "stop" | "answer" | "limit" | "plan" => self.once(phone, &input).await,
+            "folders" => self.bridge("projectFolders", vec![]).await.unwrap_or_else(fail),
+            "start" | "reply" | "stop" | "answer" | "limit" | "plan" | "addFolder" | "newProject" => self.once(phone, &input).await,
             _ => fail("Do this on the computer."),
         }
     }
@@ -570,6 +575,7 @@ impl Phone {
                 ("reply", out)
             }
             "stop" => ("stop", id.clone()),
+            method @ ("addFolder" | "newProject") => (method, input["name"].clone()),
             "plan" => match text(input, "action") {
                 action @ ("runNow" | "switch" | "remove") => {
                     let now = self.bridge("schedules", vec![]).await.unwrap_or_default();

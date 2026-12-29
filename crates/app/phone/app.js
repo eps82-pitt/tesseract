@@ -70,17 +70,26 @@ async function press(body,errorBox,buttons = []) {
   }
 }
 
-let data, stream, loading, retry;
+let data, stream, loading, retry, newer = false;
 const jobs = new Map();
+/** Tasks that were already fetched, so they open at once. */
+const read = new Map();
+function fill(answer) {
+  jobs.clear();
+  for (const job of answer.jobs) jobs.set(job.id,job);
+  data = answer;
+}
 function load() {
   return loading ||= (async () => {
     clearTimeout(retry);
     try {
       const answer = await post('/call',{method:'overview'});
       if (!answer.ok) throw new Error(answer.error);
-      data = answer;
-      jobs.clear();
-      for (const job of answer.jobs) jobs.set(job.id,job);
+      // Tesseract was restarted, maybe with a new version of this page.
+      if (worker && data && data.run !== answer.run) worker.then(w => w.update()).catch(() => {});
+      fill(answer);
+      store('overview',JSON.stringify(answer));
+      if ('caches' in window) caches.open('connected').catch(() => {});
       offline(false);
       if (!stream) listen();
       return true;
@@ -150,6 +159,17 @@ async function refresh() {
     route();
     fetchTask();
     keepPush();
+    readAhead().catch(() => {});
+  }
+}
+/** The tasks most likely to be opened next. */
+async function readAhead() {
+  const top = [...jobs.values()].filter(j => !j.parentId || needsYou(j)).sort((a,b) => needsYou(b) - needsYou(a) || when(b) - when(a)).slice(0,5);
+  for (const {id} of top) {
+    if (read.has(id)) continue;
+    const answer = await post('/call',{method:'job',id});
+    if (!data) return;
+    if (answer.ok && !read.has(id)) read.set(id,answer.job);
   }
 }
 const soon = calm(refresh);
@@ -157,6 +177,7 @@ document.addEventListener('visibilitychange',() => {
   if (document.hidden) endRecording();
   // An iPhone cuts the connection in the background without saying so.
   if (document.hidden || !$('#connect').hidden) return;
+  if (newer && !take) return location.reload();
   hangUp();
   refresh();
 });
@@ -233,6 +254,12 @@ function connect() {
   data = null;
   opened = '';
   jobs.clear();
+  read.clear();
+  store('overview','');
+  if ('caches' in window) caches.delete('connected').catch(() => {});
+  $('#groups').replaceChildren();
+  write($('#empty'),'Loading…');
+  $('#empty').hidden = false;
   show('connect');
   if (!first) return;
   $('#install').hidden = !steps;
@@ -252,8 +279,7 @@ async function pair(code) {
     store('key',secret);
     linked = '';
     history.replaceState(null,'','/');
-    page = '';
-    show('');
+    show('list');
     await refresh();
   } catch (err) {
     $('#install').hidden = true;
@@ -396,6 +422,7 @@ function drawList() {
     section.append(create('h2','',name),create('div'));
     return section;
   },(el,[name,list]) => rows(el.lastChild,list,j => j.id,jobRow,name === 'Planned' ? fillPlan : fillRow));
+  write($('#empty'),'No tasks yet');
   $('#empty').hidden = !!groups.length;
 }
 function draw() {
@@ -408,7 +435,7 @@ setInterval(() => { if (!document.hidden && data) draw(); },30000);
 
 let task, missing = false;
 function openTask() {
-  task = null;
+  task = read.get(opened) || null;
   missing = false;
   for (const id of ['#parts','#talk']) $(id).replaceChildren();
   delete $('#need').shown;
@@ -416,7 +443,18 @@ function openTask() {
   const box = $('#reply textarea');
   box.value = store('draft:' + opened) || '';
   grow(box);
+  if (task) {
+    drawTask();
+    toStart();
+  }
   fetchTask(true);
+}
+/** A finished task opens where its answer starts, with the pictures just above it. Others open at the end. */
+function toStart() {
+  const scroll = $('#task .scroll');
+  scroll.scrollTop = scroll.scrollHeight;
+  const start = !active(task) && [...$('#talk').children].findLast(el => el.matches('.assistant'));
+  if (start) scroll.scrollTop += (start.previousElementSibling?.matches('.strip') ? start.previousElementSibling : start).getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
 }
 const fetchTask = calm(async () => {
   const id = opened;
@@ -426,13 +464,12 @@ const fetchTask = calm(async () => {
     if (opened !== id) return;
     const first = !task;
     missing = !answer.ok;
-    if (answer.ok) task = answer.job;
-    const scroll = $('#task .scroll'), end = first || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+    if (answer.ok) read.set(id,task = answer.job);
+    else read.delete(id);
+    const scroll = $('#task .scroll'), end = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
     drawTask();
-    if (end) scroll.scrollTop = scroll.scrollHeight;
-    // A finished task opens where its answer starts, with the pictures just above it.
-    const start = first && task && !active(task) && [...$('#talk').children].findLast(el => el.matches('.assistant'));
-    if (start) scroll.scrollTop += (start.previousElementSibling?.matches('.strip') ? start.previousElementSibling : start).getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
+    if (first && task) toStart();
+    else if (end) scroll.scrollTop = scroll.scrollHeight;
   } catch (err) {
     if (err instanceof Refused) connect();
     else offline(true);
@@ -593,7 +630,7 @@ function drawTask() {
     write($('#task header p'),'');
     reply.hidden = stop.hidden = true;
     $('#need').hidden = true;
-    write($('#now'),'');
+    write($('#now'),missing ? '' : 'Loading…');
     return;
   }
   const [label] = state(j);
@@ -612,7 +649,7 @@ function drawTask() {
     files.length && {name:'Changed files (' + files.length + ')',fill:el => rows(el,files.map(f => typeof f === 'string' ? f : f.path || ''),f => f,() => create('div','file'),write)}
   ].filter(Boolean),p => p.name.split(' (')[0],() => create('details'),(el,p) => part(el,p.name,p.fill));
   if (task) rows($('#talk'),story(task),p => p.key,p => p.build(p),(el,p) => p.update(el,p));
-  write($('#now'),j.need || !task ? '' : doing(j));
+  write($('#now'),task ? j.need ? '' : doing(j) : missing ? '' : 'Loading…');
   drawNeed(j);
 }
 function drawNeed(j) {
@@ -691,7 +728,7 @@ const agent = () => data.agents.find(a => a.id === $('#agent').value);
 function openCreate() {
   options($('#project'),data.projects.map(p => [p.path,p.name || projectName(p.path)]),store('project') || jobs.values().next().value?.project);
   $('#prompt').value = store('draft') || '';
-  showError($('#create .error'),data.projects.length ? data.agents.length ? '' : 'Set up an agent on your computer first.' : 'Add a project on your computer first.');
+  showError($('#create .error'),data.projects.length ? data.agents.length ? '' : 'Set up an agent on your computer first.' : 'Add a project first.');
   $('#create .primary').disabled = !data.projects.length || !data.agents.length;
   pickProject();
 }
@@ -710,6 +747,44 @@ function pickModel(choice = {}) {
   options($('#effort'),[['','Auto'],...levels.map(l => [l,l[0].toUpperCase() + l.slice(1)])],choice.effort);
   $('#effort-row').hidden = !levels.length;
 }
+/** A folder that is already in the projects folder of the computer, or a new one. */
+$('#add').onclick = async () => {
+  const dialog = $('#folder'), error = $('#create .error'), select = $('select',dialog), name = $('input',dialog);
+  $('#add').disabled = true;
+  try {
+    const answer = await post('/call',{method:'folders'});
+    if (!answer.ok) return showError(error,answer.error);
+    if (page !== 'create') return;
+    options(select,[['','New folder'],...answer.folders.map(f => [f,f])],'');
+    name.value = '';
+    showError($('.error',dialog),'');
+    select.onchange();
+    dialog.showModal();
+  } catch (err) {
+    if (err instanceof Refused) connect();
+    else offline(true);
+  } finally {
+    $('#add').disabled = false;
+  }
+};
+$('#folder select').onchange = () => {
+  const old = !!$('#folder select').value, name = $('#folder input');
+  name.parentElement.hidden = old;
+  name.required = !old;
+};
+$('#folder [type=button]').onclick = () => $('#folder').close();
+$('#folder form').onsubmit = async e => {
+  e.preventDefault();
+  const dialog = $('#folder'), folder = $('select',dialog).value;
+  const answer = await press({method:folder ? 'addFolder' : 'newProject',name:folder || $('input',dialog).value.trim()},$('.error',dialog),[$('.primary',dialog)]);
+  if (!answer.ok) return;
+  store('project',answer.path);
+  // A list already on its way may be from before.
+  await loading;
+  await load();
+  dialog.close();
+  if (data && page === 'create') openCreate();
+};
 $('#project').onchange = () => { store('project',$('#project').value); pickProject(); };
 $('#agent').onchange = () => pickAgent();
 $('#model').onchange = () => pickModel();
@@ -1014,6 +1089,19 @@ function markdown(el,text) {
 }
 
 if ('serviceWorker' in navigator) {
+  // A newer page is ready. It opens when somebody comes back to this one, not in the middle of something.
+  if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange',() => { newer = true; });
   navigator.serviceWorker.addEventListener('message',e => { if (typeof e.data?.open === 'string') location.hash = e.data.open; });
 }
-refresh().then(() => { if (!data && $('#connect').hidden) show('list'); });
+if (!secret) connect();
+else {
+  // What was there last time, until the computer answers.
+  try {
+    fill(JSON.parse(store('overview')));
+    route();
+  } catch {
+    data = null;
+    show('list');
+  }
+  refresh().then(() => { if (!data) $('#empty').hidden = true; });
+}

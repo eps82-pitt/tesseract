@@ -108,14 +108,17 @@ pre{max-width:100%;overflow-x:auto;padding:10px 12px;border-radius:10px;backgrou
 .dictating .dictated textarea{padding-bottom:56px}
 .typing footer,.typing #reply{padding-bottom:8px}
 
-#create label{display:block;margin-bottom:14px;color:var(--muted);font-size:14px}
-#create label>*{color:var(--text);font-size:16px}
+#create label,#folder label{display:block;margin-bottom:14px;color:var(--muted);font-size:14px}
+#create label>*,#folder label>*{color:var(--text);font-size:16px}
 #create .error{margin-bottom:12px}
+.beside{display:flex;align-items:end;gap:8px}
+.beside label{flex:1;min-width:0}
+.beside button{margin-bottom:14px}
 label.check{display:flex!important;align-items:center;gap:12px;min-height:44px;color:var(--text)!important;font-size:16px!important}
 #options .scroll{display:grid;gap:16px;align-content:start}
 dialog{width:min(340px,calc(100vw - 40px));padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--pane);color:var(--text)}
 dialog::backdrop{background:#0008}
-#plan h2{margin:0 0 8px;font-size:17px}
+#plan h2,#folder h2{margin:0 0 8px;font-size:17px}
 #plan .text{max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #plan .wide{margin-top:10px}
 .bad,.note.error{color:var(--red)}

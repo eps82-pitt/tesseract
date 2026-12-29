@@ -68,7 +68,7 @@ const ARGUMENTS: &[(&str, usize)] = &[
     ("library", 0), ("skillAction", 1), ("pluginAction", 1), ("connectionAction", 1), ("notes", 1), ("saveNotes", 1), ("cancelNext", 1),
     ("schedules", 0), ("scheduleAction", 1),
     ("stopCheck", 1), ("checkHint", 1), ("state", 0), ("job", 1), ("start", 1), ("reply", 1), ("stop", 1), ("remove", 1), ("changes", 1),
-    ("diff", 2), ("addProject", 0), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
+    ("diff", 2), ("addProject", 0), ("projectFolders", 0), ("addFolder", 1), ("newProject", 1), ("removeProject", 1), ("openIn", 2), ("saveSettings", 1), ("termOpen", 1),
     ("termInput", 1), ("termResize", 1), ("termClose", 1), ("terminals", 0), ("files", 1), ("readFile", 2), ("writeFile", 1),
     ("search", 1), ("pickFiles", 0), ("gitState", 1), ("commit", 1), ("push", 1), ("newBranch", 1), ("closeNow", 0), ("accounts", 0),
     ("accountAction", 1), ("freeModels", 1), ("projectSettings", 1), ("limitChoice", 1), ("worktree", 1), ("clearHistory", 0),
@@ -1768,7 +1768,28 @@ impl Engine {
     async fn add_project(&self) -> Result<Value, String> {
         let folder = (self.hooks.pick_folder)().await.filter(|f| f.is_absolute() && f.is_dir());
         let Some(folder) = folder else { return Ok(json!({ "ok": false })) };
-        let project = base::files::resolve(&folder, "").to_string_lossy().into_owned();
+        self.save_project(&folder)
+    }
+    /// The folders in the projects folder that are not projects yet. No links, because they lead elsewhere.
+    fn project_folders(&self) -> Vec<String> {
+        let root = PathBuf::from(text(&self.config.values(), "projectsFolder"));
+        let known: Vec<String> = self.config.projects().iter().map(|p| p.to_lowercase()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(&root).into_iter().flatten().flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.') && !known.contains(&base::files::resolve(&root, name).to_string_lossy().to_lowercase()))
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names
+    }
+    fn add_folder(&self, name: &str) -> Result<Value, String> {
+        if !self.project_folders().iter().any(|n| n == name) {
+            return Ok(fail("This folder cannot be added. Open the list again."));
+        }
+        self.save_project(&PathBuf::from(text(&self.config.values(), "projectsFolder")).join(name))
+    }
+    fn save_project(&self, folder: &Path) -> Result<Value, String> {
+        let project = base::files::resolve(folder, "").to_string_lossy().into_owned();
         self.config.add_project(&project);
         self.config.persist().map_err(|_| "Could not save the project list.")?;
         self.refresh();
@@ -1866,6 +1887,8 @@ impl Engine {
             "diff" if self.is_known(id) => self.git.diff(id, second).await,
             "diff" => json!({ "text": "" }),
             "addProject" => self.add_project().await?,
+            "projectFolders" => json!({ "ok": true, "folders": self.project_folders() }),
+            "addFolder" => self.add_folder(id)?,
             "newProject" => self.new_project(id).await,
             "removeProject" => self.remove_project(id)?,
             "openIn" => self.desktop.open_in(id, second).await,
